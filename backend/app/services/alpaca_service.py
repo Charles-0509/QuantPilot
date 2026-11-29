@@ -300,6 +300,7 @@ class AlpacaService:
     broker_name = 'alpaca'
     paper = True
     supports_trailing_stop = True
+    supports_fractional = True
     supports_short = True
     supports_options = True
     """Thin adapter that is permanently locked to Alpaca paper trading."""
@@ -1249,6 +1250,7 @@ class AlpacaService:
         if normalized.empty:
             return normalized
         source_minutes = 30 if timeframe in {"1Hour", "1Day"} else {
+            "1Min": 1,
             "5Min": 5,
             "15Min": 15,
             "30Min": 30,

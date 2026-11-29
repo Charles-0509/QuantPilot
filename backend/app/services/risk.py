@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from app.models import EngineState, RiskSettings
 
+from .entry_decision import EntryBook, EntryLimits, check_entry_limits
+
 
 ET = ZoneInfo("America/New_York")
 
@@ -112,59 +114,51 @@ class RiskManager:
         position_map = {str(position.get("symbol")): position for position in positions}
         current_symbol_value = abs(as_float(position_map.get(symbol, {}).get("market_value")))
         pending_by_symbol = self.pending_buy_exposure(open_orders or [], reference_price)
-        pending_symbol_value = pending_by_symbol.get(symbol, 0.0)
-        global_symbol_pct = settings.max_symbol_pct or 10.0
-        symbol_limit_pct = min(global_symbol_pct, strategy_max_symbol_pct)
-        symbol_limit_value = equity * symbol_limit_pct / 100
-        projected_symbol_value = current_symbol_value + pending_symbol_value + desired_notional
-        if projected_symbol_value > symbol_limit_value + 0.01:
-            return RiskDecision(
-                False,
-                "单只股票仓位将超过 "
-                f"{symbol_limit_pct:.1f}%（全局 {global_symbol_pct:.1f}%，"
-                f"策略 {strategy_max_symbol_pct:.1f}%；当前 ${current_symbol_value:,.2f} + "
-                f"待成交 ${pending_symbol_value:,.2f} + 本次 ${desired_notional:,.2f} > "
-                f"上限 ${symbol_limit_value:,.2f}）",
-            )
-
         sweep_symbol = (
             (getattr(settings, "cash_sweep_symbol", None) or "SGOV").upper()
             if getattr(settings, "cash_sweep_enabled", False)
             else None
         )
 
-        total_exposure = sum(
-            abs(as_float(position.get("market_value")))
-            for position in positions
-            if sweep_symbol is None or str(position.get("symbol")).upper() != sweep_symbol
-        )
-        pending_total_exposure = sum(
-            value
-            for pending_symbol, value in pending_by_symbol.items()
-            if sweep_symbol is None or pending_symbol.upper() != sweep_symbol
-        )
-        max_total_exposure_pct = settings.max_total_exposure_pct or 80.0
-        if (
-            total_exposure + pending_total_exposure + desired_notional
-            > equity * max_total_exposure_pct / 100 + 0.01
-        ):
-            return RiskDecision(False, f"总持仓将超过 {max_total_exposure_pct:.1f}%")
+        def counted(sym: str) -> bool:
+            return sweep_symbol is None or sym.upper() != sweep_symbol
 
-        max_positions = min(settings.max_positions or 8, strategy_max_positions)
-        active_position_symbols = {
-            sym for sym in position_map
-            if sweep_symbol is None or sym.upper() != sweep_symbol
-        }
-        active_pending_symbols = {
-            pending_symbol for pending_symbol, value in pending_by_symbol.items()
-            if value > 0 and (sweep_symbol is None or pending_symbol.upper() != sweep_symbol)
-        }
-        projected_symbols = active_position_symbols.union(active_pending_symbols)
-        if symbol not in projected_symbols and len(projected_symbols) >= max_positions:
-            return RiskDecision(False, f"持仓数量已达到 {max_positions} 只")
-        if desired_notional > buying_power:
-            return RiskDecision(False, "可用购买力不足")
+        book = EntryBook(
+            equity=equity,
+            buying_power=buying_power,
+            symbol_value=current_symbol_value,
+            pending_symbol_value=pending_by_symbol.get(symbol, 0.0),
+            total_exposure=sum(
+                abs(as_float(position.get("market_value")))
+                for position in positions
+                if counted(str(position.get("symbol")))
+            ),
+            pending_total_exposure=sum(
+                value for pending_symbol, value in pending_by_symbol.items() if counted(pending_symbol)
+            ),
+            active_symbols=frozenset(
+                {sym for sym in position_map if counted(sym)}
+                | {sym for sym, value in pending_by_symbol.items() if value > 0 and counted(sym)}
+            ),
+        )
+        limits = self.entry_limits(settings, strategy_max_symbol_pct, strategy_max_positions)
+        reason, _limit = check_entry_limits(
+            symbol=symbol, notional=desired_notional, book=book, limits=limits
+        )
+        if reason:
+            return RiskDecision(False, reason)
         return RiskDecision(True)
+
+    @staticmethod
+    def entry_limits(
+        settings: RiskSettings, strategy_max_symbol_pct: float, strategy_max_positions: int
+    ) -> EntryLimits:
+        return EntryLimits(
+            global_symbol_pct=settings.max_symbol_pct or 10.0,
+            strategy_symbol_pct=strategy_max_symbol_pct,
+            total_exposure_pct=settings.max_total_exposure_pct or 80.0,
+            max_positions=min(settings.max_positions or 8, strategy_max_positions),
+        )
 
     @staticmethod
     def pending_buy_exposure(

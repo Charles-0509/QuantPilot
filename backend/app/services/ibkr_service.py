@@ -33,6 +33,7 @@ class IBKRService:
     broker_name = "ibkr"
     feed = "ibkr"
     supports_trailing_stop = False
+    supports_fractional = False
     supports_streaming = False
     supports_cash_sweep = False
     # Short selling and options need IBKR permissions and market data this adapter does not handle yet.

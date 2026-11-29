@@ -25,6 +25,7 @@ from app.models import (
     ExecutionIncident,
     MarketBar,
     OrderRecord,
+    RiskAction,
     RiskSettings,
     Signal,
     Strategy,
@@ -51,6 +52,9 @@ from .instruments import (
 from .risk import RiskManager, as_float
 from .rules import RuleResult, required_history, operand_required_history, evaluate_latest
 from .sizing import normalize_entry_qty
+from . import execution_scope
+from .entry_decision import bars_since_entry, entry_eligibility, requested_entry_qty
+from .backtest import signal_score
 from .strategy_safety import (
     TERMINAL_ORDER_STATUSES,
     strategy_has_unresolved_execution,
@@ -305,6 +309,10 @@ class TradingEngine:
                         seconds=RECONCILE_INTERVAL_SECONDS
                     ):
                         await self.reconcile_orders()
+                        try:
+                            await self.recheck_risk_actions()
+                        except Exception as exc:  # pragma: no cover - safety boundary
+                            logger.warning("Risk action recheck failed: %s", exc)
                         self._last_reconcile = datetime.now(timezone.utc)
                         with SessionLocal() as db:
                             current_risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
@@ -651,6 +659,7 @@ class TradingEngine:
         new_filled_qty = as_float(order.get("filled_qty"))
         if new_filled_qty <= record.filled_qty:
             return
+        first_fill = record.filled_qty <= 1e-12
         delta = new_filled_qty - record.filled_qty
         record.filled_qty = new_filled_qty
         if not record.strategy_id:
@@ -670,6 +679,7 @@ class TradingEngine:
                 qty=0,
             )
             db.add(position)
+        previous_qty = position.qty or 0.0
         if self._record_is_short(db, record):
             # Short ledger rows are negative: sells open, buys cover (never past zero).
             if record.side == "sell":
@@ -680,6 +690,16 @@ class TradingEngine:
             position.qty += delta
         else:
             position.qty = max(0.0, position.qty - delta)
+        signal = db.get(Signal, record.signal_id) if record.signal_id else None
+        is_leg = bool((record.raw or {}).get("parent_order_id"))
+        entry_side = "sell" if signal is not None and signal.action == "short" else "buy"
+        if (first_fill and not is_leg and signal is not None and signal.action in ENTRY_ACTIONS
+                and record.side == entry_side):
+            # One filled entry order is one entry, however many partial fills it has.
+            position.entry_count = 1 if abs(previous_qty) < 1e-9 else (position.entry_count or 0) + 1
+            position.last_entry_bar = signal.bar_timestamp
+        if abs(position.qty) < 1e-9:
+            position.entry_count = 0
 
     @staticmethod
     def _record_is_short(db, record: OrderRecord) -> bool:
@@ -1882,6 +1902,7 @@ class TradingEngine:
         strategy = item.strategy
         definition = item.definition
         bars_by_symbol = snapshot.bars_by_timeframe.get(definition.timeframe, {})
+        candidates: list[tuple] = []
         for symbol in definition.symbols:
             if self._abort_new_orders_for_cycle or not self._accepting_new_orders(
                 self._alpaca_connection_status()
@@ -1938,6 +1959,10 @@ class TradingEngine:
                 if definition.is_short or definition.is_option:
                     outcome, has_position = await self._evaluate_derived_strategy(
                         strategy, definition, symbol, frame, entry, exit_, snapshot, account_position_qty)
+                    if outcome == "entry_candidate":
+                        candidates.append((symbol, frame, entry, exit_, has_position, key, latest_key,
+                                           latest_timestamp))
+                        continue
                     self._last_evaluated[key] = latest_key
                     self._record_evaluation(strategy, symbol, definition.timeframe, outcome, latest_timestamp,
                                             entry_matched=bool(entry.matched), exit_matched=bool(exit_.matched),
@@ -1974,27 +1999,15 @@ class TradingEngine:
                         snapshot.positions,
                     )
                 else:
-                    can_pyramid = (
-                        definition.position.allow_pyramiding
-                        and await self._cooldown_passed(
-                            strategy.id, symbol, definition
-                        )
-                    )
-                    if entry.matched and (not has_position or can_pyramid):
-                        outcome = 'entry_signal'
-                        await self._create_entry_signal(
-                            strategy,
-                            definition,
-                            symbol,
-                            frame,
-                            entry,
-                            snapshot.account,
-                            snapshot.positions,
-                            snapshot.open_orders,
-                            snapshot.clock,
-                        )
+                    blocked = (self._entry_block(strategy.id, symbol, definition, frame, has_position)
+                               if entry.matched else '')
+                    if entry.matched and not blocked:
+                        # Created after every symbol was evaluated, in allocation order.
+                        candidates.append((symbol, frame, entry, exit_, has_position, key, latest_key,
+                                           latest_timestamp))
+                        continue
                     elif entry.matched:
-                        outcome = 'entry_matched_holding'
+                        outcome = blocked
             except Exception as exc:
                 self._record_evaluation(strategy, symbol, definition.timeframe, 'error', latest_timestamp,
                                         error=str(exc)[:300])
@@ -2011,6 +2024,41 @@ class TradingEngine:
             self._record_evaluation(strategy, symbol, definition.timeframe, outcome, latest_timestamp,
                                     entry_matched=bool(entry.matched), exit_matched=bool(exit_.matched),
                                     has_position=has_position)
+        await self._create_allocated_entries(item, snapshot, candidates)
+
+    @staticmethod
+    def _allocation_order(definition: RuleDefinition, candidates: list[tuple]) -> list[tuple]:
+        """Same ordering as the backtester: list order, or score (rate of change) then symbol."""
+        if definition.position.allocation != "score":
+            return list(candidates)
+        lookback = definition.position.score_lookback
+        return sorted(candidates, key=lambda c: (-signal_score(c[1], len(c[1]) - 1, lookback), c[0]))
+
+    async def _create_allocated_entries(self, item: PreparedStrategy, snapshot: "EvaluationSnapshot",
+                                        candidates: list[tuple]) -> None:
+        strategy, definition = item.strategy, item.definition
+        if not candidates:
+            return
+        ordered = self._allocation_order(definition, candidates)
+        budget_cap = None
+        if definition.position.allocation == "budget_split":
+            budget_cap = max(0.0, as_float(snapshot.account.get("buying_power"))) / len(ordered)
+        for rank, (symbol, frame, entry, exit_, has_position, key, latest_key, latest_timestamp) in enumerate(ordered, 1):
+            if self._abort_new_orders_for_cycle or not self._accepting_new_orders(self._alpaca_connection_status()):
+                return  # unconsumed: the same bars are evaluated again next cycle
+            try:
+                await self._create_entry_signal(
+                    strategy, definition, symbol, frame, entry, snapshot.account, snapshot.positions,
+                    snapshot.open_orders, snapshot.clock, budget_cap=budget_cap)
+            except Exception as exc:
+                self._record_evaluation(strategy, symbol, definition.timeframe, 'error', latest_timestamp,
+                                        error=str(exc)[:300])
+                await self.log("error", "strategy", f"{strategy.name}/{symbol} 处理失败: {exc}")
+                continue
+            self._last_evaluated[key] = latest_key
+            self._record_evaluation(strategy, symbol, definition.timeframe, 'entry_signal', latest_timestamp,
+                                    entry_matched=True, exit_matched=bool(exit_.matched),
+                                    has_position=has_position, priority_rank=rank)
 
     def _supports(self, definition: RuleDefinition) -> str:
         """Empty when the current broker can execute this strategy kind, else the reason."""
@@ -2059,15 +2107,14 @@ class TradingEngine:
             except StrategyExecutionActiveError:
                 pass
             return "validation_finished", False
-        can_pyramid = definition.position.allow_pyramiding and await self._cooldown_passed(strategy.id, symbol, definition)
-        if entry.matched and (not has_position or can_pyramid):
+        blocked = self._entry_block(strategy.id, symbol, definition, frame, has_position) if entry.matched else ''
+        if entry.matched and not blocked:
             if definition.is_short:
-                await self._create_entry_signal(strategy, definition, symbol, frame, entry, snapshot.account,
-                                                snapshot.positions, snapshot.open_orders, snapshot.clock)
+                return "entry_candidate", has_position
             else:
                 await self._create_option_entry_signal(strategy, definition, symbol, frame, entry, snapshot)
             return "entry_signal", has_position
-        return ("entry_matched_holding" if entry.matched else "no_trigger"), has_position
+        return (blocked if entry.matched else "no_trigger"), has_position
 
     async def _log_throttled(self, strategy: Strategy, symbol: str, message: str) -> None:
         key = (strategy.id, f"notice:{symbol}")
@@ -2268,37 +2315,40 @@ class TradingEngine:
         return any(str(item).upper() == target
                    or (is_option_symbol(item) and underlying_of(item) == target) for item in symbols)
 
-    async def _cooldown_passed(self, strategy_id: str, symbol: str, definition: RuleDefinition) -> bool:
+    def _entry_state(self, strategy_id: str, symbol: str, definition: RuleDefinition) -> tuple[int, datetime | None]:
+        """Entries in the open position and the signal bar of the latest filled entry.
+
+        Options are tracked per contract; the underlying aggregates its contracts.
+        """
         with SessionLocal() as db:
-            if definition.is_option:
-                candidates = db.scalars(
-                    select(Signal)
-                    .where(
-                        Signal.strategy_id == strategy_id,
-                        Signal.user_id == self.user_id,
-                        Signal.action == "buy",
-                    )
-                    .order_by(Signal.bar_timestamp.desc())
-                ).all()
-                last = next((row for row in candidates if underlying_of(row.symbol) == symbol.upper()), None)
-            else:
-                last = db.scalar(
-                    select(Signal)
-                    .where(
-                        Signal.strategy_id == strategy_id,
-                        Signal.user_id == self.user_id,
-                        Signal.symbol == symbol,
-                        Signal.action == ("short" if definition.is_short else "buy"),
-                    )
-                    .order_by(Signal.bar_timestamp.desc())
-                )
-        if last is None:
-            return True
-        seconds = TIMEFRAME_SECONDS[definition.timeframe] * definition.risk.cooldown_bars
-        timestamp = last.bar_timestamp
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) - timestamp >= timedelta(seconds=seconds)
+            rows = db.scalars(select(StrategyPosition).where(
+                StrategyPosition.user_id == self.user_id,
+                StrategyPosition.strategy_id == strategy_id,
+            )).all()
+        target = symbol.upper()
+        if definition.is_option:
+            rows = [row for row in rows if is_option_symbol(row.symbol) and underlying_of(row.symbol) == target]
+        else:
+            rows = [row for row in rows if row.symbol.upper() == target]
+        entries = sum(int(row.entry_count or 0) for row in rows if abs(row.qty or 0) > 1e-9)
+        anchors = [row.last_entry_bar for row in rows if row.last_entry_bar is not None]
+        anchor = max(anchors) if anchors else None
+        if anchor is not None and anchor.tzinfo is None:
+            anchor = anchor.replace(tzinfo=timezone.utc)
+        return entries, anchor
+
+    def _entry_block(self, strategy_id: str, symbol: str, definition: RuleDefinition,
+                     frame: pd.DataFrame, has_position: bool) -> str:
+        """Shared pyramiding, max_additions and bar-counted cooldown rule (see entry_decision)."""
+        entries, anchor = self._entry_state(strategy_id, symbol, definition)
+        if has_position and entries <= 0:
+            entries = 1
+        return entry_eligibility(definition, has_position=has_position, entries=entries,
+                                 bars_since=bars_since_entry(frame.index, anchor))
+
+    def _fractionable(self, asset: dict[str, Any]) -> bool:
+        """Fractional quantities need both the asset and the broker connection to allow them."""
+        return bool(asset.get('fractionable', True)) and bool(getattr(self.alpaca, 'supports_fractional', True))
 
     def _validation_entry_reason(self, strategy_id, definition, *, signal_id=None, qty=None, notional=None):
         validation = definition.paper_validation
@@ -2333,6 +2383,7 @@ class TradingEngine:
         positions: list[dict[str, Any]],
         open_orders: list[dict[str, Any]],
         clock: dict[str, Any],
+        budget_cap: float | None = None,
     ) -> None:
         if definition.order.trailing_stop and not getattr(self.alpaca, 'supports_trailing_stop', True):
             await self.log('warning', 'risk', f'{strategy.name}: 当前券商接入不支持移动止损，未创建买单')
@@ -2345,24 +2396,15 @@ class TradingEngine:
         stop_price = self._guard_price(price, definition.order.stop_loss, atr_value, False, short=short)
         take_atr = latest_atr(frame, definition.order.take_profit.atr_period) if definition.order.take_profit else None
         take_price = self._guard_price(price, definition.order.take_profit, take_atr, True, short=short)
-        if config.mode == "fixed_qty":
-            qty = config.value
-            desired_notional = qty * price
-        elif config.mode == "fixed_notional":
-            desired_notional = config.value
-            qty = desired_notional / price
-        elif config.mode == "risk_based":
-            risk_per_share = (stop_price - price) if short and stop_price is not None else (
-                price - stop_price if stop_price is not None else 0)
-            if stop_price is None or risk_per_share <= 0:
-                await self.log("warning", "risk", f"{symbol} 无法计算风险仓位")
-                return
-            risk_dollars = equity * config.value / 100
-            qty = risk_dollars / risk_per_share
-            desired_notional = qty * price
-        else:
-            desired_notional = equity * config.value / 100
-            qty = desired_notional / price
+        # Same sizing rule as the backtester (entry_decision.requested_entry_qty).
+        qty = requested_entry_qty(definition, equity, price, stop_price)
+        if budget_cap is not None and price > 0:
+            qty = min(qty, max(0.0, budget_cap) / price)
+        requested_qty = qty
+        if qty <= 0:
+            await self.log("warning", "risk", f"{symbol} 无法计算风险仓位" if config.mode == "risk_based"
+                           else f"{symbol} 仓位数量无效")
+            return
 
         try:
             asset = await asyncio.to_thread(self.alpaca.get_asset, symbol)
@@ -2376,8 +2418,12 @@ class TradingEngine:
             if blocked:
                 await self.log('warning', 'risk', f'{strategy.name}/{symbol}: {blocked}')
                 return
-        qty = normalize_entry_qty(qty, definition, fractionable=asset.get('fractionable', True) and not short)
+        qty = normalize_entry_qty(qty, definition, fractionable=self._fractionable(asset) and not short)
         desired_notional = qty * price
+        decision_audit = {"requested_qty": requested_qty, "requested_notional": requested_qty * price,
+                          "approved_qty": qty, "approved_notional": desired_notional, "price": price,
+                          "equity": equity, "buying_power": as_float(account.get("buying_power")),
+                          **({"budget_cap": budget_cap} if budget_cap is not None else {})}
         validation_reason = self._validation_entry_reason(strategy.id, definition, qty=qty, notional=desired_notional)
         if validation_reason:
             await self.log('warning', 'validation', f'{strategy.name}/{symbol}: {validation_reason}')
@@ -2418,9 +2464,13 @@ class TradingEngine:
             )
             db.commit()
         if not decision.allowed:
-            await self.log("warning", "risk", f"{strategy.name}/{symbol}: {decision.reason}")
+            await self.log("warning", "risk", f"{strategy.name}/{symbol}: {decision.reason}",
+                           {"decision": {**decision_audit, "allowed": False, "reason": decision.reason,
+                                         "approved_qty": 0, "approved_notional": 0},
+                            "strategy_id": strategy.id, "symbol": symbol,
+                            "bar_timestamp": frame.index[-1].isoformat()})
             if decision.halt_engine:
-                await self.pause(decision.reason, cancel_orders=True)
+                await self.halt_new_risk(decision.reason, kind="circuit_breaker")
             return
 
         timestamp = frame.index[-1].to_pydatetime()
@@ -2450,6 +2500,7 @@ class TradingEngine:
                 "notional": desired_notional,
                 "original_qty": qty,
                 "original_notional": desired_notional,
+                "decision": {**decision_audit, "allowed": True, "reason": ""},
                 "order_type": definition.order.type,
                 "time_in_force": definition.order.time_in_force,
                 "limit_price": limit_price,
@@ -3280,25 +3331,9 @@ class TradingEngine:
 
         equity = as_float(account.get("equity"))
         config = definition.position
-        if config.mode == "fixed_qty":
-            qty = config.value
-            desired_notional = qty * reference_price
-        elif config.mode == "fixed_notional":
-            desired_notional = config.value
-            qty = desired_notional / reference_price
-        elif config.mode == "percent_equity":
-            desired_notional = equity * config.value / 100
-            qty = desired_notional / reference_price
-        else:
-            risk_per_share = (
-                (stop_price - reference_price) if short and stop_price is not None
-                else (reference_price - stop_price if stop_price is not None else 0)
-            )
-            if stop_price is None or stop_price <= 0 or risk_per_share <= 0:
-                return "reject", "开盘价变化后无法安全计算风险仓位", False, {}
-            risk_dollars = equity * config.value / 100
-            qty = risk_dollars / risk_per_share
-            desired_notional = qty * reference_price
+        qty = requested_entry_qty(definition, equity, reference_price, stop_price)
+        if config.mode == "risk_based" and qty <= 0:
+            return "reject", "开盘价变化后无法安全计算风险仓位", False, {}
         original_qty = as_float(payload.get("original_qty") or payload.get("qty"))
         original_notional = as_float(
             payload.get("original_notional") or payload.get("notional")
@@ -3325,7 +3360,7 @@ class TradingEngine:
                 return "reject", blocked, False, {}
         elif self._position_qty(positions, signal.symbol) < -1e-6:
             return "reject", "该标的存在空头持仓，不能同时买入做多", False, {}
-        qty = normalize_entry_qty(qty, definition, fractionable=asset.get('fractionable', True) and not short)
+        qty = normalize_entry_qty(qty, definition, fractionable=self._fractionable(asset) and not short)
         desired_notional = qty * reference_price
         if qty <= 0:
             return 'reject', '预算不足以做空符合保护单要求的整股' if short else '预算不足以购买符合保护单要求的整股', False, {}
@@ -3950,7 +3985,7 @@ class TradingEngine:
                     f"{strategy.name}/{signal.symbol}: 待提交订单已取消：{reason}",
                 )
                 if halt_engine:
-                    await self.pause(reason, cancel_orders=True)
+                    await self.halt_new_risk(reason, kind="circuit_breaker")
                 return True
             payload.update(intent_updates)
             signal = self._update_signal_state(
@@ -4767,35 +4802,221 @@ class TradingEngine:
                     setattr(settings, key, value)
                 db.commit()
 
-    async def cancel_all_orders(self) -> list[Any]:
-        """Cancel Paper orders without racing submits or credential changes."""
-        async with self._order_submission_lock:
-            return await asyncio.to_thread(self.alpaca.cancel_all_orders)
+    # ----- scoped halts (checklist 01) ------------------------------------
+    def _known_order_roles(self) -> tuple[dict[str, str], dict[str, str], dict[str, bool]]:
+        """Roles and owning strategies of every order QuantPilot recorded."""
+        roles: dict[str, str] = {}
+        owners: dict[str, str] = {}
+        with SessionLocal() as db:
+            records = db.scalars(select(OrderRecord).where(OrderRecord.user_id == self.user_id)).all()
+            signals = {row.id: row.action for row in db.scalars(
+                select(Signal).where(Signal.user_id == self.user_id)).all()}
+            strategies = db.scalars(select(Strategy).where(Strategy.owner_user_id == self.user_id)).all()
+        for record in records:
+            raw = record.raw or {}
+            client_id = str(record.client_order_id or "")
+            if raw.get("parent_order_id") or client_id.startswith(("leg-", "qp-t-")):
+                role = execution_scope.ROLE_PROTECTIVE
+            elif client_id.startswith("qp-sweep-buy"):
+                role = execution_scope.ROLE_CASH_ENTRY
+            elif client_id.startswith("qp-sweep-sell"):
+                role = execution_scope.ROLE_CASH_EXIT
+            elif record.signal_id and signals.get(record.signal_id) in ENTRY_ACTIONS:
+                role = execution_scope.ROLE_ENTRY
+            elif record.signal_id and record.strategy_id:
+                role = execution_scope.ROLE_EXIT
+            elif record.strategy_id:
+                role = execution_scope.order_role({"client_order_id": client_id})
+            else:
+                continue
+            roles[str(record.id)] = role
+            if record.strategy_id:
+                owners[str(record.id)] = record.strategy_id
+        configured: dict[str, bool] = {}
+        for strategy in strategies:
+            order = (strategy.definition or {}).get("order") or {}
+            configured[strategy.id] = bool(order.get("stop_loss") or order.get("trailing_stop"))
+        return roles, owners, configured
 
-    async def pause(self, reason: str = "用户暂停", cancel_orders: bool = True) -> None:
-        # Serialize pause with every automatic order POST. An already in-flight
-        # submit finishes first and is then covered by cancel_all_orders; queued
-        # submits re-check the persisted paused state and never reach Alpaca.
-        cancel_error: Exception | None = None
+    def _ledger_snapshot(self) -> dict[tuple[str, str], float]:
+        with SessionLocal() as db:
+            rows = db.scalars(select(StrategyPosition).where(StrategyPosition.user_id == self.user_id)).all()
+        return {(row.strategy_id, row.symbol.upper()): float(row.qty or 0) for row in rows if abs(row.qty or 0) > 1e-9}
+
+    async def _scoped_cancel(self, scope: str, strategy_id: str | None = None,
+                             only_ids: set[str] | None = None) -> dict[str, Any]:
+        """Cancel the orders of ``scope`` and verify the result against fresh broker state.
+
+        Caller holds ``_order_submission_lock``.  Cancellation is idempotent:
+        only orders still open at the broker are targeted, and a lost cancel
+        response is settled by re-reading the open orders.  No order is ever
+        submitted here.
+        """
+        roles, owners, configured = self._known_order_roles()
+        strategy_orders = {order_id for order_id, owner in owners.items() if owner == strategy_id}
+        current = self._flatten_orders(await self._fresh_open_orders())
+        plan = execution_scope.halt_plan(current, roles, scope=scope, strategy_orders=strategy_orders)
+        if only_ids is not None:
+            # Rechecks retry the original targets only; later orders are never touched.
+            plan["keep"] += [item for item in plan["cancel"] if item["order_id"] not in only_ids]
+            plan["cancel"] = [item for item in plan["cancel"] if item["order_id"] in only_ids]
+        requested = [item["order_id"] for item in plan["cancel"]]
+        errors: dict[str, str] = {}
+        if scope == "account" and only_ids is None:
+            try:
+                await asyncio.to_thread(self.alpaca.cancel_all_orders)
+            except Exception as exc:
+                errors["*"] = str(exc)[:200]
+        for _attempt in range(2):
+            targets = [order for order in current if execution_scope.is_open(order)
+                       and str(order.get("id") or "") in requested]
+            if not targets:
+                break
+            if scope != "account" or only_ids is not None or _attempt:
+                for order in targets:
+                    # Legs of a cancelled parent close with it; skip them.
+                    if str(order.get("parent_order_id") or "") in requested:
+                        continue
+                    order_id = str(order.get("id") or "")
+                    try:
+                        await asyncio.to_thread(self.alpaca.cancel_order, order_id)
+                    except Exception as exc:
+                        errors[order_id] = str(exc)[:200]
+            current = self._flatten_orders(await self._fresh_open_orders())
+        still_open = [execution_scope.summarize(order, execution_scope.order_role(order, roles))
+                      for order in current if execution_scope.is_open(order)
+                      and str(order.get("id") or "") in requested]
+        positions = await self._fresh_positions()
+        position_qty = {str(item.get("symbol", "")).upper(): as_float(item.get("qty")) for item in positions}
+        coverage = execution_scope.protection_coverage(
+            self._ledger_snapshot(), current, roles, owners, configured, positions=position_qty)
+        problems = [row for row in coverage if row["status"] in execution_scope.COVERAGE_PROBLEMS]
+        kept = [execution_scope.summarize(order, execution_scope.order_role(order, roles))
+                for order in current if execution_scope.is_open(order)]
+        return {
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "cancel_requested": plan["cancel"],
+            "cancelled": [item for item in plan["cancel"] if item["order_id"] not in {o["order_id"] for o in still_open}],
+            "still_open": still_open,
+            "kept": kept,
+            "protection": coverage,
+            "protection_problems": problems,
+            "errors": errors,
+        }
+
+    def _save_risk_action(self, kind: str, scope: str, reason: str, details: dict[str, Any],
+                          action_id: int | None = None) -> int:
+        status = ("pending_reconciliation"
+                  if details.get("still_open") or details.get("protection_problems") or details.get("errors")
+                  else "completed")
+        with SessionLocal() as db:
+            row = db.get(RiskAction, action_id) if action_id else None
+            if row is None:
+                row = RiskAction(user_id=self.user_id, kind=kind, scope=scope, reason=reason)
+                db.add(row)
+                details = {**details, "targets": [item["order_id"] for item in details.get("cancel_requested") or []],
+                           "initial_cancelled": details.get("cancelled") or []}
+            else:
+                previous = row.details or {}
+                details = {**details, "targets": previous.get("targets", []),
+                           "initial_cancelled": previous.get("initial_cancelled", [])}
+                history = list(previous.get("checks", []))[-9:]
+                details["checks"] = history
+            details.setdefault("checks", [])
+            details["checks"] = [*details["checks"], {
+                "observed_at": details.get("observed_at"), "status": status,
+                "still_open": len(details.get("still_open") or []),
+                "protection_problems": len(details.get("protection_problems") or [])}]
+            row.details = details
+            row.status = status
+            db.commit()
+            return row.id
+
+    async def halt_new_risk(self, reason: str, *, kind: str = "circuit_breaker") -> int | None:
+        """Stop new risk: pause the engine and cancel only unfilled QuantPilot entries.
+
+        Exits, stop-loss/take-profit/trailing legs and manual orders stay active.
+        """
+        action_id = None
         async with self._order_submission_lock:
             with SessionLocal() as db:
-                state = db.scalar(
-                    select(EngineState).where(EngineState.user_id == self.user_id)
-                )
+                state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
                 state.status = "paused"
                 state.reason = reason
                 db.commit()
-            if cancel_orders and self.alpaca.configured:
+            if self.alpaca.configured:
                 try:
-                    await asyncio.to_thread(self.alpaca.cancel_all_orders)
+                    details = await self._scoped_cancel("entries")
                 except Exception as exc:
-                    cancel_error = exc
-        if cancel_error is not None:
-            await self.log("warning", "order", f"取消订单时出现异常: {cancel_error}")
+                    details = {"observed_at": datetime.now(timezone.utc).isoformat(),
+                               "errors": {"snapshot": str(exc)[:200]}}
+                action_id = self._save_risk_action(kind, "entries", reason, details)
+        await self.log("warning", "risk", f"已停止新增风险：{reason}（只撤销策略未成交入场单，保护单与手工单保留）",
+                       {"risk_action_id": action_id})
+        await websocket_manager.broadcast(self.user_id, "engine", {"status": "paused", "reason": reason})
+        return action_id
+
+    async def cancel_strategy_entries(self, strategy_id: str, reason: str) -> int | None:
+        """Cancel one strategy's unfilled entries; its protections stay active."""
+        async with self._order_submission_lock:
+            details = await self._scoped_cancel("strategy", strategy_id)
+            return self._save_risk_action("strategy_entries", "strategy", reason,
+                                          {**details, "strategy_id": strategy_id})
+
+    async def cancel_all_orders(self, reason: str = "用户账户级紧急撤单") -> dict[str, Any]:
+        """Explicit user emergency: cancel every open order, manual and protective included."""
+        async with self._order_submission_lock:
+            details = await self._scoped_cancel("account")
+            action_id = self._save_risk_action("account_cancel", "account", reason, details)
+        await self.log("critical", "risk", f"{reason}：已请求撤销账户全部开放订单（含手工单与保护单）",
+                       {"risk_action_id": action_id})
+        return {"risk_action_id": action_id, **details}
+
+    async def pause(self, reason: str = "用户暂停", cancel_orders: bool = True) -> None:
+        """User pause: stop new signals; with ``cancel_orders`` also cancel unfilled entries.
+
+        Protective legs, exits and manual orders are never cancelled by a pause;
+        use :meth:`cancel_all_orders` for an account-level emergency.
+        """
+        if cancel_orders:
+            await self.halt_new_risk(reason, kind="user_pause")
+            return
+        async with self._order_submission_lock:
+            with SessionLocal() as db:
+                state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+                state.status = "paused"
+                state.reason = reason
+                db.commit()
         await self.log("warning", "engine", f"交易引擎已暂停：{reason}")
         await websocket_manager.broadcast(
             self.user_id, "engine", {"status": "paused", "reason": reason}
         )
+
+    async def recheck_risk_actions(self) -> None:
+        """Settle actions left pending (lost cancel responses, restarts, protection gaps).
+
+        Re-reads broker state, retries cancelling the same entries if they are
+        still open, and recomputes protection.  It never submits an order.
+        """
+        with SessionLocal() as db:
+            pending = db.scalars(select(RiskAction).where(
+                RiskAction.user_id == self.user_id,
+                RiskAction.status == "pending_reconciliation",
+            ).order_by(RiskAction.id)).all()
+            items = [(row.id, row.kind, row.scope, row.reason, (row.details or {}).get("strategy_id"),
+                      set((row.details or {}).get("targets") or [])) for row in pending]
+        if not items:
+            return
+        async with self._order_submission_lock:
+            for action_id, kind, scope, reason, strategy_id, targets in items:
+                try:
+                    details = await self._scoped_cancel(
+                        scope if scope in {"strategy", "account"} else "entries", strategy_id,
+                        only_ids=targets)
+                except Exception as exc:
+                    logger.warning("Risk action %s recheck failed: %s", action_id, exc)
+                    continue
+                self._save_risk_action(kind, scope, reason, {**details, **({"strategy_id": strategy_id} if strategy_id else {})}, action_id)
 
     async def emergency_liquidate(self, reason: str = "用户紧急平仓") -> list[Any]:
         # Keep the account-operation gate from the pause boundary through the
@@ -4813,7 +5034,11 @@ class TradingEngine:
             with SessionLocal() as db:
                 db.query(StrategyPosition).filter(
                     StrategyPosition.user_id == self.user_id
-                ).update({StrategyPosition.qty: 0.0})
+                ).update({StrategyPosition.qty: 0.0, StrategyPosition.entry_count: 0})
+                db.add(RiskAction(user_id=self.user_id, kind="emergency_liquidate", scope="account",
+                                  reason=reason, status="completed",
+                                  details={"observed_at": datetime.now(timezone.utc).isoformat(),
+                                           "note": "已请求撤销全部订单并平掉全部持仓"}))
                 db.commit()
         await self.log("critical", "risk", "已向当前券商账户发送全部平仓指令")
         await websocket_manager.broadcast(self.user_id, "engine", {"status": "liquidating"})

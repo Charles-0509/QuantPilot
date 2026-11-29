@@ -7,6 +7,7 @@ import type { EngineStatus, EvaluationHealth, PortfolioSnapshot, Strategy } from
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
 import ExecutionIncidents from '../components/ExecutionIncidents'
+import RiskActions from '../components/RiskActions'
 
 export default function Trading() {
   const client = useQueryClient()
@@ -15,9 +16,14 @@ export default function Trading() {
   const signals = useQuery({ queryKey: ['signals'], queryFn: () => api<any[]>('/api/signals?limit=80'), refetchInterval: 8000 })
   const portfolio = useQuery({ queryKey: ['portfolio'], queryFn: () => api<PortfolioSnapshot>('/api/portfolio'), retry: false, refetchInterval: 8000 })
   const action = useMutation({
-    mutationFn: ({ path, reason }: { path: string; reason: string }) => api<any>(`/api/engine/${path}`, { method: 'POST', body: JSON.stringify({ reason }) }),
-    onSuccess: () => { client.invalidateQueries({ queryKey: ['engine'] }); client.invalidateQueries({ queryKey: ['portfolio'] }) },
+    mutationFn: ({ path, reason, extra }: { path: string; reason: string; extra?: Record<string, unknown> }) => api<any>(`/api/engine/${path}`, { method: 'POST', body: JSON.stringify({ reason, ...extra }) }),
+    onSuccess: () => { client.invalidateQueries({ queryKey: ['engine'] }); client.invalidateQueries({ queryKey: ['portfolio'] }); client.invalidateQueries({ queryKey: ['risk-actions'] }) },
   })
+  const accountCancel = () => {
+    if (window.confirm('账户级紧急撤单会撤销全部开放订单，包括你的手工订单和持仓的止损止盈保护单。确认继续？')) {
+      action.mutate({ path: 'cancel-orders', reason: '用户从自动交易页面触发账户级紧急撤单', extra: { confirm_account_scope: true } })
+    }
+  }
   const clearIncident = useMutation({
     mutationFn: (symbol?: string) => api<any>('/api/engine/clear-incidents', { method: 'POST', body: JSON.stringify({ symbol }) }),
     onSuccess: () => { client.invalidateQueries({ queryKey: ['engine'] }); client.invalidateQueries({ queryKey: ['portfolio'] }) },
@@ -40,8 +46,8 @@ export default function Trading() {
       <div className="engine-visual"><div className="reactor"><Bot size={29} color={reactorColor} /></div><div className="engine-copy"><h2>{engineView.title}</h2><p>{engineReason} · 最后心跳 {formatTime(engine.data?.last_heartbeat)}</p></div></div>
       <div className="engine-actions">
         <Button disabled={running || action.isPending || activeIncidents.length > 0} onClick={() => action.mutate({ path: 'resume', reason: '用户从自动交易页面开启' })}><Play size={15} />启动引擎</Button>
-        <Button variant="secondary" disabled={!running || action.isPending} onClick={() => action.mutate({ path: 'pause', reason: '用户从自动交易页面暂停' })}><Pause size={15} />暂停并撤单</Button>
-        <Button variant="ghost" onClick={() => action.mutate({ path: 'cancel-orders', reason: '用户取消全部订单' })}><XCircle size={15} />取消开放订单</Button>
+        <Button variant="secondary" disabled={!running || action.isPending} title="停止生成新信号并撤销策略未成交的入场单；止损止盈与手工订单保持有效" onClick={() => action.mutate({ path: 'pause', reason: '用户从自动交易页面暂停' })}><Pause size={15} />暂停（撤销未成交入场单）</Button>
+        <Button variant="ghost" disabled={action.isPending} onClick={accountCancel}><XCircle size={15} />账户级紧急撤单</Button>
       </div>
     </Card>
     {running && !engineView.active && <div className={engineView.tone === 'danger' ? 'danger-callout' : 'warning-callout'} style={{ marginTop: 16 }}>
@@ -57,6 +63,7 @@ export default function Trading() {
       </Button>
     </div>}
     <ExecutionIncidents incidents={engine.data?.execution_incidents} />
+    <RiskActions limit={5} />
     {action.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(action.error as Error).message} /></div>}
     {clearIncident.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(clearIncident.error as Error).message} /></div>}
     <div className="two-column" style={{ marginTop: 16 }}>
@@ -83,7 +90,8 @@ function executionLabel(status: string) {
 
 const OUTCOME_LABELS: Record<string, string> = {
   no_trigger: '条件未触发', entry_signal: '已生成买入信号', exit_signal: '已生成卖出信号',
-  entry_matched_holding: '入场成立但已有持仓', insufficient_bars: 'K线不足', waiting_reconciliation: '等待订单对账', error: '评估出错',
+  entry_matched_holding: '入场成立但已有持仓', max_additions_reached: '入场成立但已达最大建仓次数', cooldown: '入场成立但仍在冷却期',
+  insufficient_bars: 'K线不足', unsupported: '当前券商不支持', validation_finished: '验证已结束', waiting_reconciliation: '等待订单对账', error: '评估出错',
 }
 
 function EvaluationHealthCard({ health }: { health?: EvaluationHealth }) {

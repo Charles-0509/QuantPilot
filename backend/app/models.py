@@ -67,6 +67,8 @@ class BacktestRun(Base):
     equity_curve: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     benchmark_curve: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     trades: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    # Every signal with its sizing/risk decision and fill (checklist 03).
+    decisions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -138,7 +140,61 @@ class StrategyPosition(Base):
     )
     symbol: Mapped[str] = mapped_column(String(16), index=True)
     qty: Mapped[float] = mapped_column(Float, default=0.0)
+    # Entries filled into the current position (first entry included); 0 when flat.
+    entry_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Signal bar of the latest filled entry; anchors the bar-counted cooldown.
+    last_entry_bar: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class RiskAction(Base):
+    """One circuit breaker, pause or account-level emergency action and its outcome."""
+
+    __tablename__ = "risk_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    scope: Mapped[str] = mapped_column(String(16), default="entries")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default="completed", index=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ResearchStudy(Base):
+    """Train/out-of-sample study: trials on the training window, one frozen evaluation."""
+
+    __tablename__ = "research_studies"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
+    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), index=True)
+    strategy_version: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(24), default="preparing", index=True)
+    train_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    train_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    oos_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    parameters: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    base_definition: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    trials: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    frozen_trial_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    frozen_definition: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class ResearchArtifact(Base):
+    """Frozen bars of a study; every trial and the evaluation replay from it."""
+
+    __tablename__ = "research_artifacts"
+
+    study_id: Mapped[str] = mapped_column(ForeignKey("research_studies.id", ondelete="CASCADE"), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class MarketBar(Base):

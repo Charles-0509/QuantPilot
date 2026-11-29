@@ -39,6 +39,8 @@ export type RuleDefinition = {
     value: number
     allow_pyramiding: boolean
     max_additions: number
+    allocation?: 'list_order' | 'score' | 'budget_split'
+    score_lookback?: number
   }
   order: {
     type: 'market' | 'limit'
@@ -91,12 +93,109 @@ export type BacktestRun = {
   equity_curve: Array<{ timestamp: string; equity: number }>
   benchmark_curve: Array<{ timestamp: string; equity: number }>
   trades: Array<Record<string, string | number>>
+  decisions?: BacktestDecision[] | null
   error: string | null
   created_at: string
   completed_at: string | null
 }
 
-export type BacktestSummary = Omit<BacktestRun, 'equity_curve' | 'benchmark_curve' | 'trades'>
+export type BacktestSummary = Omit<BacktestRun, 'equity_curve' | 'benchmark_curve' | 'trades' | 'decisions'>
+
+export type BacktestDecision = {
+  symbol: string
+  signal_time: string
+  action: 'buy' | 'sell' | 'short' | 'cover'
+  status: 'pending' | 'filled' | 'rejected' | 'expired' | 'cancelled' | 'unfilled'
+  reason?: string
+  signal_price?: number
+  requested_qty?: number | null
+  requested_notional?: number | null
+  approved_qty?: number | null
+  approved_notional?: number | null
+  limit_notional?: number | null
+  priority_rank?: number
+  fill_time?: string
+  fill_price?: number
+}
+
+export type ScenarioSummary = { final_equity: number | null; total_return_pct: number | null; max_drawdown_pct: number | null; trade_count: number | null; win_rate_pct: number | null; sharpe: number | null }
+
+export type FeedComparison = {
+  primary_feed: string; other_feed: string; valid: boolean; note: string
+  primary_actual: Record<string, string>; other_actual: Record<string, string>
+  common_signals: number; primary_only: number; other_only: number
+  primary_only_samples: string[][]; other_only_samples: string[][]
+  primary_trades: number; other_trades: number
+  primary_return_pct: number | null; other_return_pct: number | null; return_diff_pct: number | null
+}
+
+export type PaperComparisonRow = {
+  symbol: string; signal_time: string; action: string; stage: 'signal' | 'risk' | 'quantity' | 'fill' | 'match'; stage_label: string
+  version_mismatch?: boolean
+  backtest?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; fill_price?: number; fill_time?: string }
+  paper?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; equity?: number; filled_qty?: number; fill_price?: number; fill_time?: string; source?: string }
+}
+
+export type PaperComparison = {
+  summary: { matched: number; backtest_only: number; paper_only: number; total: number; by_stage: Record<string, number> }
+  first_divergence: { signal_time: string; symbol: string; stage: string; stage_label: string } | null
+  rows: PaperComparisonRow[]
+  window: { start: string; end: string }
+  note: string
+}
+
+export type RiskActionItem = { order_id: string; client_order_id: string; symbol: string; side: string; type: string; status: string; remaining_qty: number; role: string; role_label: string }
+export type ProtectionRow = { strategy_id: string; symbol: string; owned_qty: number; protected_qty: number; status: 'protected' | 'unprotected' | 'over_protected' | 'not_configured' | 'engine_managed'; broker_qty?: number }
+
+export type RiskAction = {
+  id: number
+  kind: 'circuit_breaker' | 'user_pause' | 'strategy_entries' | 'account_cancel' | 'emergency_liquidate'
+  scope: 'entries' | 'strategy' | 'account'
+  reason: string
+  status: 'completed' | 'pending_reconciliation'
+  details: {
+    observed_at?: string
+    cancelled?: RiskActionItem[]
+    initial_cancelled?: RiskActionItem[]
+    still_open?: RiskActionItem[]
+    kept?: RiskActionItem[]
+    protection?: ProtectionRow[]
+    protection_problems?: ProtectionRow[]
+    errors?: Record<string, string>
+    checks?: Array<{ observed_at: string; status: string; still_open: number; protection_problems: number }>
+    note?: string
+  }
+  created_at: string
+  updated_at: string
+}
+
+export type ResearchTrial = { id: string; label: string; kind: 'base' | 'neighbor' | 'custom'; definition_hash: string; dataset_sha256: string; metrics: Record<string, number | null>; created_at: string }
+
+export type ResearchStudy = {
+  id: string; strategy_id: string; strategy_version: number
+  status: 'preparing' | 'exploring' | 'frozen' | 'evaluating' | 'evaluated' | 'failed'
+  train_start: string; train_end: string; oos_end: string
+  parameters: Record<string, unknown>; trial_count: number
+  frozen_trial_id: string | null; frozen_at: string | null; error: string | null
+  created_at: string; updated_at: string
+  trials?: ResearchTrial[]
+  stability?: { neighbors: number; base_return_pct?: number; neighbor_min_return_pct?: number; neighbor_max_return_pct?: number; neighbor_profitable_share?: number; fragile?: boolean }
+  report?: ResearchReport | null
+}
+
+export type ResearchReport = {
+  evaluated_at: string; dataset_sha256: string; frozen_definition_hash: string; trial_count: number
+  train: Record<string, number | null> | null
+  out_of_sample: Record<string, number | null>
+  stress: Array<{ label: string; slippage_bps: number; extra_commission: number } & Record<string, number | null | string>>
+  breakdown: {
+    symbols: Array<{ symbol: string; pnl: number; trades: number; return_pct: number; share_of_pnl: number | null; buy_hold_pct: number | null }>
+    years: Array<{ year: number; pnl: number; trades: number; return_pct: number | null; benchmark_pct: number | null; excess_pct: number | null; share_of_pnl: number | null }>
+    total_pnl: number; top5_trades_share: number | null; ambiguous_trades: number
+    answers: Record<'single_symbol' | 'single_year' | 'ambiguous_trades', { answer: boolean; detail: string }>
+  }
+  intrabar_scenarios?: { conservative: ScenarioSummary; optimistic: ScenarioSummary } | null
+}
 
 export type ConnectionState = 'unconfigured' | 'connected' | 'degraded' | 'circuit_open' | 'unknown'
 
@@ -343,6 +442,13 @@ export type StrategyPerformance = {
   avg_loss: number | null
   profit_factor: number | null
   max_drawdown: number
+  realized_max_drawdown?: number
+  mtm_max_drawdown_pct?: number | null
+  capital_base?: number | null
+  mtm_curve?: Array<{ date: string; equity: number; realized: number; unrealized: number; complete: boolean }>
+  valuation_complete?: boolean
+  valuation_missing?: string[]
+  fees?: number
   avg_holding_minutes: number | null
   exit_breakdown: Record<string, { count: number; pnl: number }>
   curve: Array<{ time: string; pnl: number }>

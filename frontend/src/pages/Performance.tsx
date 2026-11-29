@@ -34,13 +34,13 @@ export default function Performance() {
   const total = rows.reduce((sum, row) => sum + row.total_pnl, 0)
 
   return <>
-    <PageHeader eyebrow="LIVE PAPER ATTRIBUTION" title="策略绩效" description="用每个策略自己的模拟盘成交计算盈亏，不含手动持仓、现金管理和其他策略。数据未扣手续费。" />
+    <PageHeader eyebrow="LIVE PAPER ATTRIBUTION" title="策略绩效" description="用每个策略自己的模拟盘成交计算盈亏，不含手动持仓、现金管理和其他策略。已扣除券商回报的佣金（Alpaca 股票交易佣金为 0）。" />
     {query.data!.prices_status !== 'ok' && <div className="warning-callout" style={{ marginBottom: 16 }}>当前持仓价格暂不可用，未实现盈亏可能缺失；已平仓盈亏不受影响。</div>}
     <Card>
       <div className="card-header"><div><h2>策略排行榜</h2><p>按总盈亏排序；点击一行查看明细 · 更新于 {formatTime(query.data!.as_of)}</p></div>
         <Badge tone={total >= 0 ? 'success' : 'danger'}>合计 {money(total)}</Badge></div>
       {rows.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>策略</th><th>总盈亏</th><th>已实现</th><th>未实现</th><th>交易</th><th>胜率</th><th>盈亏比</th><th>最大回撤</th><th>状态</th></tr></thead>
+        <thead><tr><th>策略</th><th>总盈亏</th><th>已实现</th><th>未实现</th><th>交易</th><th>胜率</th><th>盈亏比</th><th title="按每日收盘价盯市的策略净值最大回撤，含未实现盈亏">盯市最大回撤</th><th title="只看已平仓交易的累计盈亏，不含持仓浮亏">已实现盈亏回撤</th><th>状态</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.strategy_id} onClick={() => setSelected(row.strategy_id)} style={{ cursor: 'pointer', background: row.strategy_id === current?.strategy_id ? 'rgba(61,246,222,.06)' : undefined }}>
           <td><strong>{row.name}</strong><div className="field-hint">{row.symbols.join(' · ')}</div></td>
           <td className={pnlClass(row.total_pnl)}>{money(row.total_pnl)}</td>
@@ -49,7 +49,8 @@ export default function Performance() {
           <td>{row.trades}</td>
           <td>{row.win_rate == null ? '—' : `${row.win_rate.toFixed(0)}%`}</td>
           <td>{row.profit_factor == null ? (row.trades && !row.losses ? '无亏损' : '—') : row.profit_factor.toFixed(2)}</td>
-          <td className="negative">{row.trades ? money(row.max_drawdown) : '—'}</td>
+          <td className="negative">{row.mtm_max_drawdown_pct == null ? '—' : `${row.mtm_max_drawdown_pct.toFixed(2)}%`}{row.valuation_complete === false && <div className="field-hint">估值不完整</div>}</td>
+          <td className="negative">{row.trades ? money(row.realized_max_drawdown ?? row.max_drawdown) : '—'}</td>
           <td><Badge tone={row.enabled ? 'success' : 'neutral'}>{row.enabled ? '已启用' : '已停用'}</Badge></td>
         </tr>)}</tbody></table></div> : <Empty title="还没有策略成交" detail="策略在模拟盘成交后，这里会自动出现。" />}
     </Card>
@@ -72,8 +73,13 @@ function StrategyDetail({ row }: { row: StrategyPerformance }) {
         </div>
       </Card>
       <Card>
-        <div className="card-header"><div><h2>累计已实现盈亏</h2><p>每笔平仓后的累计结果</p></div></div>
-        {row.curve.length ? <EquityChart equity={row.curve.map((point) => ({ timestamp: point.time, equity: point.pnl }))} /> : <Empty title="尚无已平仓交易" />}
+        <div className="card-header"><div><h2>策略盯市净值</h2><p>资本基准 = 历史最大占用资金{row.capital_base ? `（${money(row.capital_base)}）` : ''}；每日收盘价估值，含未实现盈亏与佣金</p></div>
+          {row.mtm_max_drawdown_pct != null && <Badge tone="danger">最大回撤 {row.mtm_max_drawdown_pct.toFixed(2)}%</Badge>}</div>
+        {row.valuation_complete === false && <div className="warning-callout" style={{ margin: '0 16px 12px' }}>
+          估值不完整：{row.valuation_missing?.length ? `${row.valuation_missing.join('、')} 缺少收盘价，按开仓价估值；` : ''}部分交易日缺少当日收盘价，沿用最近一次收盘价。
+        </div>}
+        {row.mtm_curve?.length ? <EquityChart equity={row.mtm_curve.map((point) => ({ timestamp: point.date, equity: point.equity }))} /> : <Empty title="尚无可估值的持仓或交易" />}
+        <p className="field-hint" style={{ padding: '0 16px 14px' }}>已实现盈亏最大回撤：{row.trades ? money(row.realized_max_drawdown ?? row.max_drawdown) : '—'}（只看已平仓交易，持仓浮亏不计入）{row.fees ? ` · 佣金合计 ${money(row.fees)}` : ''}</p>
       </Card>
     </div>
     <Card style={{ marginTop: 16 } as any}>

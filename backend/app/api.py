@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -16,6 +18,9 @@ from .auth_api import require_session
 from .database import SessionLocal, get_db
 from .models import (
     BacktestRun,
+    RiskAction,
+    ResearchArtifact,
+    ResearchStudy,
     BacktestArtifact,
     BrokerSettings,
     ConnectionConfig,
@@ -33,6 +38,10 @@ from .models import (
     utcnow,
 )
 from .schemas import (
+    AccountCancelAction,
+    ResearchStudyCreate,
+    ResearchTrialRequest,
+    ResearchFreezeRequest,
     BacktestRead,
     BacktestRequest,
     BacktestSummaryRead,
@@ -55,12 +64,14 @@ from .schemas import (
 )
 from .services.alpaca_service import AlpacaService
 from .services.auth import AuthenticatedSession
-from .services.backtest import run_backtest
 from .services.option_backtest import OPTION_DATA_START, RecordingOptionHistory, run_option_backtest
-from .services.backtest_artifacts import pack_experiment
+from .services.backtest_artifacts import pack_experiment, run_stock_backtest
+from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.rules import required_history
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
 from .services.performance import strategy_performance
+from .services import research
+from .services.instruments import is_option_symbol
 from .services.strategy_ai import StrategyAIError, draft_strategy, test_connection
 from .services.engine import (
     ConnectionReconfigurationBlockedError,
@@ -75,6 +86,8 @@ from .services.quotes import market_quotes
 from .services.strategy_safety import strategy_has_unresolved_execution
 from .services.websocket import websocket_manager
 
+logger = logging.getLogger(__name__)
+ET = ZoneInfo("America/New_York")
 router = APIRouter(prefix="/api")
 backtest_semaphore = asyncio.Semaphore(2)
 
@@ -985,6 +998,7 @@ def list_backtests(
             defer(BacktestRun.equity_curve),
             defer(BacktestRun.benchmark_curve),
             defer(BacktestRun.trades),
+            defer(BacktestRun.decisions),
         )
         .order_by(BacktestRun.created_at.desc())
         .limit(50)
@@ -1077,17 +1091,53 @@ async def execute_backtest_job(
                 metadata['warnings'] = warnings
                 return result.metrics, result.equity_curve, result.benchmark_curve, result.trades, artifact, metadata
             metadata['warnings'] = warnings
-            result = run_backtest(
-                definition,
-                {symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols},
+            fractionable = bool(getattr(alpaca, 'supports_fractional', True))
+            run_kwargs = dict(
                 initial_cash=payload.initial_cash,
                 slippage_bps=payload.slippage_bps,
                 commission=payload.commission,
                 benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
                 start=payload.start,
                 risk_settings=frozen_risk,
+                fractionable=fractionable,
             )
-            return result.metrics, result.equity_curve, result.benchmark_curve, result.trades, artifact, metadata
+
+            def fetch_minutes(symbol, start, end):
+                return alpaca.get_bars([symbol], '1Min', start.to_pydatetime(), end.to_pydatetime(),
+                                       use_cache=True, **feed_kwargs).get(symbol)
+
+            symbol_frames = {symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols}
+            result, minute_frames, fill_model = run_stock_backtest(
+                definition, symbol_frames, fetch_minutes=fetch_minutes, **run_kwargs)
+            feed_by_symbol = {symbol: frames[symbol].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex')
+                              for symbol in requested}
+            fallbacks = sorted(symbol for symbol, feed in feed_by_symbol.items() if feed != payload.data_feed)
+            if fallbacks:
+                warnings.append(f'{"、".join(fallbacks)} 请求 {payload.data_feed.upper()} 行情但实际使用 '
+                                f'{feed_by_symbol[fallbacks[0]].upper()}（订阅不含该行情源时自动回退）')
+            artifact, metadata = pack_experiment(definition_data, payload_data, frames, frozen_risk,
+                data_feed=frames[requested[0]].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex'),
+                adjustment=getattr(alpaca, 'history_adjustment', 'all'), minute_frames=minute_frames,
+                fill_model=fill_model, feed_by_symbol=feed_by_symbol)
+            metadata['warnings'] = warnings
+            metadata['requested_feed'] = payload.data_feed
+            if fill_model['ambiguous_bars'] > fill_model['resolved_bars']:
+                warnings.append(f'{fill_model["ambiguous_bars"] - fill_model["resolved_bars"]} 根K线内止损/止盈顺序无法确定，'
+                                '结果按保守顺序计算，另列乐观情景供对比')
+            if payload.compare_feed and feed_kwargs:
+                other = 'iex' if payload.data_feed == 'sip' else 'sip'
+                other_frames = alpaca.get_bars(list(definition.symbols), definition.timeframe, history_start,
+                                               payload.end, use_cache=True, feed=other)
+                other_result, _, _ = run_stock_backtest(
+                    definition, {symbol: other_frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols},
+                    **run_kwargs)
+                other_feeds = {symbol: other_frames.get(symbol, pd.DataFrame()).attrs.get('data_feed') or other
+                               for symbol in definition.symbols}
+                result.metrics['feed_comparison'] = compare_feeds(
+                    payload.data_feed, {s: feed_by_symbol[s] for s in definition.symbols}, result,
+                    other, other_feeds, other_result)
+            return (result.metrics, result.equity_curve, result.benchmark_curve, result.trades,
+                    artifact, {**metadata, 'decisions': result.decisions})
 
         try:
             metrics, equity, benchmark, trades, artifact, metadata = await asyncio.to_thread(execute)
@@ -1100,6 +1150,7 @@ async def execute_backtest_job(
                 if run is None:
                     return
                 run.status = "completed"
+                run.decisions = metadata.pop('decisions', None) or []
                 run.parameters = {**frozen_parameters, **metadata, 'strategy_definition': definition_data}
                 db.add(BacktestArtifact(run_id=run.id, content=artifact))
                 run.metrics = metrics
@@ -1198,6 +1249,83 @@ async def create_backtest(
     return run
 
 
+@router.get("/backtests/{run_id}/paper-comparison")
+def backtest_paper_comparison(
+    run_id: str,
+    db: Session = Depends(get_db),
+    user_id: int = Depends(current_user_id),
+) -> dict[str, Any]:
+    """Match a completed backtest's signals with the same strategy's Paper execution."""
+    run = db.scalar(select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail="回测记录不存在")
+    if run.status != "completed":
+        raise HTTPException(status_code=409, detail="回测尚未完成")
+    if not run.decisions:
+        raise HTTPException(status_code=409, detail="此回测没有逐笔决策记录（旧版本回测），请重新运行")
+    params = run.parameters or {}
+    start = datetime.fromisoformat(str(params["start"]).replace("Z", "+00:00"))
+    end = datetime.fromisoformat(str(params["end"]).replace("Z", "+00:00"))
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=timezone.utc)
+    symbols = set(params.get("symbols") or [])
+    signals = db.scalars(select(Signal).where(
+        Signal.user_id == user_id, Signal.strategy_id == run.strategy_id,
+        Signal.bar_timestamp >= start, Signal.bar_timestamp <= end,
+    ).order_by(Signal.bar_timestamp)).all()
+    orders = db.scalars(select(OrderRecord).where(
+        OrderRecord.user_id == user_id, OrderRecord.signal_id.in_([row.id for row in signals]))).all() if signals else []
+    primary: dict[str, OrderRecord] = {}
+    for record in orders:
+        if (record.raw or {}).get("parent_order_id"):
+            continue
+        current = primary.get(record.signal_id)
+        if current is None or (record.filled_qty or 0) > (current.filled_qty or 0):
+            primary[record.signal_id] = record
+    paper_signals = []
+    for row in signals:
+        if symbols and row.symbol.upper() not in symbols:
+            continue
+        record = primary.get(row.id)
+        raw = (record.raw or {}) if record else {}
+        raw = raw.get("order") if isinstance(raw.get("order"), dict) else raw
+        status = row.status
+        if record is not None and status not in ("rejected",):
+            status = str(record.status or status).lower().split(".")[-1]
+            if status in ("canceled", "cancelled", "expired") and (record.filled_qty or 0) > 0:
+                status = "partially_filled_canceled"
+        paper_signals.append({
+            "symbol": row.symbol.upper(), "bar_timestamp": row.bar_timestamp, "action": row.action,
+            "status": status, "reason": (row.payload or {}).get("error") or "",
+            "payload": row.payload or {}, "filled_qty": record.filled_qty if record else 0,
+            "fill_price": record.filled_avg_price if record else None, "fill_time": raw.get("filled_at"),
+        })
+    rejections = []
+    logs = db.scalars(select(EventLog).where(
+        EventLog.user_id == user_id, EventLog.category == "risk",
+        EventLog.created_at >= start, EventLog.created_at <= end + timedelta(days=1),
+    )).all()
+    for log in logs:
+        details = log.details or {}
+        if details.get("strategy_id") != run.strategy_id or not details.get("decision") or not details.get("bar_timestamp"):
+            continue
+        if symbols and str(details.get("symbol", "")).upper() not in symbols:
+            continue
+        rejections.append({"symbol": str(details["symbol"]).upper(), "bar_timestamp": details["bar_timestamp"],
+                           "action": "short" if (run.parameters or {}).get("strategy_definition", {}).get("direction") == "short" else "buy",
+                           "decision": details["decision"], "reason": details["decision"].get("reason")})
+    report = compare_with_paper(
+        decisions=run.decisions, initial_cash=float(params.get("initial_cash") or 100_000),
+        paper_signals=paper_signals, paper_rejections=rejections,
+        strategy_version=params.get("strategy_version"))
+    report["window"] = {"start": start.isoformat(), "end": end.isoformat()}
+    report["note"] = ("回测按初始资金计算仓位，Paper 按账户净值计算；数量按“占净值比例”比较。"
+                      "早于本版本的 Paper 记录没有风控决策明细，数量差异只能按股数比较。")
+    return report
+
+
 @router.get('/backtests/{run_id}/artifact')
 def export_backtest_artifact(run_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
     artifact = db.scalar(select(BacktestArtifact).join(BacktestRun).where(
@@ -1206,6 +1334,251 @@ def export_backtest_artifact(run_id: str, db: Session = Depends(get_db), user_id
         raise HTTPException(status_code=404, detail='此回测没有实验快照（旧记录不支持补造）')
     return Response(content=artifact.content, media_type='application/gzip',
                     headers={'Content-Disposition': f'attachment; filename="backtest-{run_id}.json.gz"'})
+
+
+
+# ----- out-of-sample research (checklist 08) --------------------------------
+research_lock = asyncio.Lock()
+
+
+def study_view(study: ResearchStudy, *, full: bool = True) -> dict[str, Any]:
+    trials = study.trials or []
+    data = {
+        "id": study.id, "strategy_id": study.strategy_id, "strategy_version": study.strategy_version,
+        "status": study.status, "train_start": study.train_start, "train_end": study.train_end,
+        "oos_end": study.oos_end, "parameters": study.parameters or {}, "trial_count": len(trials),
+        "frozen_trial_id": study.frozen_trial_id, "frozen_at": study.frozen_at, "error": study.error,
+        "created_at": study.created_at, "updated_at": study.updated_at,
+    }
+    if full:
+        data["trials"] = [{key: value for key, value in trial.items() if key != "definition"} for trial in trials]
+        data["stability"] = research.stability(trials, (study.parameters or {}).get("base_trial_id"))
+        data["report"] = study.report
+    return data
+
+
+def _owned_study(db: Session, study_id: str, user_id: int) -> ResearchStudy:
+    study = db.scalar(select(ResearchStudy).where(ResearchStudy.id == study_id, ResearchStudy.user_id == user_id))
+    if study is None:
+        raise HTTPException(status_code=404, detail="研究记录不存在")
+    return study
+
+
+def _load_study_frames(study_id: str) -> dict[str, pd.DataFrame]:
+    with SessionLocal() as db:
+        artifact = db.get(ResearchArtifact, study_id)
+        if artifact is None:
+            raise ValueError("研究快照不存在")
+        frames, _ = research.unpack_study_data(artifact.content)
+    return frames
+
+
+async def _study_job(study_id: str, work) -> None:
+    async with research_lock:
+        try:
+            await asyncio.to_thread(work)
+        except Exception as exc:
+            with SessionLocal() as db:
+                study = db.get(ResearchStudy, study_id)
+                if study is not None:
+                    study.error = str(exc)[:500]
+                    if study.status in ("preparing", "evaluating"):
+                        study.status = "failed" if study.status == "preparing" else "frozen"
+                    db.commit()
+
+
+@router.get("/research/studies")
+def list_studies(strategy_id: str | None = None, db: Session = Depends(get_db),
+                 user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+    statement = select(ResearchStudy).where(ResearchStudy.user_id == user_id)
+    if strategy_id:
+        statement = statement.where(ResearchStudy.strategy_id == strategy_id)
+    rows = db.scalars(statement.order_by(ResearchStudy.created_at.desc()).limit(30)).all()
+    return [study_view(row, full=False) for row in rows]
+
+
+@router.get("/research/studies/{study_id}")
+def get_study(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+    return study_view(_owned_study(db, study_id, user_id))
+
+
+@router.post("/research/studies", status_code=202)
+async def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks,
+                       db: Session = Depends(get_db), alpaca: AlpacaService = Depends(get_alpaca),
+                       user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+    strategy = db.scalar(select(Strategy).where(
+        Strategy.id == payload.strategy_id,
+        (Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id)))
+    if strategy is None:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    definition = RuleDefinition.model_validate(strategy.definition)
+    if definition.is_option:
+        raise HTTPException(status_code=422, detail="样本外检验目前只支持股票策略")
+    if not alpaca.configured:
+        raise HTTPException(status_code=503, detail="需要配置券商账户以获取历史行情")
+    risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
+    params = {"initial_cash": payload.initial_cash, "slippage_bps": payload.slippage_bps,
+              "commission": payload.commission, "benchmark": payload.benchmark, "data_feed": payload.data_feed,
+              "risk_settings": TradingEngine._risk_settings_snapshot(risk) if risk is not None else {},
+              "fractionable": bool(getattr(alpaca, "supports_fractional", True))}
+    study = ResearchStudy(user_id=user_id, strategy_id=strategy.id, strategy_version=strategy.version,
+                          status="preparing", train_start=payload.train_start, train_end=payload.train_end,
+                          oos_end=payload.oos_end, parameters=params,
+                          base_definition=definition.model_dump(mode="json"), trials=[])
+    db.add(study)
+    db.commit()
+    study_id = study.id
+    view = study_view(study)
+    db.close()
+
+    def work() -> None:
+        history_bars = max(definition.warmup_bars, required_history(definition))
+        history_start = payload.train_start - timedelta(
+            days=AlpacaService._recent_window_days(definition.timeframe, history_bars))
+        requested = list(dict.fromkeys([*definition.symbols, payload.benchmark]))
+        feed_kwargs = {"feed": payload.data_feed} if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available") else {}
+        frames = alpaca.get_bars(requested, definition.timeframe, history_start, payload.oos_end,
+                                 use_cache=True, **feed_kwargs)
+        for symbol in requested:
+            if symbol not in frames or frames[symbol].empty:
+                raise ValueError(f"{symbol} 缺少行情，无法建立研究快照")
+        feeds = {symbol: frames[symbol].attrs.get("data_feed") for symbol in requested}
+        content, digest = research.pack_study_data(frames, {"feed_by_symbol": feeds,
+                                                            "timeframe": definition.timeframe})
+        base = definition.model_dump(mode="json")
+        result = research.run_window(base, frames, payload.train_start, payload.train_end, params)
+        trial = research.make_trial("原始参数", "base", base, result, digest)
+        with SessionLocal() as session:
+            session.add(ResearchArtifact(study_id=study_id, content=content))
+            row = session.get(ResearchStudy, study_id)
+            row.trials = [trial]
+            row.parameters = {**row.parameters, "dataset_sha256": digest, "feed_by_symbol": feeds,
+                              "base_trial_id": trial["id"]}
+            row.status = "exploring"
+            session.commit()
+
+    background_tasks.add_task(_study_job, study_id, work)
+    return view
+
+
+@router.post("/research/studies/{study_id}/trials", status_code=202)
+async def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: BackgroundTasks,
+                     db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+    study = _owned_study(db, study_id, user_id)
+    if study.status != "exploring":
+        raise HTTPException(status_code=409, detail="参数已冻结或研究未就绪，不能再在训练期试验")
+    if len(study.trials or []) >= research.MAX_TRIALS:
+        raise HTTPException(status_code=409, detail=f"每个研究最多 {research.MAX_TRIALS} 次试验")
+    base = (study.base_definition or {})
+    if payload.mode == "custom":
+        if payload.definition is None:
+            raise HTTPException(status_code=422, detail="自定义试验需要策略定义")
+        custom = payload.definition.model_dump(mode="json")
+        if custom["symbols"] != base.get("symbols") or custom["timeframe"] != base.get("timeframe"):
+            raise HTTPException(status_code=422, detail="试验不能改变股票池或周期（快照只包含原始股票池）")
+        variants = [(payload.label or "自定义参数", custom)]
+        kind = "custom"
+    else:
+        variants = research.neighbor_variants(base)
+        kind = "neighbor"
+        if not variants:
+            raise HTTPException(status_code=422, detail="策略中没有可调整的数值参数")
+    params = dict(study.parameters or {})
+    train_start, train_end = study.train_start, study.train_end
+    db.close()
+
+    def work() -> None:
+        frames = _load_study_frames(study_id)
+        new_trials = [research.make_trial(label, kind, definition,
+                                          research.run_window(definition, frames, train_start, train_end, params),
+                                          params.get("dataset_sha256", ""))
+                      for label, definition in variants]
+        with SessionLocal() as session:
+            row = session.get(ResearchStudy, study_id)
+            if row.status != "exploring":
+                return
+            row.trials = [*(row.trials or []), *new_trials][: research.MAX_TRIALS]
+            session.commit()
+
+    background_tasks.add_task(_study_job, study_id, work)
+    return {"status": "running", "trials": len(variants)}
+
+
+@router.post("/research/studies/{study_id}/freeze")
+def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: Session = Depends(get_db),
+                 user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+    study = _owned_study(db, study_id, user_id)
+    if study.status != "exploring":
+        raise HTTPException(status_code=409, detail="只有探索阶段的研究可以冻结参数")
+    trial = next((item for item in study.trials or [] if item["id"] == payload.trial_id), None)
+    if trial is None:
+        raise HTTPException(status_code=404, detail="试验不存在")
+    study.frozen_trial_id = trial["id"]
+    study.frozen_definition = trial["definition"]
+    study.frozen_at = utcnow()
+    study.status = "frozen"
+    db.commit()
+    return study_view(study)
+
+
+@router.post("/research/studies/{study_id}/evaluate", status_code=202)
+async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
+                         user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+    study = _owned_study(db, study_id, user_id)
+    if study.status == "evaluated":
+        raise HTTPException(status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）")
+    if study.status != "frozen" or not study.frozen_definition:
+        raise HTTPException(status_code=409, detail="请先在训练期选定并冻结参数")
+    study.status = "evaluating"
+    db.commit()
+    frozen = dict(study.frozen_definition)
+    params = dict(study.parameters or {})
+    train_end, oos_end = study.train_end, study.oos_end
+    trials = list(study.trials or [])
+    frozen_trial = next((item for item in trials if item["id"] == study.frozen_trial_id), None)
+    db.close()
+
+    def work() -> None:
+        frames = _load_study_frames(study_id)
+        oos = research.run_window(frozen, frames, train_end, oos_end, params)
+        stress = []
+        for label, slip, extra in research.STRESS_SCENARIOS:
+            result = oos if (slip, extra) == (1.0, 0.0) else research.run_window(
+                frozen, frames, train_end, oos_end, params, slippage_scale=slip, extra_commission=extra)
+            stress.append({"label": label, "slippage_bps": params["slippage_bps"] * slip,
+                           "extra_commission": extra, **research.summarize(result)})
+        report = {
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+            "dataset_sha256": params.get("dataset_sha256"),
+            "frozen_definition_hash": research.definition_hash(frozen),
+            "trial_count": len(trials),
+            "train": frozen_trial["metrics"] if frozen_trial else None,
+            "out_of_sample": research.summarize(oos),
+            "stress": stress,
+            "breakdown": research.breakdown(oos, frames, params, train_end, oos_end),
+            "stability": research.stability(trials, frozen_trial["id"] if frozen_trial else None)
+            if frozen_trial and frozen_trial["kind"] == "base" else research.stability(trials, params.get("base_trial_id")),
+            "intrabar_scenarios": (oos.metrics or {}).get("intrabar_scenarios"),
+        }
+        with SessionLocal() as session:
+            row = session.get(ResearchStudy, study_id)
+            row.report = report
+            row.status = "evaluated"
+            row.error = None
+            session.commit()
+
+    background_tasks.add_task(_study_job, study_id, work)
+    return {"status": "evaluating"}
+
+
+@router.get("/research/studies/{study_id}/artifact")
+def export_study_artifact(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+    _owned_study(db, study_id, user_id)
+    artifact = db.get(ResearchArtifact, study_id)
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="研究快照尚未生成")
+    return Response(content=artifact.content, media_type="application/gzip",
+                    headers={"Content-Disposition": f'attachment; filename="research-{study_id}.json.gz"'})
 
 
 def execution_incident_summaries(db: Session, user_id: int) -> list[dict[str, Any]]:
@@ -1325,9 +1698,46 @@ async def performance_strategies(
         with SessionLocal() as db:
             portfolio_snapshot = build_portfolio(alpaca, db, user_id)
             prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []}
+            closes, closes_status = performance_daily_closes(alpaca, db, user_id)
             return {"as_of": portfolio_snapshot["as_of"], "prices_status": portfolio_snapshot["status"],
-                    "strategies": strategy_performance(db, user_id, prices)}
+                    "closes_status": closes_status,
+                    "strategies": strategy_performance(db, user_id, prices, closes)}
     return await asyncio.to_thread(read)
+
+
+def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[str, pd.Series], str]:
+    """Session closes (keyed by New York date) for every symbol a strategy has filled."""
+    rows = db.execute(select(OrderRecord.symbol, func.min(OrderRecord.submitted_at)).where(
+        OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
+    ).group_by(OrderRecord.symbol)).all()
+    if not rows or not getattr(alpaca, "configured", False):
+        return {}, "unavailable" if rows else "ok"
+    first = min(row[1] for row in rows)
+    first = first.replace(tzinfo=timezone.utc) if first.tzinfo is None else first
+    start = first - timedelta(days=7)
+    end = datetime.now(timezone.utc)
+    stocks = sorted({row[0].upper() for row in rows if not is_option_symbol(row[0])})
+    options = sorted({row[0].upper() for row in rows if is_option_symbol(row[0])})
+    frames: dict[str, pd.DataFrame] = {}
+    status = "ok"
+    try:
+        if stocks:
+            kwargs = {"feed": "sip"} if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available") else {}
+            frames.update(alpaca.get_bars(stocks, "1Day", start, end, use_cache=True, **kwargs))
+        if options and hasattr(alpaca, "get_option_bars"):
+            frames.update(alpaca.get_option_bars(options, "1Day", start, end))
+    except Exception as exc:
+        logger.warning("Performance closes unavailable: %s", exc)
+        status = "partial"
+    closes: dict[str, pd.Series] = {}
+    for symbol, frame in frames.items():
+        if frame is None or frame.empty or "close" not in frame:
+            continue
+        index = pd.DatetimeIndex(frame.index)
+        index = index.tz_localize("UTC") if index.tz is None else index
+        series = pd.Series(frame["close"].astype(float).values, index=[stamp.date() for stamp in index.tz_convert(ET)])
+        closes[symbol.upper()] = series[~series.index.duplicated(keep="last")].sort_index()
+    return closes, status
 
 
 @router.get("/ai/settings")
@@ -1443,11 +1853,46 @@ async def pause_engine(payload: EngineAction, engine: TradingEngine = Depends(ge
 
 
 @router.post("/engine/cancel-orders")
-async def cancel_orders(engine: TradingEngine = Depends(get_engine)) -> Any:
+async def cancel_orders(payload: AccountCancelAction, engine: TradingEngine = Depends(get_engine)) -> Any:
+    """Account-level emergency: every open order, manual and protective included."""
+    if not payload.confirm_account_scope:
+        raise HTTPException(status_code=422, detail="账户级撤单会撤销手工单和保护单，需要明确确认")
     try:
-        return await engine.cancel_all_orders()
+        return await engine.cancel_all_orders(payload.reason)
     except Exception as exc:
         raise service_error(exc) from exc
+
+
+@router.post("/strategies/{strategy_id}/cancel-entries")
+async def cancel_strategy_entries(
+    strategy_id: str,
+    db: Session = Depends(get_db),
+    engine: TradingEngine = Depends(get_engine),
+    user_id: int = Depends(current_user_id),
+) -> dict[str, Any]:
+    """Cancel one strategy's unfilled entries; its protective orders stay active."""
+    strategy = db.scalar(select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id))
+    if strategy is None:
+        raise HTTPException(status_code=404, detail="策略不存在")
+    db.close()
+    try:
+        action_id = await engine.cancel_strategy_entries(strategy_id, f"用户撤销策略 {strategy.name} 未成交入场单")
+    except Exception as exc:
+        raise service_error(exc) from exc
+    return {"risk_action_id": action_id}
+
+
+@router.get("/risk/actions")
+def list_risk_actions(
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user_id: int = Depends(current_user_id),
+) -> list[dict[str, Any]]:
+    rows = db.scalars(select(RiskAction).where(RiskAction.user_id == user_id)
+                      .order_by(RiskAction.id.desc()).limit(limit)).all()
+    return [{"id": row.id, "kind": row.kind, "scope": row.scope, "reason": row.reason,
+             "status": row.status, "details": row.details or {},
+             "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]
 
 
 @router.post("/engine/emergency-liquidate")

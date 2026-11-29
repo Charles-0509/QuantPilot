@@ -132,7 +132,12 @@ def test_global_exposure_and_symbol_limits_apply():
         slippage_bps=0,
         risk_settings={"max_symbol_pct": 30, "max_total_exposure_pct": 20},
     )
-    assert result.trades[0]["qty"] == 200
+    # Over-limit entries are rejected whole, exactly like the trading engine.
+    assert not result.trades
+    rejected = [event for event in result.decisions if event.get("status") == "rejected"]
+    assert rejected and "单只股票仓位将超过 30.0%" in rejected[0]["reason"]
+    assert rejected[0]["requested_notional"] == 80_000
+    assert rejected[0]["limit_notional"] == 30_000
 
 
 def test_day_limit_expires_but_gtc_can_fill_later_session():

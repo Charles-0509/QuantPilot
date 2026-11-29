@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -10,8 +11,15 @@ import pandas as pd
 from app.schemas import PriceGuard, RuleDefinition
 
 from .indicators import atr, ensure_frame
+from .entry_decision import (
+    EntryBook,
+    EntryLimits,
+    bars_since_entry,
+    decide_entry,
+    entry_eligibility,
+    requested_entry_qty,
+)
 from .rules import evaluate_tree, required_history
-from .sizing import normalize_entry_qty
 
 
 @dataclass(slots=True)
@@ -28,6 +36,10 @@ class Position:
     high_water: float = 0
     entry_fees: float = 0
     short: bool = False
+    entry_bar: pd.Timestamp | None = None
+    # A limit entry filled inside its bar (the open did not reach the limit).
+    entry_intrabar: bool = False
+    entry_limit: float | None = None
 
 
 @dataclass(slots=True)
@@ -39,6 +51,8 @@ class PendingAction:
     stop_atr: float | None = None
     take_atr: float | None = None
     session_date: Any = None
+    score: float = 0.0
+    event: dict[str, Any] | None = None
 
 
 @dataclass
@@ -47,6 +61,23 @@ class BacktestResult:
     equity_curve: list[dict[str, Any]]
     benchmark_curve: list[dict[str, Any]]
     trades: list[dict[str, Any]]
+    decisions: list[dict[str, Any]] = field(default_factory=list)
+    intrabar_windows: list[dict[str, Any]] = field(default_factory=list)
+
+
+# Fill-model identity recorded in every experiment snapshot.
+FILL_MODEL_VERSION = "bar-fill-v3"
+MAX_DECISIONS = 5000
+# Minute bars may only resolve this many ambiguous bars per run.
+MAX_INTRABAR_RESOLUTIONS = 60
+TIMEFRAME_DELTA = {
+    "5Min": pd.Timedelta("5min"),
+    "15Min": pd.Timedelta("15min"),
+    "30Min": pd.Timedelta("30min"),
+    "1Hour": pd.Timedelta("1h"),
+    "1Day": pd.Timedelta("1D"),
+}
+IntrabarResolver = Callable[[str, pd.Timestamp, pd.Timestamp], "pd.DataFrame | None"]
 
 
 MAX_CHART_POINTS = 1200
@@ -65,22 +96,52 @@ def _price_guard(entry_price: float, guard: PriceGuard | None, atr_value: float 
 
 
 def _position_size(definition: RuleDefinition, equity: float, cash: float, price: float, stop: float | None) -> float:
-    """Shares to open. For shorts ``cash`` is the remaining 1x short capacity."""
-    config = definition.position
-    short = definition.is_short
-    if config.mode == "fixed_qty":
-        qty = config.value
-    elif config.mode == "fixed_notional":
-        qty = config.value / price
-    elif config.mode == "risk_based":
-        risk_per_share = (stop - price) if short and stop is not None else (price - stop if stop is not None else 0)
-        if stop is None or risk_per_share <= 0:
-            return 0
-        risk_dollars = equity * config.value / 100
-        qty = risk_dollars / risk_per_share
-    else:
-        qty = equity * config.value / 100 / price
+    """Requested shares clamped to ``cash`` (kept for the option backtester)."""
+    qty = requested_entry_qty(definition, equity, price, stop)
     return max(0, min(qty, cash / price))
+
+
+def signal_score(frame: pd.DataFrame, bar_index: int, lookback: int) -> float:
+    """Rate of change used by the ``score`` allocation mode (higher first)."""
+    if bar_index < lookback:
+        return 0.0
+    base = float(frame["close"].iloc[bar_index - lookback])
+    value = float(frame["close"].iloc[bar_index])
+    return value / base - 1 if base > 0 else 0.0
+
+
+def resolve_intrabar(
+    fine: pd.DataFrame | None,
+    *,
+    short: bool,
+    stop: float | None,
+    take: float | None,
+    entry_limit: float | None,
+) -> str | None:
+    """Walk finer bars in time order; return ``stop``, ``take``, ``none`` or ``None``.
+
+    ``entry_limit`` is set when the position was opened by a limit fill inside
+    the bar being resolved: exits are only possible after the first finer bar
+    that touches the limit, and in that fill bar only the stop counts.
+    """
+    if fine is None or fine.empty:
+        return None
+    filled = entry_limit is None
+    for _, row in fine.sort_index().iterrows():
+        high, low = float(row["high"]), float(row["low"])
+        fill_bar = False
+        if not filled:
+            touched = high >= entry_limit if short else low <= entry_limit
+            if not touched:
+                continue
+            filled, fill_bar = True, True
+        stop_hit = stop is not None and (high >= stop if short else low <= stop)
+        take_hit = take is not None and (low <= take if short else high >= take)
+        if stop_hit:
+            return "stop"
+        if take_hit and not fill_bar:
+            return "take"
+    return "none" if filled else None
 
 
 def run_backtest(
@@ -93,15 +154,33 @@ def run_backtest(
     *,
     start: Any = None,
     risk_settings: dict[str, Any] | None = None,
+    fractionable: bool = True,
+    intrabar: str = "conservative",
+    intrabar_resolver: IntrabarResolver | None = None,
 ) -> BacktestResult:
+    """Simulate ``definition`` on completed bars.
+
+    ``intrabar`` decides bars whose high/low order is unknown (stop and take
+    both touched, or a take touched in the bar where a limit entry filled):
+    ``conservative`` assumes the worse order, ``optimistic`` the better one.
+    ``intrabar_resolver`` may return finer bars for such a bar; when it does
+    the real order is used instead and the event counts as resolved.
+    """
+    if intrabar not in {"conservative", "optimistic"}:
+        raise ValueError("intrabar must be conservative or optimistic")
     frames: dict[str, pd.DataFrame] = {}
     signals: dict[str, tuple[pd.Series, pd.Series]] = {}
     protection_atr: dict[str, dict[str, pd.Series]] = {}
     required_bars = max(definition.warmup_bars, required_history(definition))
     limits = risk_settings or {}
-    max_positions = min(definition.risk.max_positions, limits.get('max_positions', 30))
-    max_symbol_pct = min(definition.risk.max_symbol_pct, limits.get('max_symbol_pct', 100))
-    max_exposure_pct = limits.get('max_total_exposure_pct', 100)
+    entry_limits = EntryLimits(
+        global_symbol_pct=limits.get('max_symbol_pct') or 100,
+        strategy_symbol_pct=definition.risk.max_symbol_pct,
+        total_exposure_pct=limits.get('max_total_exposure_pct') or 100,
+        max_positions=min(definition.risk.max_positions, limits.get('max_positions') or 30),
+    )
+    allocation = definition.position.allocation
+    bar_delta = TIMEFRAME_DELTA[definition.timeframe]
     for symbol, raw in bars_by_symbol.items():
         frame = ensure_frame(raw)
         if frame.empty:
@@ -130,8 +209,11 @@ def run_backtest(
     cash = float(initial_cash)
     positions: dict[str, Position] = {}
     pending: dict[str, PendingAction] = {}
-    last_entry_index: dict[str, int] = {}
+    last_entry_signal: dict[str, pd.Timestamp] = {}
     trades: list[dict[str, Any]] = []
+    decisions: list[dict[str, Any]] = []
+    intrabar_windows: list[dict[str, Any]] = []
+    intrabar_stats = {"ambiguous": 0, "resolved": 0}
     equity_points: list[dict[str, Any]] = []
     exposure_points: list[float] = []
     mark_prices: dict[str, float] = {}
@@ -172,7 +254,13 @@ def run_backtest(
         return sum(position.qty * mark_prices.get(symbol, position.average_price)
                    for symbol, position in positions.items())
 
-    def close_position(symbol: str, timestamp: pd.Timestamp, price: float, reason: str) -> None:
+    def record(event: dict[str, Any]) -> dict[str, Any]:
+        if len(decisions) < MAX_DECISIONS:
+            decisions.append(event)
+        return event
+
+    def close_position(symbol: str, timestamp: pd.Timestamp, price: float, reason: str,
+                       intrabar_tag: str | None = None) -> None:
         nonlocal cash
         position = positions.pop(symbol)
         if position.short:
@@ -200,6 +288,7 @@ def run_backtest(
                 "pnl": round(pnl, 2),
                 "return_pct": round(return_pct, 3),
                 "reason": reason,
+                **({"intrabar": intrabar_tag} if intrabar_tag else {}),
                 "bars_held": max(
                     1,
                     int(
@@ -227,97 +316,136 @@ def run_backtest(
             mark_prices[symbol] = float(row["open"])
         check_account_risk()
 
-        # Market entries use the next open; DAY/GTC limits retain their expiry semantics.
-        for symbol, action in list(pending.items()):
+        # Exits execute first so freed cash is visible to entries on the same open;
+        # entries then follow the strategy's allocation order (checklist 07).
+        exits = [item for item in pending.items() if item[1].action == "exit"]
+        entries = [item for item in pending.items() if item[1].action == "entry"]
+        for symbol, action in exits:
             row = rows.get(symbol)
             if row is None or timestamp <= action.created_at:
                 continue
-            if action.action == "exit" and symbol in positions:
+            if symbol in positions:
                 close_position(symbol, timestamp, float(row["open"]), "规则离场")
-            elif action.action == "entry":
-                if halted or session_date.weekday() not in definition.schedule.weekdays:
+                if action.event is not None:
+                    action.event.update(status="filled", fill_time=timestamp.isoformat(),
+                                        fill_price=round(float(row["open"]), 4))
+            elif action.event is not None:
+                action.event.update(status="cancelled", reason="持仓已被保护单平仓")
+            pending.pop(symbol, None)
+        if allocation == "score":
+            entries.sort(key=lambda item: (-item[1].score, item[0]))
+        ready = [item for item in entries
+                 if rows.get(item[0]) is not None and timestamp > item[1].created_at]
+        budget_cap = None
+        if allocation == "budget_split" and ready:
+            equity_now = current_equity()
+            available = (max(0, equity_now - gross_exposure()) if short else max(0, cash)) - commission * len(ready)
+            budget_cap = max(0.0, available) / len(ready)
+        for rank, (symbol, action) in enumerate(entries, start=1):
+            row = rows.get(symbol)
+            if row is None or timestamp <= action.created_at:
+                continue
+            event = action.event if action.event is not None else {}
+            event["priority_rank"] = rank
+            if halted or session_date.weekday() not in definition.schedule.weekdays:
+                event.update(status="cancelled", reason="熔断后撤销未成交入场" if halted else "非交易日")
+                pending.pop(symbol, None)
+                continue
+            if symbol in positions and not definition.position.allow_pyramiding:
+                event.update(status="cancelled", reason="已有持仓且未允许加仓")
+                pending.pop(symbol, None)
+                continue
+            intrabar_fill = False
+            if action.limit_price is not None:
+                if (definition.order.time_in_force == 'day' and action.session_date is not None
+                    and session_date != action.session_date):
+                    event.update(status="expired", reason="当日限价单未成交，已到期")
                     pending.pop(symbol, None)
                     continue
-                if symbol not in positions and len(positions) >= max_positions:
-                    pending.pop(symbol, None)
-                    continue
-                if symbol in positions and not definition.position.allow_pyramiding:
-                    pending.pop(symbol, None)
-                    continue
-                if action.limit_price is not None:
-                    if (definition.order.time_in_force == 'day' and action.session_date is not None
-                        and session_date != action.session_date):
-                        pending.pop(symbol, None)
-                        continue
-                    if action.session_date is None:
-                        action.session_date = session_date
-                    if short:
-                        if float(row["high"]) < action.limit_price:
-                            continue
-                        raw_fill = max(float(row["open"]), action.limit_price)
-                    else:
-                        if float(row["low"]) > action.limit_price:
-                            continue
-                        raw_fill = min(float(row["open"]), action.limit_price)
-                else:
-                    raw_fill = float(row["open"])
-                fill = raw_fill * (1 - slippage if short else 1 + slippage)
-                if action.limit_price is not None:
-                    fill = max(fill, action.limit_price) if short else min(fill, action.limit_price)
-                equity = current_equity()
-                stop = _price_guard(fill, definition.order.stop_loss, action.stop_atr, "take" if short else "stop")
-                take = _price_guard(fill, definition.order.take_profit, action.take_atr, "stop" if short else "take")
-                if (definition.order.stop_loss and (stop is None or stop <= 0)) or (definition.order.take_profit and (take is None or take <= 0)):
-                    pending.pop(symbol, None)
-                    continue
+                if action.session_date is None:
+                    action.session_date = session_date
                 if short:
-                    # Reg-T style 1x: total short value never exceeds equity.
-                    capacity = max(0, equity - gross_exposure() - commission)
-                    qty = _position_size(definition, equity, capacity, fill, stop)
+                    if float(row["high"]) < action.limit_price:
+                        continue
+                    raw_fill = max(float(row["open"]), action.limit_price)
+                    intrabar_fill = float(row["open"]) < action.limit_price
                 else:
-                    qty = _position_size(definition, equity, max(0, cash - commission), fill, stop)
-                max_notional = equity * max_symbol_pct / 100
-                current_notional = positions[symbol].qty * fill if symbol in positions else 0
-                qty = min(qty, max(0, max_notional - current_notional) / fill)
-                invested = gross_exposure() if short else equity - cash
-                qty = min(qty, max(0, equity * max_exposure_pct / 100 - invested) / fill)
-                qty = normalize_entry_qty(qty, definition, fractionable=not short)
-                affordable = (qty * fill <= max(0, equity - gross_exposure()) and commission <= cash + qty * fill
-                              if short else qty * fill + commission <= cash)
-                if affordable and qty > 0:
-                    cash += (qty * fill - commission) if short else -(qty * fill + commission)
-                    if symbol in positions:
-                        old = positions[symbol]
-                        total_qty = old.qty + qty
-                        old.average_price = (old.average_price * old.qty + fill * qty) / total_qty
-                        old.qty = total_qty
-                        old.additions += 1
-                        old.stop_price = stop
-                        old.take_price = take
-                        old.entry_fees += commission
-                    else:
-                        trailing = definition.order.trailing_stop
-                        positions[symbol] = Position(
-                            symbol=symbol,
-                            qty=qty,
-                            average_price=fill,
-                            entry_time=timestamp,
-                            stop_price=stop,
-                            take_price=take,
-                            trailing_value=trailing.value if trailing else None,
-                            trailing_mode=trailing.mode if trailing else None,
-                            high_water=fill,
-                            entry_fees=commission,
-                            short=short,
-                        )
-                    last_entry_index[symbol] = frames[symbol].index.get_loc(timestamp)
+                    if float(row["low"]) > action.limit_price:
+                        continue
+                    raw_fill = min(float(row["open"]), action.limit_price)
+                    intrabar_fill = float(row["open"]) > action.limit_price
+            else:
+                raw_fill = float(row["open"])
+            fill = raw_fill * (1 - slippage if short else 1 + slippage)
+            if action.limit_price is not None:
+                fill = max(fill, action.limit_price) if short else min(fill, action.limit_price)
+            equity = current_equity()
+            stop = _price_guard(fill, definition.order.stop_loss, action.stop_atr, "take" if short else "stop")
+            take = _price_guard(fill, definition.order.take_profit, action.take_atr, "stop" if short else "take")
+            if (definition.order.stop_loss and (stop is None or stop <= 0)) or (definition.order.take_profit and (take is None or take <= 0)):
+                event.update(status="rejected", reason="保护价无效")
+                pending.pop(symbol, None)
+                continue
+            buying_power = (max(0, equity - gross_exposure() - commission) if short
+                            else max(0, cash - commission))
+            book = EntryBook(
+                equity=equity,
+                buying_power=buying_power,
+                symbol_value=positions[symbol].qty * fill if symbol in positions else 0.0,
+                total_exposure=gross_exposure(),
+                active_symbols=frozenset(positions),
+            )
+            decision = decide_entry(definition, symbol=symbol, price=fill, stop=stop, book=book,
+                                    limits=entry_limits, fractionable=fractionable, budget_cap=budget_cap)
+            event.update(decision.as_payload())
+            if not decision.allowed:
+                event["status"] = "rejected"
+                pending.pop(symbol, None)
+                continue
+            qty = decision.approved_qty
+            cash += (qty * fill - commission) if short else -(qty * fill + commission)
+            event.update(status="filled", fill_time=timestamp.isoformat(), fill_price=round(fill, 4),
+                         qty=round(qty, 6))
+            if symbol in positions:
+                old = positions[symbol]
+                total_qty = old.qty + qty
+                old.average_price = (old.average_price * old.qty + fill * qty) / total_qty
+                old.qty = total_qty
+                old.additions += 1
+                old.stop_price = stop
+                old.take_price = take
+                old.entry_fees += commission
+                old.entry_bar = timestamp
+                old.entry_intrabar = intrabar_fill
+                old.entry_limit = action.limit_price if intrabar_fill else None
+            else:
+                trailing = definition.order.trailing_stop
+                positions[symbol] = Position(
+                    symbol=symbol,
+                    qty=qty,
+                    average_price=fill,
+                    entry_time=timestamp,
+                    stop_price=stop,
+                    take_price=take,
+                    trailing_value=trailing.value if trailing else None,
+                    trailing_mode=trailing.mode if trailing else None,
+                    high_water=fill,
+                    entry_fees=commission,
+                    short=short,
+                    entry_bar=timestamp,
+                    entry_intrabar=intrabar_fill,
+                    entry_limit=action.limit_price if intrabar_fill else None,
+                )
+            last_entry_signal[symbol] = action.created_at
             pending.pop(symbol, None)
 
-        # Intrabar risk exits use conservative ordering: stop/trailing before take profit.
+        # Protective exits.  When the bar's high/low order matters and is
+        # unknown, the ``intrabar`` mode decides (or finer bars resolve it).
         for symbol, position in list(positions.items()):
             row = rows.get(symbol)
             if row is None:
                 continue
+            high, low, open_ = float(row["high"]), float(row["low"]), float(row["open"])
             # Only the previous bar's high-water mark is known at this open.
             # Raising the trailing stop with this bar's high applies to the next bar.
             trailing_price = None
@@ -327,26 +455,62 @@ def run_backtest(
                 else:
                     trailing_price = position.high_water - position.trailing_value
             if position.short:
-                if position.stop_price is not None and float(row["high"]) >= position.stop_price:
-                    close_position(symbol, timestamp, max(float(row["open"]), position.stop_price), "止损")
-                    pending.pop(symbol, None)
-                    continue
-                if position.take_price is not None and float(row["low"]) <= position.take_price:
-                    close_position(symbol, timestamp, min(float(row["open"]), position.take_price), "止盈")
-                    pending.pop(symbol, None)
-                continue
-            effective_stop = max(
-                value for value in [position.stop_price, trailing_price] if value is not None
-            ) if any(value is not None for value in [position.stop_price, trailing_price]) else None
-            if effective_stop is not None and float(row["low"]) <= effective_stop:
-                close_position(symbol, timestamp, min(float(row["open"]), effective_stop), "止损/移动止损")
+                stop_level = position.stop_price
+                stop_hit = stop_level is not None and high >= stop_level
+                take_hit = position.take_price is not None and low <= position.take_price
+                stop_fill = max(open_, stop_level) if stop_hit else None
+                take_fill = min(open_, position.take_price) if take_hit else None
+                stop_label = "止损"
+            else:
+                candidates = [value for value in [position.stop_price, trailing_price] if value is not None]
+                stop_level = max(candidates) if candidates else None
+                stop_hit = stop_level is not None and low <= stop_level
+                take_hit = position.take_price is not None and high >= position.take_price
+                stop_fill = min(open_, stop_level) if stop_hit else None
+                take_fill = max(open_, position.take_price) if take_hit else None
+                stop_label = "止损/移动止损"
+            entry_bar_fill = position.entry_bar == timestamp and position.entry_intrabar
+            # An open beyond a level is a gap: that exit happened first, no ambiguity.
+            gap_stop = stop_hit and stop_fill == open_
+            gap_take = take_hit and take_fill == open_ and not entry_bar_fill
+            ambiguous = (not gap_stop and not gap_take) and (
+                (stop_hit and take_hit) or (entry_bar_fill and take_hit))
+            outcome = "stop" if stop_hit else ("take" if take_hit else "none")
+            tag = None
+            if ambiguous:
+                intrabar_stats["ambiguous"] += 1
+                window = {"symbol": symbol, "start": timestamp.isoformat(),
+                          "end": (timestamp + bar_delta).isoformat()}
+                resolved = None
+                if intrabar_resolver is not None and intrabar_stats["resolved"] < MAX_INTRABAR_RESOLUTIONS:
+                    resolved = resolve_intrabar(
+                        intrabar_resolver(symbol, timestamp, timestamp + bar_delta),
+                        short=position.short, stop=stop_level if stop_hit else None,
+                        take=position.take_price if take_hit else None,
+                        entry_limit=position.entry_limit if entry_bar_fill else None)
+                if resolved is not None:
+                    intrabar_stats["resolved"] += 1
+                    outcome, tag = resolved, "resolved"
+                else:
+                    if len(intrabar_windows) < MAX_INTRABAR_RESOLUTIONS:
+                        intrabar_windows.append(window)
+                    tag = "ambiguous"
+                    if intrabar == "optimistic":
+                        outcome = "take"
+                    else:
+                        outcome = "stop" if stop_hit else "none"
+            elif gap_take and not gap_stop:
+                outcome = "take"
+            if outcome == "stop":
+                close_position(symbol, timestamp, stop_fill, "止损" if position.short else stop_label, tag)
                 pending.pop(symbol, None)
                 continue
-            if position.take_price is not None and float(row["high"]) >= position.take_price:
-                close_position(symbol, timestamp, max(float(row["open"]), position.take_price), "止盈")
+            if outcome == "take":
+                close_position(symbol, timestamp, take_fill, "止盈", tag)
                 pending.pop(symbol, None)
                 continue
-            position.high_water = max(position.high_water, float(row["high"]))
+            if not position.short:
+                position.high_water = max(position.high_water, high)
 
         for symbol, row in rows.items():
             mark_prices[symbol] = float(row['close'])
@@ -362,26 +526,39 @@ def run_backtest(
                 continue
             entry_signal, exit_signal = signals[symbol]
             if symbol in positions and bool(exit_signal.loc[timestamp]):
-                pending[symbol] = PendingAction(symbol, "exit", timestamp)
+                event = record({"symbol": symbol, "signal_time": timestamp.isoformat(),
+                                "action": "cover" if short else "sell",
+                                "signal_price": round(float(row["close"]), 4), "status": "pending"})
+                pending[symbol] = PendingAction(symbol, "exit", timestamp, event=event)
                 continue
-            can_add = symbol not in positions or (
-                definition.position.allow_pyramiding
-                and positions[symbol].additions < definition.position.max_additions
+            if not bool(entry_signal.loc[timestamp]):
+                continue
+            has_position = symbol in positions
+            blocked = entry_eligibility(
+                definition, has_position=has_position,
+                entries=positions[symbol].additions if has_position else 0,
+                bars_since=bars_since_entry(frame.index[: bar_index + 1], last_entry_signal.get(symbol)),
             )
-            cooldown_ok = bar_index - last_entry_index.get(symbol, -10_000) >= definition.risk.cooldown_bars
-            if can_add and cooldown_ok and bool(entry_signal.loc[timestamp]):
-                limit = None
-                if definition.order.type == "limit":
-                    limit = float(row["close"]) * (
-                        1 + (1 if short else -1) * definition.order.limit_offset_bps / 10_000
-                    )
-                values = {name: float(series.loc[timestamp]) for name, series in protection_atr[symbol].items()}
-                if any(not math.isfinite(value) for value in values.values()):
-                    continue
-                pending[symbol] = PendingAction(
-                    symbol, 'entry', timestamp, limit, values.get('stop'), values.get('take'),
-                    session_date if definition.timeframe != '1Day' else None,
+            if blocked:
+                continue
+            limit = None
+            if definition.order.type == "limit":
+                limit = float(row["close"]) * (
+                    1 + (1 if short else -1) * definition.order.limit_offset_bps / 10_000
                 )
+            values = {name: float(series.loc[timestamp]) for name, series in protection_atr[symbol].items()}
+            if any(not math.isfinite(value) for value in values.values()):
+                continue
+            event = record({"symbol": symbol, "signal_time": timestamp.isoformat(),
+                            "action": "short" if short else "buy",
+                            "signal_price": round(float(row["close"]), 4), "status": "pending",
+                            **({"limit_price": round(limit, 4)} if limit is not None else {})})
+            pending[symbol] = PendingAction(
+                symbol, 'entry', timestamp, limit, values.get('stop'), values.get('take'),
+                session_date if definition.timeframe != '1Day' else None,
+                score=signal_score(frame, bar_index, definition.position.score_lookback),
+                event=event,
+            )
 
         for symbol, row in rows.items():
             mark_prices[symbol] = float(row["close"])
@@ -400,7 +577,13 @@ def run_backtest(
     if equity_points:
         equity_points[-1]["equity"] = round(cash, 2)
 
+    for action in pending.values():
+        if action.event is not None and action.event.get("status") == "pending":
+            action.event.update(status="unfilled", reason="回测结束时仍未执行")
     metrics = calculate_metrics(equity_points, trades, initial_cash, exposure_points, definition.timeframe)
+    if metrics:
+        metrics["intrabar_ambiguous"] = intrabar_stats["ambiguous"]
+        metrics["intrabar_resolved"] = intrabar_stats["resolved"]
     benchmark_curve = (
         build_benchmark_curve(
             benchmark,
@@ -413,7 +596,7 @@ def run_backtest(
     sample_indices = curve_sample_indices(equity_points, MAX_CHART_POINTS)
     sampled_equity = [equity_points[index] for index in sample_indices]
     sampled_benchmark = [benchmark_curve[index] for index in sample_indices] if benchmark_curve else []
-    return BacktestResult(metrics, sampled_equity, sampled_benchmark, trades)
+    return BacktestResult(metrics, sampled_equity, sampled_benchmark, trades, decisions, intrabar_windows)
 
 
 def periods_per_year(timeframe: str) -> int:

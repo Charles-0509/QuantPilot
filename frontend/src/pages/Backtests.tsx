@@ -7,6 +7,9 @@ import type { BacktestRun, BacktestSummary, Strategy } from '../types'
 import EquityChart from '../components/EquityChart'
 import { Badge, Button, Card, Empty, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
 import { shanghaiDateOffset } from '../time'
+import { DecisionsTable, FeedComparisonCard, IntrabarScenarios, PaperComparisonPanel } from '../components/BacktestInsights'
+import ResearchPanel from '../components/ResearchPanel'
+import type { FeedComparison, ScenarioSummary } from '../types'
 
 const SYMBOL_PRESETS = ['GOOGL', 'AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'TSLA', 'SPY', 'QQQ', 'IWM']
 const BENCHMARKS = [
@@ -54,6 +57,7 @@ export default function Backtests() {
   const [symbolInput, setSymbolInput] = useState('')
   const [benchmark, setBenchmark] = useState('SPY')
   const [dataFeed, setDataFeed] = useState<'sip' | 'iex'>('sip')
+  const [compareFeed, setCompareFeed] = useState(false)
   const [start, setStart] = useState(shanghaiDateOffset(-365))
   const [end, setEnd] = useState(shanghaiDateOffset(-1))
   const [capital, setCapital] = useState(100000)
@@ -109,6 +113,7 @@ export default function Backtests() {
         commission,
         benchmark,
         data_feed: dataFeed,
+        compare_feed: compareFeed,
       }),
     }),
     onSuccess: (created) => {
@@ -133,6 +138,9 @@ export default function Backtests() {
   }, [queryClient, result?.id, result?.status])
 
   const metrics = result?.metrics || {}
+  const scalarMetrics = Object.entries(metrics).filter(([, value]) => value == null || typeof value === 'number')
+  const scenarios = (metrics as Record<string, unknown>).intrabar_scenarios as { conservative: ScenarioSummary; optimistic: ScenarioSummary } | undefined
+  const feedComparison = (metrics as Record<string, unknown>).feed_comparison as FeedComparison | undefined
   const running = Boolean(result && ['queued', 'running'].includes(result.status))
   const trades = result?.trades || []
   const tradePageCount = Math.max(1, Math.ceil(trades.length / TRADE_PAGE_SIZE))
@@ -181,6 +189,9 @@ export default function Backtests() {
               <option value="iex">IEX（与盘中实盘同源）</option>
             </select>
           </Field>
+          <Field label="行情对照" hint="同时用另一种行情回测一次，列出共同信号、各自独有信号与收益差。">
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" aria-label="对照另一种行情" checked={compareFeed} onChange={(event) => setCompareFeed(event.target.checked)} />同时用 {dataFeed === 'sip' ? 'IEX' : 'SIP'} 回测对照</label>
+          </Field>
           <Field label="开始日期"><input aria-label="开始日期" type="date" value={start} onChange={(event) => setStart(event.target.value)} /></Field>
           <Field label="结束日期"><input aria-label="结束日期" type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></Field>
           <Field label="初始资金"><input aria-label="初始资金" type="number" min="1" value={capital} onChange={(event) => setCapital(Number(event.target.value))} /></Field>
@@ -219,15 +230,20 @@ export default function Backtests() {
           <Metric label="胜率" value={`${number(metrics.win_rate_pct)}%`} />
         </div>
         <Card><div className="card-header"><div><h2>策略净值与 {resultBenchmark} 基准</h2><p>{resultSymbols.join('、')} · 运行时间：{formatTime(result.created_at)}</p></div><Badge tone="success">已完成</Badge></div><div className="card-pad"><EquityChart equity={result.equity_curve} benchmark={result.benchmark_curve} benchmarkLabel={resultBenchmark} /></div></Card>
-        <Card><div className="card-header"><div><h2>完整绩效指标</h2><p>指标仅代表历史模拟，不保证未来表现</p></div></div><div className="metric-grid">{Object.entries(metrics).map(([key, value]) => <div className="metric-item" key={key}><span>{metricName(key)}</span><strong title={value == null ? '样本不足或分母为零，无法计算' : undefined}>{value == null ? '—' : number(value, 3)}</strong></div>)}</div></Card>
+        <Card><div className="card-header"><div><h2>完整绩效指标</h2><p>指标仅代表历史模拟，不保证未来表现</p></div></div><div className="metric-grid">{scalarMetrics.map(([key, value]) => <div className="metric-item" key={key}><span>{metricName(key)}</span><strong title={value == null ? '样本不足或分母为零，无法计算' : undefined}>{value == null ? '—' : number(value, 3)}</strong></div>)}</div></Card>
+        <IntrabarScenarios scenarios={scenarios} ambiguous={Number(metrics.intrabar_ambiguous || 0)} resolved={Number(metrics.intrabar_resolved || 0)} />
+        <FeedComparisonCard report={feedComparison} />
+        {result.decisions?.length ? <DecisionsTable decisions={result.decisions} /> : null}
+        {result.decisions?.length ? <PaperComparisonPanel runId={result.id} /> : null}
         <Card><div className="card-header"><div><h2>交易明细</h2><p>每页最多显示50笔，避免大量交易拖慢浏览器</p></div><Badge>{trades.length} 笔</Badge></div>
-          {trades.length ? <><div className="table-scroll"><table className="data-table"><thead><tr><th>代码</th><th>入场</th><th>离场</th><th>数量</th><th>开仓价</th><th>平仓价</th><th>盈亏</th><th>原因</th></tr></thead><tbody>{visibleTrades.map((trade, index) => <tr key={`${trade.symbol}-${trade.entry_time}-${index}`}><td className="symbol-cell">{trade.symbol}{trade.side === 'short' && <div className="field-hint">做空</div>}{trade.instrument === 'option' && <div className="field-hint">期权 · 标的 {String(trade.underlying)}</div>}</td><td>{formatTime(String(trade.entry_time))}</td><td>{formatTime(String(trade.exit_time))}</td><td>{number(trade.qty, 4)}</td><td>{money(trade.entry_price)}</td><td>{money(trade.exit_price)}</td><td className={Number(trade.pnl) >= 0 ? 'positive' : 'negative'}>{money(trade.pnl)}</td><td>{trade.reason}</td></tr>)}</tbody></table></div>
+          {trades.length ? <><div className="table-scroll"><table className="data-table"><thead><tr><th>代码</th><th>入场</th><th>离场</th><th>数量</th><th>开仓价</th><th>平仓价</th><th>盈亏</th><th>原因</th></tr></thead><tbody>{visibleTrades.map((trade, index) => <tr key={`${trade.symbol}-${trade.entry_time}-${index}`}><td className="symbol-cell">{trade.symbol}{trade.side === 'short' && <div className="field-hint">做空</div>}{trade.instrument === 'option' && <div className="field-hint">期权 · 标的 {String(trade.underlying)}</div>}</td><td>{formatTime(String(trade.entry_time))}</td><td>{formatTime(String(trade.exit_time))}</td><td>{number(trade.qty, 4)}</td><td>{money(trade.entry_price)}</td><td>{money(trade.exit_price)}</td><td className={Number(trade.pnl) >= 0 ? 'positive' : 'negative'}>{money(trade.pnl)}</td><td>{trade.reason}{trade.intrabar === 'ambiguous' && <div className="field-hint">K线内顺序不明，按保守顺序</div>}{trade.intrabar === 'resolved' && <div className="field-hint">已用 1 分钟线确认</div>}</td></tr>)}</tbody></table></div>
             {tradePageCount > 1 && <div className="table-pagination"><Button variant="ghost" disabled={tradePage === 0} onClick={() => setTradePage((page) => page - 1)}>上一页</Button><span>第 {tradePage + 1} / {tradePageCount} 页</span><Button variant="ghost" disabled={tradePage + 1 >= tradePageCount} onClick={() => setTradePage((page) => page + 1)}>下一页</Button></div>}
           </> : <Empty title="该区间没有产生交易" />}
         </Card>
       </>}
     </div> : !running && !detail.isLoading && <Card><Empty title="还没有回测结果" detail="选择策略、回测标的与日期区间，然后运行第一次回测。" /></Card>}
 
+    <ResearchPanel strategies={available} />
     <BacktestHistory items={history.data || []} activeId={activeRunId} strategyNames={strategyNames} onSelect={(id) => { setActiveRunId(id); setTradePage(0) }} />
   </>
 }
@@ -260,5 +276,5 @@ function statusName(value: string) {
 }
 
 function metricName(value: string) {
-  return ({ initial_cash: '初始资金', final_equity: '最终净值', total_return_pct: '总收益 %', cagr_pct: '年化收益 %', annual_volatility_pct: '年化波动 %', sharpe: 'Sharpe', sortino: 'Sortino', max_drawdown_pct: '最大回撤 %', win_rate_pct: '胜率 %', payoff_ratio: '盈亏比', profit_factor: 'Profit Factor', trade_count: '交易次数', average_bars_held: '平均持有K线', exposure_pct: '资金利用率 %' } as Record<string, string>)[value] || value
+  return ({ initial_cash: '初始资金', final_equity: '最终净值', total_return_pct: '总收益 %', cagr_pct: '年化收益 %', annual_volatility_pct: '年化波动 %', sharpe: 'Sharpe', sortino: 'Sortino', max_drawdown_pct: '最大回撤 %（盯市净值）', intrabar_ambiguous: 'K线内顺序不明', intrabar_resolved: '已用分钟线确认', win_rate_pct: '胜率 %', payoff_ratio: '盈亏比', profit_factor: 'Profit Factor', trade_count: '交易次数', average_bars_held: '平均持有K线', exposure_pct: '资金利用率 %' } as Record<string, string>)[value] || value
 }

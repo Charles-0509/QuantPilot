@@ -78,7 +78,14 @@ class PositionSizing(BaseModel):
     mode: Literal["percent_equity", "fixed_notional", "fixed_qty", "risk_based"] = "percent_equity"
     value: float = Field(default=10.0, gt=0)
     allow_pyramiding: bool = False
+    # Total entries per position, including the first one.
     max_additions: int = Field(default=1, ge=1, le=20)
+    # How simultaneous entries of one strategy compete for capital:
+    # list_order follows the symbol list, score ranks by rate of change over
+    # score_lookback bars (ties by symbol), budget_split shares the available
+    # buying power equally among the entries triggered on the same bar.
+    allocation: Literal["list_order", "score", "budget_split"] = "list_order"
+    score_lookback: int = Field(default=20, ge=1, le=500)
 
 
 class PriceGuard(BaseModel):
@@ -250,6 +257,8 @@ class BacktestRequest(BaseModel):
     symbols: list[str] | None = Field(default=None, min_length=1, max_length=10)
     benchmark: str = "SPY"
     data_feed: Literal["sip", "iex"] = "sip"
+    # Also run the same definition on the other feed and report the differences.
+    compare_feed: bool = False
 
     @field_validator("symbols")
     @classmethod
@@ -291,6 +300,7 @@ class BacktestRead(BaseModel):
     equity_curve: list[dict[str, Any]]
     benchmark_curve: list[dict[str, Any]]
     trades: list[dict[str, Any]]
+    decisions: list[dict[str, Any]] | None = None
     error: str | None
     created_at: datetime
     completed_at: datetime | None
@@ -344,7 +354,13 @@ class StrategyDraftRequest(BaseModel):
 
 class EngineAction(BaseModel):
     reason: str = Field(default="用户操作", max_length=300)
+    # Pause cancels only unfilled QuantPilot entries; protections stay active.
     cancel_orders: bool = True
+
+
+class AccountCancelAction(BaseModel):
+    reason: str = Field(default="用户账户级紧急撤单", max_length=300)
+    confirm_account_scope: bool = False
 
 
 class ConnectionConfigUpdate(BaseModel):
@@ -466,3 +482,32 @@ class WatchlistUpdate(BaseModel):
     @classmethod
     def normalize(cls, value: list[str]) -> list[str]:
         return sorted(set(symbol.strip().upper() for symbol in value if symbol.strip()))
+
+
+class ResearchStudyCreate(BaseModel):
+    strategy_id: str
+    train_start: AwareDatetime
+    train_end: AwareDatetime
+    oos_end: AwareDatetime
+    initial_cash: float = Field(default=100_000, gt=0)
+    slippage_bps: float = Field(default=5, ge=0, le=1000)
+    commission: float = Field(default=0, ge=0)
+    benchmark: str = "SPY"
+    data_feed: Literal["sip", "iex"] = "sip"
+
+    @model_validator(mode="after")
+    def validate_windows(self) -> "ResearchStudyCreate":
+        if not self.train_start < self.train_end < self.oos_end:
+            raise ValueError("需要满足：训练开始 < 训练结束（样本外开始） < 样本外结束")
+        self.benchmark = self.benchmark.strip().upper()
+        return self
+
+
+class ResearchTrialRequest(BaseModel):
+    mode: Literal["neighbors", "custom"] = "neighbors"
+    label: str = Field(default="", max_length=80)
+    definition: RuleDefinition | None = None
+
+
+class ResearchFreezeRequest(BaseModel):
+    trial_id: str

@@ -4,13 +4,27 @@ Each strategy's opening fills create FIFO lots and its own closing fills match
 them, so P&L is never mixed with manual holdings, cash sweep or another strategy.
 Long lots open with buys; short lots (short/cover signals) open with sells.
 Option P&L uses the 100-share contract multiplier.
+
+Two drawdowns are reported (checklist 05):
+
+* ``realized_max_drawdown`` (USD): worst fall of the cumulative *closed-trade*
+  P&L.  It ignores open losses and is kept for continuity.
+* ``mtm_max_drawdown_pct``: worst fall of the strategy's daily mark-to-market
+  equity.  Capital base = the peak cost of the strategy's simultaneously open
+  lots (its maximum capital employed); equity = base + realized P&L - fees +
+  unrealized P&L at each session close.  There are no external cash flows and
+  strategies never lend capital to each other.  A day whose held symbol has no
+  close is marked at the last known close and flagged incomplete.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
+
+import pandas as pd
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -61,6 +75,93 @@ def exit_kind(record: OrderRecord, signal: Signal | None) -> str:
     return "other"
 
 
+ET = ZoneInfo("America/New_York")
+
+
+def _fee(record: OrderRecord) -> float:
+    """Commission reported by the broker on the order (Alpaca stock orders have none)."""
+    payload = _order_payload(record)
+    return abs(as_float(payload.get("commission") or payload.get("fees") or (record.raw or {}).get("commission")))
+
+
+def _et_date(value: datetime) -> date:
+    return value.astimezone(ET).date()
+
+
+def mark_to_market(trades: list[dict[str, Any]], open_lots: list[dict[str, Any]],
+                   closes: dict[str, pd.Series] | None, prices: dict[str, float] | None,
+                   today: date | None = None) -> dict[str, Any]:
+    """Daily strategy equity marked at session closes (see module docstring)."""
+    closes = closes or {}
+    prices = prices or {}
+    today = today or datetime.now(ET).date()
+    segments = []
+    for trade in trades:
+        segments.append({"symbol": trade["symbol"], "qty": trade["qty"], "entry_price": trade["entry_price"],
+                         "sign": -1 if trade["side"] == "short" else 1, "mult": multiplier(trade["symbol"]),
+                         "entry_time": trade["entry_time"], "exit_time": trade["exit_time"], "pnl": trade["pnl"]})
+    for lot in open_lots:
+        segments.append({"symbol": lot["symbol"], "qty": lot["qty"], "entry_price": lot["entry_price"],
+                         "sign": -1 if lot["side"] == "short" else 1, "mult": multiplier(lot["symbol"]),
+                         "entry_time": lot["entry_time"], "exit_time": None, "pnl": 0.0})
+    if not segments:
+        return {"curve": [], "capital_base": None, "max_drawdown_pct": None, "complete": True, "missing": []}
+    # Capital base: peak cost of simultaneously open lots.
+    events = []
+    for seg in segments:
+        cost = seg["qty"] * seg["entry_price"] * seg["mult"]
+        events.append((seg["entry_time"], 1, cost))
+        if seg["exit_time"] is not None:
+            events.append((seg["exit_time"], 0, -cost))
+    running = peak = 0.0
+    for _time, _order, delta in sorted(events, key=lambda item: (item[0], item[1])):
+        running += delta
+        peak = max(peak, running)
+    base = peak
+    start = min(_et_date(seg["entry_time"]) for seg in segments)
+    dates = sorted({day for series in closes.values() for day in series.index if start <= day <= today})
+    event_days = {_et_date(seg["entry_time"]) for seg in segments} | {
+        _et_date(seg["exit_time"]) for seg in segments if seg["exit_time"] is not None}
+    if not dates:
+        dates = sorted(event_days)
+    if any(seg["exit_time"] is None for seg in segments) and today not in dates:
+        dates.append(today)
+    curve, missing = [], set()
+    for day in dates:
+        realized = sum(seg["pnl"] for seg in segments
+                       if seg["exit_time"] is not None and _et_date(seg["exit_time"]) <= day)
+        unrealized, complete = 0.0, True
+        for seg in segments:
+            if _et_date(seg["entry_time"]) > day:
+                continue
+            if seg["exit_time"] is not None and _et_date(seg["exit_time"]) <= day:
+                continue
+            series = closes.get(seg["symbol"])
+            mark, exact = None, False
+            if day == today and prices.get(seg["symbol"]):
+                mark, exact = float(prices[seg["symbol"]]), True
+            elif series is not None and not series.empty:
+                known = series.loc[series.index <= day]
+                if not known.empty:
+                    mark, exact = float(known.iloc[-1]), known.index[-1] == day
+            if mark is None:
+                mark = seg["entry_price"]
+                missing.add(seg["symbol"])
+            complete = complete and exact
+            unrealized += (mark - seg["entry_price"]) * seg["qty"] * seg["sign"] * seg["mult"]
+        curve.append({"date": day.isoformat(), "equity": base + realized + unrealized,
+                      "realized": realized, "unrealized": unrealized, "complete": complete})
+    worst = 0.0
+    high = None
+    for point in curve:
+        high = point["equity"] if high is None else max(high, point["equity"])
+        if high and high > 0:
+            worst = min(worst, point["equity"] / high - 1)
+    return {"curve": curve, "capital_base": base or None,
+            "max_drawdown_pct": round(worst * 100, 3) if base else None,
+            "complete": all(point["complete"] for point in curve), "missing": sorted(missing)}
+
+
 def _max_drawdown(values: list[float]) -> float:
     peak, worst = 0.0, 0.0
     for value in values:
@@ -69,7 +170,8 @@ def _max_drawdown(values: list[float]) -> float:
     return worst
 
 
-def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | None = None) -> list[dict[str, Any]]:
+def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | None = None,
+                         closes: dict[str, pd.Series] | None = None) -> list[dict[str, Any]]:
     prices = prices or {}
     strategies = {row.id: row for row in db.scalars(select(Strategy).where(
         Strategy.owner_user_id == user_id, Strategy.is_template.is_(False))).all()}
@@ -91,11 +193,13 @@ def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | N
         signal = signals.get(record.signal_id) if record.signal_id else None
         short = signal is not None and signal.action in ("short", "cover")
         opening_side = "sell" if short else "buy"
+        fee = _fee(record)
         if record.side == opening_side:
             lots[key].append({"qty": record.filled_qty, "price": price, "time": _fill_time(record),
                               "reason": signal.reason if signal else "", "order_id": record.id,
-                              "short": short})
+                              "short": short, "fee_per_unit": fee / record.filled_qty if record.filled_qty else 0.0})
             continue
+        exit_fee_per_unit = fee / record.filled_qty if record.filled_qty else 0.0
         remaining = record.filled_qty
         kind = exit_kind(record, signal)
         sign = -1 if short else 1
@@ -103,14 +207,15 @@ def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | N
         while remaining > 1e-9 and lots[key]:
             lot = lots[key][0]
             qty = min(lot["qty"], remaining)
-            pnl = (price - lot["price"]) * qty * sign * size
+            fees = qty * (lot.get("fee_per_unit", 0.0) + exit_fee_per_unit)
+            pnl = (price - lot["price"]) * qty * sign * size - fees
             trades[record.strategy_id].append({
                 "symbol": record.symbol.upper(), "qty": qty, "side": "short" if short else "long",
                 "entry_time": lot["time"], "entry_price": lot["price"], "entry_reason": lot["reason"],
                 "exit_time": _fill_time(record), "exit_price": price, "exit_kind": kind,
                 "exit_label": EXIT_LABELS[kind],
                 "exit_reason": signal.reason if signal and signal.action in ("sell", "cover") else "",
-                "pnl": pnl, "pnl_pct": (price / lot["price"] - 1) * 100 * sign,
+                "pnl": pnl, "fees": fees, "pnl_pct": (price / lot["price"] - 1) * 100 * sign,
                 "holding_minutes": (_fill_time(record) - lot["time"]).total_seconds() / 60,
                 "exit_order_id": record.id,
             })
@@ -159,6 +264,8 @@ def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | N
             bucket["pnl"] += row["pnl"]
         unrealized = sum(row["unrealized_pnl"] or 0 for row in open_rows)
         realized = sum(row["pnl"] for row in rows)
+        mtm = mark_to_market(rows, open_rows, closes, prices)
+        realized_drawdown = _max_drawdown([point["pnl"] for point in curve])
         result.append({
             "strategy_id": strategy_id, "name": strategy.name if strategy else strategy_id,
             "enabled": bool(strategy and strategy.enabled),
@@ -169,7 +276,14 @@ def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | N
             "avg_win": sum(wins) / len(wins) if wins else None,
             "avg_loss": sum(losses) / len(losses) if losses else None,
             "profit_factor": sum(wins) / abs(sum(losses)) if losses and sum(losses) < 0 else None,
-            "max_drawdown": _max_drawdown([point["pnl"] for point in curve]),
+            "max_drawdown": realized_drawdown,
+            "realized_max_drawdown": realized_drawdown,
+            "mtm_max_drawdown_pct": mtm["max_drawdown_pct"],
+            "capital_base": mtm["capital_base"],
+            "mtm_curve": mtm["curve"],
+            "valuation_complete": mtm["complete"],
+            "valuation_missing": mtm["missing"],
+            "fees": sum(row.get("fees", 0.0) for row in rows),
             "avg_holding_minutes": sum(row["holding_minutes"] for row in rows) / len(rows) if rows else None,
             "exit_breakdown": by_exit, "curve": curve, "trade_list": list(reversed(rows)),
             "open_lots": open_rows, "ownership_cleared_qty": cleared_by_strategy.get(strategy_id, 0.0),
@@ -200,5 +314,5 @@ def diagnose(rows: list[dict[str, Any]], by_exit: dict[str, dict[str, float]], o
     quick = [row for row in rows if row["holding_minutes"] < 60]
     if len(quick) >= max(3, len(rows) // 2) and sum(row["pnl"] for row in quick) < 0:
         notes.append("一半以上交易持仓不到 1 小时且合计亏损，可能频繁被短期波动扫出。")
-    notes.append(f"已平仓合计 {'盈利' if total > 0 else '亏损'} {abs(total):,.2f} 美元（未计手续费，模拟盘成交）。")
+    notes.append(f"已平仓合计 {'盈利' if total > 0 else '亏损'} {abs(total):,.2f} 美元（已扣除券商回报的佣金，模拟盘成交）。")
     return notes

@@ -384,12 +384,23 @@ async def test_pause_persists_hard_boundary_before_cancel_request(
 
     class PausingAlpaca(FakeAlpaca):
         configured = True
+        open_orders = [{"id": "entry-1", "client_order_id": "qp-b-pause", "symbol": "SPY", "side": "buy",
+                        "type": "limit", "qty": "1", "filled_qty": "0", "status": "new"}]
+
+        def get_open_orders_fresh(self) -> list[dict]:
+            return [dict(order) for order in self.open_orders]
+
+        def get_positions_fresh(self) -> list[dict]:
+            return []
 
         def cancel_all_orders(self) -> list[object]:
+            raise AssertionError("a pause must never cancel the whole account")
+
+        def cancel_order(self, order_id: str) -> None:
             with sessions() as db:
                 state = db.scalar(select(EngineState).where(EngineState.user_id == 7))
                 observed.append(state.status)
-            return []
+            self.open_orders = [order for order in self.open_orders if order["id"] != order_id]
 
     with sessions() as db:
         db.add(EngineState(user_id=7, status="running", reason="test"))

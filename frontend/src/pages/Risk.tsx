@@ -4,6 +4,7 @@ import { AlertTriangle, Bomb, Coins, Save, ShieldAlert, ShieldCheck } from 'luci
 import { api, formatTime } from '../api'
 import type { CashSweepStatus, RiskSettings } from '../types'
 import { Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import RiskActions from '../components/RiskActions'
 
 export default function Risk() {
   const client = useQueryClient()
@@ -17,7 +18,7 @@ export default function Risk() {
   if (query.isLoading || !form) return <Loading label="正在加载风险闸门" />
 
   return <>
-    <PageHeader eyebrow="RISK SENTINEL" title="风险中心" description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎会暂停新开仓并取消开放订单。" actions={<Button disabled={save.isPending} onClick={() => save.mutate()}><Save size={14} />保存风控与现金管理</Button>} />
+    <PageHeader eyebrow="RISK SENTINEL" title="风险中心" description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎停止新开仓，只撤销策略尚未成交的入场单；已有持仓的止损止盈单和你的手工订单保持有效。" actions={<Button disabled={save.isPending} onClick={() => save.mutate()}><Save size={14} />保存风控与现金管理</Button>} />
     {(save.error || emergency.error) && <ErrorPanel message={String((save.error || emergency.error) as Error)} />}
     <div className="three-column" style={{ marginBottom: 16 }}>
       <RiskGauge title="单股票仓位上限" value={form.max_symbol_pct} icon={<ShieldCheck size={18} />} />
@@ -102,12 +103,13 @@ export default function Risk() {
       <Card style={{ gridColumn: '1 / -1' }}>
         <div className="card-header"><div><h2>紧急控制区</h2><p>只影响 Alpaca 模拟盘，不涉及实盘资金</p></div><Bomb size={18} color="#ff647c" /></div>
         <div className="card-pad">
-          <div className="warning-callout">紧急平仓会先暂停交易引擎、取消全部未成交订单，然后向 Alpaca Paper 提交全部持仓的平仓请求。该操作需要浏览器二次确认。</div>
+          <div className="warning-callout">紧急平仓属于账户级处置：会先暂停交易引擎、取消全部未成交订单（包括手工订单和保护单），然后提交全部持仓的平仓请求。该操作需要浏览器二次确认。自动熔断不会执行这一步。</div>
           <Button variant="danger" style={{ width: '100%', marginTop: 18 }} disabled={emergency.isPending} onClick={() => { if (window.confirm('确认取消全部模拟订单并平掉所有模拟持仓？')) emergency.mutate() }}><Bomb size={16} />{emergency.isPending ? '正在发送指令' : '紧急撤单并全部平仓'}</Button>
           {emergency.data && <div className="warning-callout" style={{ marginTop: 14, borderColor: 'rgba(66,230,164,.25)', color: '#42e6a4' }}>紧急平仓指令已经发送到 Alpaca 模拟盘。</div>}
         </div>
       </Card>
     </div>
+    <RiskActions />
   </>
 }
 

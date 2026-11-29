@@ -13,7 +13,7 @@ from typing import Any
 import pandas as pd
 
 from app.schemas import BacktestRequest, RuleDefinition
-from .backtest import run_backtest
+from .backtest import FILL_MODEL_VERSION, MAX_INTRABAR_RESOLUTIONS, run_backtest
 from .instruments import is_option_symbol
 from .option_backtest import ReplayOptionHistory, run_option_backtest
 
@@ -26,6 +26,8 @@ def engine_identity() -> dict[str, Any]:
         "services/rules.py",
         "services/indicators.py",
         "services/sizing.py",
+        "services/entry_decision.py",
+        "services/execution_scope.py",
         "services/backtest_artifacts.py",
         "services/option_backtest.py",
         "services/instruments.py",
@@ -35,15 +37,89 @@ def engine_identity() -> dict[str, Any]:
         digest.update(name.encode())
         digest.update((root / name).read_bytes())
     return {
-        "model": "bar-close-v2",
+        "model": FILL_MODEL_VERSION,
         "source_sha256": digest.hexdigest(),
         "python": platform.python_version(),
         "packages": {name: version(name) for name in ("pandas", "numpy", "pydantic")},
     }
 
 
+def frame_to_json(frame: pd.DataFrame) -> dict[str, Any]:
+    return json.loads(frame.to_json(orient="split", date_format="iso", double_precision=15))
+
+
+def frame_from_json(split: dict[str, Any]) -> pd.DataFrame:
+    return pd.DataFrame(split["data"], columns=split["columns"], index=pd.to_datetime(split["index"], utc=True))
+
+
+class FrameResolver:
+    """Serve finer (1-minute) bars for one ambiguous bar from frozen frames."""
+
+    def __init__(self, frames: dict[str, pd.DataFrame]):
+        self.frames = frames
+
+    def __call__(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame | None:
+        frame = self.frames.get(symbol)
+        if frame is None or frame.empty:
+            return None
+        window = frame.loc[(frame.index >= start) & (frame.index < end)]
+        return window if not window.empty else None
+
+
+def scenario_summary(metrics: dict[str, Any]) -> dict[str, Any]:
+    keys = ("final_equity", "total_return_pct", "max_drawdown_pct", "trade_count", "win_rate_pct", "sharpe")
+    return {key: metrics.get(key) for key in keys}
+
+
+def run_stock_backtest(definition: RuleDefinition, frames: dict[str, pd.DataFrame], *,
+                       fetch_minutes=None, minute_frames: dict[str, pd.DataFrame] | None = None, **kwargs):
+    """Run with intrabar handling; returns ``(result, minute_frames, fill_model)``.
+
+    Bars whose high/low order decides an exit are first detected without
+    finer data.  ``fetch_minutes(symbol, start, end)`` then loads 1-minute
+    bars for those bars only (bounded); unresolved ones are reported under
+    both a conservative and an optimistic assumption.
+    """
+    minute_frames = dict(minute_frames or {})
+    if fetch_minutes is not None and not minute_frames:
+        probe = run_backtest(definition, frames, intrabar="conservative", **kwargs)
+        windows = probe.intrabar_windows[:MAX_INTRABAR_RESOLUTIONS]
+        collected: dict[str, list[pd.DataFrame]] = {}
+        for window in windows:
+            try:
+                fine = fetch_minutes(window["symbol"], pd.Timestamp(window["start"]), pd.Timestamp(window["end"]))
+            except Exception:
+                fine = None
+            if fine is not None and not fine.empty:
+                collected.setdefault(window["symbol"], []).append(fine)
+        for symbol, parts in collected.items():
+            merged = pd.concat(parts).sort_index()
+            minute_frames[symbol] = merged[~merged.index.duplicated(keep="last")]
+    resolver = FrameResolver(minute_frames) if minute_frames else None
+    result = run_backtest(definition, frames, intrabar="conservative", intrabar_resolver=resolver, **kwargs)
+    ambiguous = int(result.metrics.get("intrabar_ambiguous") or 0)
+    resolved = int(result.metrics.get("intrabar_resolved") or 0)
+    fill_model = {
+        "version": FILL_MODEL_VERSION,
+        "intrabar_default": "conservative",
+        "intrabar_resolution": "1Min" if minute_frames else "none",
+        "slippage_bps": kwargs.get("slippage_bps", 5),
+        "commission_per_order": kwargs.get("commission", 0),
+        "fractionable": kwargs.get("fractionable", True),
+        "ambiguous_bars": ambiguous,
+        "resolved_bars": resolved,
+    }
+    if result.metrics and ambiguous > resolved:
+        optimistic = run_backtest(definition, frames, intrabar="optimistic", intrabar_resolver=resolver, **kwargs)
+        result.metrics["intrabar_scenarios"] = {
+            "conservative": scenario_summary(result.metrics),
+            "optimistic": scenario_summary(optimistic.metrics),
+        }
+    return result, minute_frames, fill_model
+
+
 def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='iex', adjustment='all',
-                    option_chains=None):
+                    option_chains=None, minute_frames=None, fill_model=None, feed_by_symbol=None):
     data = {}
     coverage = {}
     for symbol, frame in frames.items():
@@ -67,8 +143,14 @@ def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='ie
             "option_contracts": sorted(symbol for symbol in frames if is_option_symbol(symbol))}
            if option_chains is not None else {}),
         "data_feed": data_feed,
+        **({"feed_by_symbol": feed_by_symbol} if feed_by_symbol else {}),
         "adjustment": adjustment,
         "coverage": coverage,
+        **({"fill_model": fill_model} if fill_model else {}),
+        **({"intrabar_sha256": hashlib.sha256(json.dumps(
+            {symbol: frame_to_json(frame) for symbol, frame in minute_frames.items()},
+            sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()}
+           if minute_frames else {}),
     }
     bundle = {
         "format": 1,
@@ -78,6 +160,8 @@ def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='ie
         **metadata,
         "data": data,
         **({"option_chains": option_chains} if option_chains is not None else {}),
+        **({"intrabar": {symbol: frame_to_json(frame) for symbol, frame in minute_frames.items()}}
+           if minute_frames else {}),
     }
     raw = json.dumps(bundle, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return gzip.compress(raw, mtime=0), metadata
@@ -113,13 +197,23 @@ def replay_experiment(content: bytes):
             benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
             start=payload.start, end=payload.end, risk_settings=bundle["risk_settings"],
         )
-    return run_backtest(
+    if bundle.get("intrabar"):
+        digest = hashlib.sha256(json.dumps(bundle["intrabar"], sort_keys=True, separators=(",", ":"),
+                                           allow_nan=False).encode()).hexdigest()
+        if digest != bundle.get("intrabar_sha256"):
+            raise ValueError("回测分钟线快照校验失败")
+    minute_frames = {symbol: frame_from_json(split) for symbol, split in (bundle.get("intrabar") or {}).items()}
+    fill_model = bundle.get("fill_model") or {}
+    result, _, _ = run_stock_backtest(
         definition,
         {s: frames[s] for s in definition.symbols},
+        minute_frames=minute_frames,
         initial_cash=payload.initial_cash,
         slippage_bps=payload.slippage_bps,
         commission=payload.commission,
         benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
         start=payload.start,
         risk_settings=bundle["risk_settings"],
+        fractionable=fill_model.get("fractionable", True),
     )
+    return result

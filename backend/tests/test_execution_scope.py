@@ -262,3 +262,27 @@ def test_backtest_breaker_keeps_protection_like_the_engine() -> None:
     # The stop installed before the breaker still closes the position afterwards.
     assert any(trade["reason"].startswith("止损") for trade in result.trades)
     assert any(event.get("reason") == "熔断后撤销未成交入场" for event in result.decisions)
+
+
+def test_halt_drill_verdict_matches_a_real_breaker_result(tmp_path, monkeypatch) -> None:
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "halt_drill", Path(__file__).resolve().parents[2] / "scripts" / "halt-drill.py")
+    drill = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drill)
+    sessions = setup(tmp_path, monkeypatch)
+    broker = Broker()
+    action_id = asyncio.run(make_engine(tmp_path, broker).halt_new_risk("熔断演练 r1"))
+    with sessions() as db:
+        action = db.get(RiskAction, action_id)
+        details = {**action.details, "_status": action.status}
+    run = {"strategy_id": "s1", "symbol": "SPY", "protected_legs": ["held-1-tp", "held-1-sl"],
+           "orders": {"manual": {"order_id": "manual-1"}, "pending_entry": {"order_id": "pending-1"}}}
+    flat = engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh())
+    verdict = drill.verify(run, flat, details)
+    assert verdict["passed"], verdict
+    # A breaker that also cancelled the protection must fail the drill.
+    broker.cancel_order("held-1")
+    failed = drill.verify(run, engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh()), details)
+    assert not failed["checks"]["protective_legs_kept"] and not failed["passed"]

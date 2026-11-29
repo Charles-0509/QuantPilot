@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -1705,13 +1706,27 @@ async def performance_strategies(
     return await asyncio.to_thread(read)
 
 
+CLOSES_CACHE_SECONDS = 600
+OPTION_CLOSES_RETRY_SECONDS = 6 * 3600
+_closes_cache: dict[int, tuple[float, tuple[str, ...], dict[str, pd.Series], str]] = {}
+_option_closes_blocked_until: dict[int, float] = {}
+
+
 def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[str, pd.Series], str]:
-    """Session closes (keyed by New York date) for every symbol a strategy has filled."""
+    """Session closes (keyed by New York date) for every symbol a strategy has filled.
+
+    Cached per user for ten minutes; completed sessions do not change.
+    """
     rows = db.execute(select(OrderRecord.symbol, func.min(OrderRecord.submitted_at)).where(
         OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
     ).group_by(OrderRecord.symbol)).all()
     if not rows or not getattr(alpaca, "configured", False):
         return {}, "unavailable" if rows else "ok"
+    symbols_key = tuple(sorted(row[0].upper() for row in rows))
+    cached = _closes_cache.get(user_id)
+    now_monotonic = time.monotonic()
+    if cached and cached[1] == symbols_key and now_monotonic - cached[0] < CLOSES_CACHE_SECONDS:
+        return cached[2], cached[3]
     first = min(row[1] for row in rows)
     first = first.replace(tzinfo=timezone.utc) if first.tzinfo is None else first
     start = first - timedelta(days=7)
@@ -1720,15 +1735,24 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
     options = sorted({row[0].upper() for row in rows if is_option_symbol(row[0])})
     frames: dict[str, pd.DataFrame] = {}
     status = "ok"
-    try:
-        if stocks:
+    if stocks:
+        try:
             kwargs = {"feed": "sip"} if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available") else {}
             frames.update(alpaca.get_bars(stocks, "1Day", start, end, use_cache=True, **kwargs))
-        if options and hasattr(alpaca, "get_option_bars"):
-            frames.update(alpaca.get_option_bars(options, "1Day", start, end))
-    except Exception as exc:
-        logger.warning("Performance closes unavailable: %s", exc)
-        status = "partial"
+        except Exception as exc:
+            logger.warning("Performance stock closes unavailable: %s", exc)
+            status = "partial"
+    if options:
+        if _option_closes_blocked_until.get(user_id, 0) > now_monotonic or not hasattr(alpaca, "get_option_bars"):
+            status = "options_unavailable" if status == "ok" else status
+        else:
+            try:
+                frames.update(alpaca.get_option_bars(options, "1Day", start, end))
+            except Exception as exc:
+                # Free Alpaca accounts without the OPRA agreement cannot read option history.
+                logger.info("Performance option closes unavailable: %s", exc)
+                _option_closes_blocked_until[user_id] = now_monotonic + OPTION_CLOSES_RETRY_SECONDS
+                status = "options_unavailable" if status == "ok" else status
     closes: dict[str, pd.Series] = {}
     for symbol, frame in frames.items():
         if frame is None or frame.empty or "close" not in frame:
@@ -1737,6 +1761,8 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
         index = index.tz_localize("UTC") if index.tz is None else index
         series = pd.Series(frame["close"].astype(float).values, index=[stamp.date() for stamp in index.tz_convert(ET)])
         closes[symbol.upper()] = series[~series.index.duplicated(keep="last")].sort_index()
+    if status != "partial":
+        _closes_cache[user_id] = (now_monotonic, symbols_key, closes, status)
     return closes, status
 
 

@@ -23,7 +23,7 @@ function minutes(value: number | null) {
 export default function Performance() {
   const query = useQuery({
     queryKey: ['performance'],
-    queryFn: () => api<{ as_of: string; prices_status: string; strategies: StrategyPerformance[] }>('/api/performance/strategies'),
+    queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformance[] }>('/api/performance/strategies'),
     refetchInterval: 60000,
   })
   const [selected, setSelected] = useState<string | null>(null)
@@ -36,6 +36,8 @@ export default function Performance() {
   return <>
     <PageHeader eyebrow="LIVE PAPER ATTRIBUTION" title="策略绩效" description="用每个策略自己的模拟盘成交计算盈亏，不含手动持仓、现金管理和其他策略。已扣除券商回报的佣金（Alpaca 股票交易佣金为 0）。" />
     {query.data!.prices_status !== 'ok' && <div className="warning-callout" style={{ marginBottom: 16 }}>当前持仓价格暂不可用，未实现盈亏可能缺失；已平仓盈亏不受影响。</div>}
+    {query.data!.closes_status === 'partial' && <div className="warning-callout" style={{ marginBottom: 16 }}>历史收盘价暂时读取失败，盯市净值可能不完整；已平仓盈亏不受影响。</div>}
+    {query.data!.closes_status === 'options_unavailable' && <p className="field-hint" style={{ marginBottom: 12 }}>期权历史价格需要在 Alpaca 签署 OPRA 协议，当前账户读取不到；期权持仓期间的盯市净值按开仓价估值并标记为不完整。</p>}
     <Card>
       <div className="card-header"><div><h2>策略排行榜</h2><p>按总盈亏排序；点击一行查看明细 · 更新于 {formatTime(query.data!.as_of)}</p></div>
         <Badge tone={total >= 0 ? 'success' : 'danger'}>合计 {money(total)}</Badge></div>

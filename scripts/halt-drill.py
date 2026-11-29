@@ -81,15 +81,27 @@ def preflight(alpaca, user_id: int, *, require_open: bool = True) -> dict:
         roles, _owners, _configured = _engine(alpaca, user_id)._known_order_roles()
     if pending or incident or open_action:
         raise RuntimeError("存在待对账信号、活动隔离或待对账的风控处置，先处理后再演练")
-    symbol = next((s for s in CANDIDATES if s not in used and s not in busy), None)
+    symbol, price = None, 0.0
+    for candidate in (s for s in CANDIDATES if s not in used and s not in busy):
+        price = reference_price(alpaca, candidate)
+        if 0 < price <= MAX_NOTIONAL:
+            symbol = candidate
+            break
     if symbol is None:
-        raise RuntimeError("没有可用的演练标的（候选标的都被策略或持仓占用）")
-    price = float(alpaca.get_latest_quotes([symbol])[symbol].get("ask_price") or 0)
-    if not 0 < price <= MAX_NOTIONAL:
-        raise RuntimeError(f"{symbol} 报价无效或超过单股 ${MAX_NOTIONAL:.0f} 上限")
+        raise RuntimeError("没有可用的演练标的（候选标的被策略或持仓占用，或单股超过上限）")
     other_entries = [execution_scope.summarize(o, execution_scope.order_role(o, roles)) for o in orders
                      if execution_scope.cancel_on_halt(execution_scope.order_role(o, roles))]
     return {"clock": clock, "symbol": symbol, "price": price, "other_entries": other_entries}
+
+
+def reference_price(alpaca, symbol: str) -> float:
+    """Ask during the session; bid or the last daily close when the book is empty."""
+    quote = (alpaca.get_latest_quotes([symbol]) or {}).get(symbol) or {}
+    price = float(quote.get("ask_price") or quote.get("bid_price") or 0)
+    if price <= 0:
+        frame = alpaca.recent_bars([symbol], "1Day", 5).get(symbol)
+        price = float(frame["close"].iloc[-1]) if frame is not None and not frame.empty else 0.0
+    return price
 
 
 def _engine(alpaca, user_id: int):

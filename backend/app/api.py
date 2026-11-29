@@ -1556,7 +1556,7 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
             "train": frozen_trial["metrics"] if frozen_trial else None,
             "out_of_sample": research.summarize(oos),
             "stress": stress,
-            "breakdown": research.breakdown(oos, frames, params, train_end, oos_end),
+            "breakdown": research.breakdown(oos, frames, {**params, "symbols": frozen.get("symbols")}, train_end, oos_end),
             "stability": research.stability(trials, frozen_trial["id"] if frozen_trial else None)
             if frozen_trial and frozen_trial["kind"] == "base" else research.stability(trials, params.get("base_trial_id")),
             "intrabar_scenarios": (oos.metrics or {}).get("intrabar_scenarios"),

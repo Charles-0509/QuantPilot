@@ -94,10 +94,24 @@ def test_study_workflow_enforces_freeze_before_one_evaluation(client) -> None:
     assert report["trial_count"] == study["trial_count"]
     assert [row["label"] for row in report["stress"]][:3] == ["基准成本", "滑点 ×2", "滑点 ×3"]
     assert set(report["breakdown"]["answers"]) == {"single_symbol", "single_year", "ambiguous_trades"}
-    assert report["breakdown"]["years"], report["out_of_sample"]
+    assert [row["year"] for row in report["breakdown"]["years"]] == [2025], report["out_of_sample"]
     assert report["dataset_sha256"] == study["parameters"]["dataset_sha256"]
     again = client.post(f"/api/research/studies/{study_id}/evaluate", headers=headers)
     assert again.status_code == 409 and "不能重复评估" in again.json()["detail"]
     artifact = client.get(f"/api/research/studies/{study_id}/artifact")
     frames, meta = research.unpack_study_data(artifact.content)
     assert set(frames) == {"AAA", "BBB", "SPY"} and meta["timeframe"] == "1Day"
+
+
+def test_breakdown_lists_every_year_and_explains_single_symbol_strategies() -> None:
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    frames = {"AAA": wave(1.0), "SPY": wave(0.5)}
+    result = SimpleNamespace(trades=[{"symbol": "AAA", "pnl": 500.0, "exit_time": "2025-06-02T05:00:00+00:00"}],
+                             metrics={})
+    report = research.breakdown(result, frames, {"initial_cash": 100_000, "benchmark": "SPY", "symbols": ["AAA"]},
+                                datetime(2024, 3, 1, tzinfo=timezone.utc), datetime(2025, 11, 1, tzinfo=timezone.utc))
+    years = {row["year"]: row for row in report["years"]}
+    assert set(years) == {2024, 2025}
+    assert years[2024]["pnl"] == 0 and years[2024]["benchmark_pct"] is not None
+    assert "只交易 AAA 一只股票" in report["answers"]["single_symbol"]["detail"]

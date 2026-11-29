@@ -220,7 +220,8 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
                         "share_of_pnl": round(item["pnl"] / total, 3) if total else None,
                         "buy_hold_pct": hold_return(symbol, start_ts, end_ts)})
     years, equity = [], initial
-    for year in sorted(by_year):
+    # Every calendar year of the window, including years without closed trades.
+    for year in range(start_ts.year, end_ts.year + 1):
         lo = max(start_ts, pd.Timestamp(year=year, month=1, day=1, tz="UTC"))
         hi = min(end_ts, pd.Timestamp(year=year + 1, month=1, day=1, tz="UTC"))
         strategy_pct = by_year[year]["pnl"] / equity * 100 if equity else None
@@ -242,11 +243,15 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
 
     top_symbol = symbols[0] if symbols else None
     top_year = max(years, key=lambda item: item["pnl"]) if years else None
+    universe = params.get("symbols") or sorted({trade["symbol"] for trade in trades})
+    single_detail = (f"{top_symbol['symbol']} 贡献 {top_symbol['share_of_pnl'] * 100:.0f}% 的盈亏"
+                     if top_symbol and top_symbol["share_of_pnl"] is not None else "没有可比较的盈亏")
+    if len(universe) == 1:
+        single_detail = f"策略只交易 {universe[0]} 一只股票，收益必然全部来自它；需要换其他标的再验证"
     answers = {
         "single_symbol": {
             "answer": concentrated(top_symbol and top_symbol["share_of_pnl"]),
-            "detail": (f"{top_symbol['symbol']} 贡献 {top_symbol['share_of_pnl'] * 100:.0f}% 的盈亏"
-                       if top_symbol and top_symbol["share_of_pnl"] is not None else "没有可比较的盈亏"),
+            "detail": single_detail,
         },
         "single_year": {
             "answer": concentrated(top_year and top_year["share_of_pnl"]),

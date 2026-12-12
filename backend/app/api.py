@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from copy import deepcopy
@@ -70,7 +71,7 @@ from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.rules import required_history
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
-from .services.performance import strategy_performance
+from .services.performance import EXIT_LABELS, _fill_time as fill_time, exit_kind, strategy_performance
 from .services import research
 from .services.instruments import is_option_symbol
 from .services.strategy_ai import StrategyAIError, draft_strategy, test_connection
@@ -87,6 +88,7 @@ from .services.quotes import market_quotes
 from .services.strategy_safety import strategy_has_unresolved_execution
 from .services.websocket import websocket_manager
 
+APP_VERSION = "1.7.0"
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 router = APIRouter(prefix="/api")
@@ -214,7 +216,8 @@ def collect_dashboard_snapshot(alpaca: AlpacaService) -> dict[str, Any]:
 
 @router.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "default_mode": "paper", "brokers": ['alpaca','ibkr'], "version": "1.6.0"}
+    return {"status": "ok", "default_mode": "paper", "brokers": ['alpaca','ibkr'], "version": APP_VERSION,
+            "release": os.environ.get("QUANTPILOT_RELEASE") or "dev"}
 
 
 @router.get("/metadata")
@@ -837,6 +840,9 @@ def delete_strategy(
     if strategy.is_template:
         raise HTTPException(status_code=409, detail="内置模板不能删除")
     ensure_strategy_definition_is_mutable(db, user_id, strategy_id)
+    db.add(EventLog(user_id=user_id, level="warning", category="strategy",
+                    message=f"策略已删除：{strategy.name}（{'、'.join((strategy.definition or {}).get('symbols', []))}）",
+                    details={"strategy_id": strategy.id, "enabled": strategy.enabled, "version": strategy.version}))
     db.delete(strategy)
     db.commit()
 
@@ -2093,7 +2099,29 @@ async def dashboard(
             }
             for row in recent_signals
         ],
+        "fills": recent_fills(db, user_id),
     }
+
+
+def recent_fills(db: Session, user_id: int, limit: int = 12) -> list[dict[str, Any]]:
+    """Latest strategy fills with execution price, including bracket/OCO stop and take-profit legs."""
+    names = dict(db.execute(select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)).all())
+    records = db.scalars(select(OrderRecord).where(
+        OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
+    ).order_by(OrderRecord.updated_at.desc()).limit(limit * 3)).all()
+    signals = {row.id: row for row in db.scalars(select(Signal).where(
+        Signal.id.in_([record.signal_id for record in records if record.signal_id]))).all()}
+    rows = []
+    for record in records:
+        signal = signals.get(record.signal_id) if record.signal_id else None
+        opening = signal is not None and signal.action in ("buy", "short") and record.side == (
+            "sell" if signal.action == "short" else "buy")
+        kind = "entry" if opening else exit_kind(record, signal)
+        rows.append({"filled_at": fill_time(record), "symbol": record.symbol, "side": record.side,
+                     "qty": record.filled_qty, "price": record.filled_avg_price, "kind": kind,
+                     "label": "开仓" if opening else EXIT_LABELS[kind],
+                     "strategy_name": names.get(record.strategy_id, record.strategy_id)})
+    return sorted(rows, key=lambda row: row["filled_at"], reverse=True)[:limit]
 
 
 async def websocket_endpoint(websocket: WebSocket, user_id: int) -> None:

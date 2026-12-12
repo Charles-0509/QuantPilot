@@ -70,9 +70,20 @@ export default function Dashboard() {
             <OrdersTable snapshot={portfolio} />
           </Card>
           <Card>
-            <div className="card-header"><div><h2>最新策略信号</h2><p>条件树最近产生的入场与离场判断</p></div><Activity size={17} color="#a775ff" /></div>
+            <div className="card-header"><div><h2>最近成交</h2><p>券商实际成交价，包含止损、止盈保护单的成交</p></div></div>
+            {data.fills?.length ? <div className="table-scroll" style={{ paddingTop: 12 }}>
+              <table className="data-table"><thead><tr><th>成交时间</th><th>代码</th><th>方向</th><th>数量</th><th>成交价</th><th>类型</th><th>策略</th></tr></thead>
+                <tbody>{data.fills.map((fill, index) => <tr key={`${fill.filled_at}-${fill.symbol}-${index}`}>
+                  <td>{formatTime(fill.filled_at)}</td><td className="symbol-cell">{fill.symbol}</td>
+                  <td><Badge tone={fill.side === 'buy' ? 'success' : 'danger'}>{fill.side === 'buy' ? '买入' : '卖出'}</Badge></td>
+                  <td>{fill.qty}</td><td>{fill.price == null ? '—' : money(fill.price)}</td><td>{fill.label}</td><td>{fill.strategy_name}</td>
+                </tr>)}</tbody>
+              </table></div> : <Empty title="暂无策略成交" />}
+          </Card>
+          <Card>
+            <div className="card-header"><div><h2>最新策略信号</h2><p>信号K线收盘价，实际成交价见“最近成交”</p></div><Activity size={17} color="#a775ff" /></div>
             {data.signals.length ? <div className="table-scroll" style={{ paddingTop: 12 }}>
-              <table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>参考价</th><th>状态</th><th>原因</th></tr></thead>
+              <table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>状态</th><th>原因</th></tr></thead>
                 <tbody>{data.signals.map((signal, index) => <tr key={`${signal.created_at}-${index}`}>
                   <td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td>
                   <td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td>

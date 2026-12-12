@@ -83,7 +83,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="QuantPilot",
     description="支持 Alpaca Paper 与 IBKR 的自托管量化交易平台，默认模拟环境",
-    version="1.6.0",
+    version="1.7.0",
     lifespan=lifespan,
 )
 app.add_middleware(

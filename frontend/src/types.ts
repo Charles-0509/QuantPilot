@@ -358,6 +358,7 @@ export type DashboardData = {
   engine: EngineStatus
   events: Array<{ level: string; category: string; message: string; created_at: string }>
   signals: Array<{ symbol: string; action: string; price: number; reason: string; status: string; created_at: string }>
+  fills?: Array<{ filled_at: string; symbol: string; side: string; qty: number; price: number | null; kind: string; label: string; strategy_name: string }>
 }
 
 export type RiskSettings = {

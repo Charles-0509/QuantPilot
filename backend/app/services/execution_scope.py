@@ -76,7 +76,7 @@ def order_role(order: dict[str, Any], known_roles: dict[str, str] | None = None)
         return known_roles[order_id]
     if parent_id and (parent_id in known_roles or client_id.startswith("qp-")):
         return ROLE_PROTECTIVE
-    if client_id.startswith("qp-t-"):
+    if client_id.startswith(("qp-t-", "qp-p-")):
         return ROLE_PROTECTIVE
     if client_id.startswith(("qp-b-", "qp-x-")):
         return ROLE_ENTRY

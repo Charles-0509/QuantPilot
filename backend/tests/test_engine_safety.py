@@ -200,9 +200,11 @@ async def test_untracked_manual_sell_is_quarantined_and_cancels_qp_sell_orders(
         position = db.scalar(select(StrategyPosition))
         state = db.scalar(select(EngineState).where(EngineState.user_id == 7))
         incident = db.scalar(select(ExecutionIncident))
-        assert position is not None and position.qty == 0
+        # The manual sale removed 1 share: ownership drops to the broker's 4, not to 0.
+        assert position is not None and position.qty == 4
         assert state is not None and state.status == "paused"
         assert incident is not None and incident.status == "contained"
+        assert incident.details["ledger_adjustment"]["owned_after"] == {"strategy-1": 4.0}
     assert alpaca.cancel_calls == ["qp-trailing"]
     database_engine.dispose()
 
@@ -360,7 +362,7 @@ async def test_rest_reconciliation_detects_manual_sell_when_stream_was_missed(
         external = db.get(OrderRecord, "manual-rest-sell")
     assert incident is not None and incident.status == "contained"
     assert state is not None and state.status == "paused"
-    assert position is not None and position.qty == 0
+    assert position is not None and position.qty == 4
     assert external is not None and external.strategy_id is None
     assert alpaca.cancel_calls == ["qp-trailing"]
     database_engine.dispose()

@@ -934,6 +934,21 @@ class AlpacaService:
             force_refresh=True,
         )
 
+    def get_position_qty(self, symbol: str) -> float:
+        """Quantity from the single-symbol endpoint; a confirmed 404 means no position.
+
+        Used to double-check a list read before any destructive safety action.
+        """
+        with self._trading_lock:
+            self.require_connection()
+            try:
+                position = serialize_model(self.trading.get_open_position(symbol.upper()))
+            except Exception as exc:
+                if self._http_status(exc) == 404:
+                    return 0.0
+                raise
+        return float(position.get("qty") or 0)
+
     def get_orders(self, status: str = "all") -> list[dict[str, Any]]:
         query_status = QueryOrderStatus.ALL if status == "all" else QueryOrderStatus.OPEN
         request = GetOrdersRequest(status=query_status, nested=True, limit=500)
@@ -1490,7 +1505,15 @@ class AlpacaService:
             raise AlpacaServiceError("期权行情客户端未配置")
         request = OptionBarsRequest(symbol_or_symbols=symbols, timeframe=self.timeframe(timeframe),
                                     start=start, end=end)
-        response = self._data_read("option_bars", lambda: self.option_data.get_option_bars(request))
+        try:
+            response = self._data_read("option_bars", lambda: self.option_data.get_option_bars(request))
+        except AlpacaServiceError as exc:
+            if "agreement" not in str(exc.__cause__ or exc).lower():
+                raise
+            # A missing OPRA market-data agreement is an entitlement, not a
+            # connection fault: it must not mark the broker link as degraded.
+            self._mark_operation_success("data", "option_bars")
+            raise AlpacaServiceError("期权历史行情需要在 Alpaca 签署 OPRA 协议") from exc
         frame = response.df.copy() if hasattr(response, "df") else pd.DataFrame()
         result: dict[str, pd.DataFrame] = {symbol: pd.DataFrame() for symbol in symbols}
         if frame.empty:
@@ -1712,6 +1735,24 @@ class AlpacaService:
             side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
             time_in_force=TimeInForce.DAY,
             client_order_id=client_order_id,
+        )
+        return self._submit_order_safely(request, client_order_id)
+
+    def submit_protection_order(
+        self, symbol: str, qty: float, stop_price: float, take_price: float, client_order_id: str
+    ) -> dict[str, Any]:
+        """GTC OCO sell (take-profit limit + stop) protecting an existing long position."""
+        self.require_connection()
+        request = LimitOrderRequest(
+            symbol=symbol,
+            qty=round(qty, 6),
+            side=OrderSide.SELL,
+            time_in_force=TimeInForce.GTC,
+            client_order_id=client_order_id,
+            limit_price=round(take_price, 2),
+            order_class=OrderClass.OCO,
+            take_profit=TakeProfitRequest(limit_price=round(take_price, 2)),
+            stop_loss=StopLossRequest(stop_price=round(stop_price, 2)),
         )
         return self._submit_order_safely(request, client_order_id)
 

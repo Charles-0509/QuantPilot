@@ -13,10 +13,9 @@ sizes an entry exactly like Paper execution would given the same inputs:
 Conventions (see docs/RULES.md):
 
 * ``max_additions`` counts every entry of a position, including the first.
-* The cooldown counts completed bars of the symbol after the bar in which the
-  last entry filled.  An entry fills on the bar after its signal bar, so that
-  first bar is not counted.  Bars only exist in trading sessions, therefore
-  weekends and holidays never consume cooldown.
+* Cooldown begins with the first actual fill of each entry, excluding the
+  fill bar. Only legacy orders without a fill time use a next-bar estimate.
+  Weekends and holidays never consume cooldown.
 """
 
 from __future__ import annotations
@@ -189,6 +188,17 @@ def bars_since_entry(index: pd.DatetimeIndex, signal_bar: Any) -> int | None:
         anchor = anchor.tz_convert("UTC").tz_localize(None)
     after = len(index) - int(index.searchsorted(anchor, side="right"))
     return max(0, after - 1)
+
+
+def bars_since_fill(index: pd.DatetimeIndex, executed_at: Any) -> int | None:
+    """Count only completed bars starting strictly after the actual first fill."""
+    if executed_at is None or len(index) == 0:
+        return None
+    stamp = pd.Timestamp(executed_at)
+    stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+    if index.tz is None:
+        stamp = stamp.tz_localize(None)
+    return len(index) - int(index.searchsorted(stamp, side="right"))
 
 
 def entry_eligibility(

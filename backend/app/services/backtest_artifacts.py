@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import base64
 import hashlib
 import json
 import platform
@@ -14,6 +15,7 @@ import pandas as pd
 
 from app.schemas import BacktestRequest, RuleDefinition
 from .backtest import FILL_MODEL_VERSION, MAX_INTRABAR_RESOLUTIONS, run_backtest
+from .backtest_compare import compare_feeds
 from .instruments import is_option_symbol
 from .option_backtest import ReplayOptionHistory, run_option_backtest
 
@@ -23,6 +25,8 @@ def engine_identity() -> dict[str, Any]:
     files = [
         "schemas.py",
         "services/backtest.py",
+        "services/backtest_compare.py",
+        "services/research.py",
         "services/rules.py",
         "services/indicators.py",
         "services/sizing.py",
@@ -90,7 +94,8 @@ def run_stock_backtest(definition: RuleDefinition, frames: dict[str, pd.DataFram
                 fine = fetch_minutes(window["symbol"], pd.Timestamp(window["start"]), pd.Timestamp(window["end"]))
             except Exception:
                 fine = None
-            if fine is not None and not fine.empty:
+            main_feed = frames[window["symbol"]].attrs.get("data_feed")
+            if fine is not None and not fine.empty and (not main_feed or fine.attrs.get("data_feed") == main_feed):
                 collected.setdefault(window["symbol"], []).append(fine)
         for symbol, parts in collected.items():
             merged = pd.concat(parts).sort_index()
@@ -119,7 +124,7 @@ def run_stock_backtest(definition: RuleDefinition, frames: dict[str, pd.DataFram
 
 
 def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='iex', adjustment='all',
-                    option_chains=None, minute_frames=None, fill_model=None, feed_by_symbol=None):
+                    option_chains=None, minute_frames=None, fill_model=None, feed_by_symbol=None, comparison=None):
     data = {}
     coverage = {}
     for symbol, frame in frames.items():
@@ -146,6 +151,7 @@ def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='ie
         **({"feed_by_symbol": feed_by_symbol} if feed_by_symbol else {}),
         "adjustment": adjustment,
         "coverage": coverage,
+        **({"comparison_sha256": hashlib.sha256(comparison).hexdigest()} if comparison else {}),
         **({"fill_model": fill_model} if fill_model else {}),
         **({"intrabar_sha256": hashlib.sha256(json.dumps(
             {symbol: frame_to_json(frame) for symbol, frame in minute_frames.items()},
@@ -159,6 +165,7 @@ def pack_experiment(definition, payload, frames, risk_settings, *, data_feed='ie
         "risk_settings": risk_settings,
         **metadata,
         "data": data,
+        **({"comparison": base64.b64encode(comparison).decode("ascii")} if comparison else {}),
         **({"option_chains": option_chains} if option_chains is not None else {}),
         **({"intrabar": {symbol: frame_to_json(frame) for symbol, frame in minute_frames.items()}}
            if minute_frames else {}),
@@ -197,7 +204,9 @@ def replay_experiment(content: bytes):
             benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
             start=payload.start, end=payload.end, risk_settings=bundle["risk_settings"],
         )
-    if bundle.get("intrabar"):
+    if "intrabar" in bundle or "intrabar_sha256" in bundle:
+        if not bundle.get("intrabar"):
+            raise ValueError("回测分钟线快照校验失败")
         digest = hashlib.sha256(json.dumps(bundle["intrabar"], sort_keys=True, separators=(",", ":"),
                                            allow_nan=False).encode()).hexdigest()
         if digest != bundle.get("intrabar_sha256"):
@@ -216,4 +225,22 @@ def replay_experiment(content: bytes):
         risk_settings=bundle["risk_settings"],
         fractionable=fill_model.get("fractionable", True),
     )
+    if "comparison_sha256" in bundle or "comparison" in bundle:
+        comparison = base64.b64decode(bundle.get("comparison", ""), validate=True)
+        if hashlib.sha256(comparison).hexdigest() != bundle.get("comparison_sha256"):
+            raise ValueError("回测对照快照校验失败")
+        other = json.loads(gzip.decompress(comparison))
+        alternative = BacktestRequest.model_validate(other["request"])
+        expected = payload.model_copy(update={"data_feed": "iex" if payload.data_feed == "sip" else "sip",
+                                              "compare_feed": False})
+        if (other["strategy_definition"] != bundle["strategy_definition"] or alternative != expected
+                or other.get("adjustment") != bundle.get("adjustment")
+                or (other.get("fill_model") or {}).get("fractionable", True) != fill_model.get("fractionable", True)
+                or other["risk_settings"] != bundle["risk_settings"] or "comparison" in other):
+            raise ValueError("对照参数不一致")
+        other_result = replay_experiment(comparison)
+        result.metrics["feed_comparison"] = compare_feeds(
+            payload.data_feed, {symbol: bundle["feed_by_symbol"][symbol] for symbol in definition.symbols},
+            result, other["request"]["data_feed"],
+            {symbol: other["feed_by_symbol"][symbol] for symbol in definition.symbols}, other_result)
     return result

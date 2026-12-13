@@ -9,7 +9,7 @@ export function portfolioReady(snapshot?: PortfolioSnapshot) {
 export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
   if (!snapshot?.status) return null
   if (snapshot.status === 'ok') {
-    return <p className="field-hint">券商快照 {formatTime(snapshot.as_of)} · 来源 {snapshot.source === 'ibkr' ? 'IBKR' : 'Alpaca'}{snapshot.checks?.length ? ` · ${snapshot.checks.join('；')}` : ''}</p>
+    return <p className="field-hint">券商快照 {formatTime(snapshot.as_of)} · 来源 {snapshot.source === 'ibkr' ? 'IBKR' : 'Alpaca'}{snapshot.snapshot_id && ` · #${snapshot.snapshot_id}`}{snapshot.checks?.length ? ` · ${snapshot.checks.join('；')}` : ''}</p>
   }
   return <div className={snapshot.status === 'suspect' ? 'warning-callout' : 'danger-callout'} style={{ marginBottom: 16 }}>
     <strong>{snapshot.status === 'suspect' ? '账户数据核对未通过，金额暂不显示' : '账户快照暂不可用'}</strong>：{[...(snapshot.errors || []), ...(snapshot.checks || [])].join('；') || '等待券商返回完整数据'}
@@ -29,12 +29,17 @@ export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
           {position.qty < 0 && <div><Badge tone="warning">空头</Badge></div>}</td>
         <td>{number(position.qty, 4)}{position.instrument === 'option' ? ' 张' : ''}</td>
         <td>{position.owners.map((owner) => `${owner.strategy_name} ${number(owner.qty, 4)}`).join('；') || '—'}
+          {!!position.cash_management_qty && <div className="field-hint">现金管理 {number(position.cash_management_qty, 4)}</div>}
           {position.unattributed_qty > 0 && <div className="field-hint">手动/未归属 {number(position.unattributed_qty, 4)}</div>}</td>
-        <td>{money(position.avg_entry_price)}</td>
-        <td>{money(position.current_price)}</td>
-        <td>{money(position.market_value)}</td>
-        <td className={position.unrealized_pl >= 0 ? 'positive' : 'negative'}>{money(position.unrealized_pl)} ({position.unrealized_plpc.toFixed(2)}%)</td>
-        <td className={position.change_today_pct >= 0 ? 'positive' : 'negative'}>{position.change_today_pct.toFixed(2)}%</td>
+        <td>{position.avg_entry_price == null ? '—' : money(position.avg_entry_price)}</td>
+        <td>{position.current_price == null ? '—' : money(position.current_price)}</td>
+        <td>{money(position.market_value)}
+          {position.exposure_pct != null && <div className="field-hint">占净值 {position.exposure_pct.toFixed(2)}%</div>}</td>
+        <td className={position.unrealized_pl == null ? '' : position.unrealized_pl >= 0 ? 'positive' : 'negative'}>
+          {position.unrealized_pl == null ? '—' : money(position.unrealized_pl)}
+          {position.unrealized_plpc != null && ` (${position.unrealized_plpc.toFixed(2)}%)`}</td>
+        <td className={position.change_today_pct == null ? '' : position.change_today_pct >= 0 ? 'positive' : 'negative'}>
+          {position.change_today_pct == null ? '—' : `${position.change_today_pct.toFixed(2)}%`}</td>
       </tr>)}</tbody>
     </table>
   </div>
@@ -50,7 +55,7 @@ export function OrdersTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
       <tbody>{orders.map((order) => <tr key={order.id}>
         <td className="symbol-cell">{order.symbol}</td>
         <td><Badge tone={order.side === 'buy' ? 'success' : 'warning'}>{order.side === 'buy' ? '买入' : '卖出'}</Badge></td>
-        <td>{order.type}{order.parent_order_id ? ' · 保护单' : ''}</td>
+        <td>{order.type}{order.parent_order_id || order.purpose === 'protective' ? ' · 保护单' : ''}<div className="field-hint" title={order.id}>#{order.id.slice(0, 8)}</div></td>
         <td>{order.qty ?? '—'}{Number(order.filled_qty) > 0 ? ` (已成交 ${order.filled_qty})` : ''}</td>
         <td>{order.limit_price ? `限价 ${money(order.limit_price)}` : order.stop_price ? `止损 ${money(order.stop_price)}` : '市价'}</td>
         <td>{order.status}</td>

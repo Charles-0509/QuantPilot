@@ -741,8 +741,8 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
     assert signal is not None
     alpaca.cancel_failures = {"open-b"}
     open_orders = [
-        {"id": "open-a", "symbol": "SPY", "side": "sell", "status": "new"},
-        {"id": "open-b", "symbol": "SPY", "side": "sell", "status": "new"},
+        {"id": "open-a", "symbol": "SPY", "side": "sell", "status": "new", "qty": 1, "filled_qty": 0},
+        {"id": "open-b", "symbol": "SPY", "side": "sell", "status": "new", "qty": 1, "filled_qty": 0},
     ]
     broker_open_orders = list(open_orders)
     original_cancel = alpaca.cancel_order
@@ -753,6 +753,7 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
 
     alpaca.cancel_order = cancel
     alpaca.get_open_orders_fresh = lambda: list(broker_open_orders)
+    alpaca.get_order_by_id = lambda key: dict(id=key, symbol="SPY", side="sell", qty=1, status="canceled", filled_qty=0)
 
     await engine._submit_pending_signal(
         signal.id,

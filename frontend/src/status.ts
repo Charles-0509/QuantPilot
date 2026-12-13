@@ -29,6 +29,9 @@ export function connectionPresentation(
     return { state, label: status?.paper === false ? '真实账户已连接' : '模拟盘已连接', tone: 'success', dotClass: 'online' }
   }
   if (state === 'degraded') {
+    if (status?.execution_dependencies_ready && status.operation_issues?.length) {
+      return { state, label: `${broker} 部分功能受限`, tone: 'warning', dotClass: 'degraded' }
+    }
     return { state, label: `${broker} 连接不稳定`, tone: 'warning', dotClass: 'degraded' }
   }
   if (state === 'circuit_open') {
@@ -58,6 +61,12 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
     else operationalStatus = 'active'
   }
 
+  if (operationalStatus === 'reconciling') {
+    return {
+      operationalStatus, label: '等待对账', title: '新增订单暂缓', tone: 'warning',
+      strategyLabel: '等待核实', strategyTone: 'warning', active: false,
+    }
+  }
   if (operationalStatus === 'active') {
     return {
       operationalStatus,

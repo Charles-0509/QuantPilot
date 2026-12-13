@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import RiskActions from './RiskActions'
 import { DecisionsTable, IntrabarScenarios, PaperComparisonPanel } from './BacktestInsights'
 import Trading from '../pages/Trading'
+import Risk from '../pages/Risk'
 import Performance from '../pages/Performance'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -47,7 +48,7 @@ describe('checklist 01: scoped circuit breaker', () => {
 
   it('requires an explicit confirmation before an account-level cancel', async () => {
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'running', reason: 'ok' })
+      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'running', reason: 'ok', broker: 'alpaca', paper: true, control_context: 'abc' })
       if (path === '/api/engine/cancel-orders') return Promise.resolve({ body: init?.body })
       return Promise.resolve([])
     })
@@ -60,8 +61,46 @@ describe('checklist 01: scoped circuit breaker', () => {
     await screen.findByText('账户级紧急撤单')
     const call = api.mock.calls.find(([path]) => path === '/api/engine/cancel-orders')
     expect(confirm).toHaveBeenCalledTimes(2)
-    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ confirm_account_scope: true })
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ confirm_account_scope: true, control_context: 'abc' })
     expect(screen.getByText('暂停（撤销未成交入场单）')).toBeInTheDocument()
+  })
+
+  it('shows the real broker and rejects a dismissed account-wide liquidation', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'paused', paper: false, broker: 'ibkr', control_context: 'demo' })
+      if (path === '/api/risk-settings') return Promise.resolve({
+        max_symbol_pct: 10, max_total_exposure_pct: 80, max_positions: 8, cash_sweep_symbol: 'SGOV',
+        cash_sweep_enabled: false, cash_sweep_paused_until: null, cash_sweep_buffer_pct: 2,
+        max_daily_loss_pct: 3, max_intraday_drawdown_pct: 5, stale_data_seconds: 900,
+        cash_sweep_min_trade_usd: 500, cash_sweep_cooldown_minutes: 60,
+      })
+      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '关闭' })
+      return Promise.resolve([])
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    show(<Risk />)
+    expect(await screen.findByText(/IBKR 真实账户.*直接影响真实资金/)).toBeInTheDocument()
+    fireEvent.click(screen.getByText('紧急撤单并全部平仓'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('IBKR 真实账户'))
+    expect(api.mock.calls.some(([path]) => path === '/api/engine/emergency-liquidate')).toBe(false)
+    expect(screen.queryByText(/不涉及实盘资金/)).not.toBeInTheDocument()
+  })
+
+  it('keeps missing evidence separate from matches and paginates the comparison', async () => {
+    const rows = Array.from({ length: 51 }, (_, index) => ({
+      symbol: 'T' + index, signal_time: '2026-04-30T15:00:00Z', action: 'buy', stage: index === 50 ? 'pending' : 'match',
+      stage_label: index === 50 ? '待核实' : '一致', missing_fields: index === 50 ? ['模拟费用'] : undefined,
+    }))
+    api.mockResolvedValue({ summary: { matched: 50, total: 51, by_stage: { pending: 1 } }, rows })
+    show(<PaperComparisonPanel runId="long" />)
+    fireEvent.click(screen.getByText('生成对照'))
+    await screen.findByText('T0')
+    expect(screen.queryByText('T50')).toBeNull()
+    fireEvent.click(screen.getByText('下一页'))
+    expect(screen.getByText('T50')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('筛选对照结果'), { target: { value: 'pending' } })
+    expect(screen.getByText('缺少模拟费用')).toBeInTheDocument()
+    expect(screen.queryByText('下一页')).toBeNull()
   })
 })
 

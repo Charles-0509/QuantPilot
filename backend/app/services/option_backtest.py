@@ -14,6 +14,7 @@ the indicative feed, so fills are estimates rather than exchange prints.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Callable, Protocol
@@ -109,6 +110,7 @@ def run_option_backtest(
     pending: dict[str, tuple[str, pd.Timestamp, str]] = {}   # underlying -> (action, created_at, reason)
     last_entry_index: dict[str, int] = {}
     trades: list[dict[str, Any]] = []
+    skipped_entries: Counter[str] = Counter()
     equity_points: list[dict[str, Any]] = []
     exposure_points: list[float] = []
     marks: dict[str, float] = {}
@@ -158,6 +160,7 @@ def run_option_backtest(
         frame = frames[underlying]
         spot = float(frame.loc[signal_time, "close"]) if signal_time in frame.index else None
         if not spot:
+            skipped_entries["信号时点缺少标的价格"] += 1
             return
         today = _et_date(signal_time)
         room = max(0.25, config.strike_offset_pct / 100 + 0.15)
@@ -178,14 +181,17 @@ def run_option_backtest(
                 chosen = (symbol, parsed, bars)
                 break
         if chosen is None:
+            skipped_entries["信号时点无可核实的已挂牌合约"] += 1
             return
         symbol, parsed, bars = chosen
         stamp, bar = option_bar(bars, signal_time, after=True, same_day=False)
         if bar is None or stamp > timestamp or _et_date(stamp) != _et_date(timestamp):
             # No option print between the signal and this bar: skip rather than fill in the future.
+            skipped_entries["下一个执行时点缺少有效合约行情"] += 1
             return
         fill = float(bar["open"]) * (1 + slippage)
-        if fill <= 0:
+        if not math.isfinite(fill) or fill <= 0 or _et_date(stamp) > parsed.expiration:
+            skipped_entries["合约已到期或权利金无效"] += 1
             return
         current = equity()
         config_position = definition.position
@@ -195,10 +201,17 @@ def run_option_backtest(
         else:
             budget = config_position.value if config_position.mode == "fixed_notional" else current * config_position.value / 100
             qty = int(math.floor(budget / cost + 1e-9))
-        qty = min(qty, int(current * max_symbol_pct / 100 // cost),
-                  int(max(0.0, current * max_exposure_pct / 100 - mark_value()) // cost),
-                  int(max(0.0, cash - commission) // cost))
         if qty < 1:
+            skipped_entries["预算不足一张合约"] += 1
+            return
+        if qty * cost > current * max_symbol_pct / 100 + .01:
+            skipped_entries["超过单标的仓位上限，整单拒绝"] += 1
+            return
+        if qty * cost + mark_value() > current * max_exposure_pct / 100 + .01:
+            skipped_entries["超过总敞口上限，整单拒绝"] += 1
+            return
+        if qty * cost + commission > cash:
+            skipped_entries["现金不足以支付权利金及佣金"] += 1
             return
         cash -= qty * cost + commission
         positions[underlying] = OptionPosition(underlying, symbol, qty, fill, stamp, bars, commission)
@@ -224,8 +237,11 @@ def run_option_backtest(
                     close(underlying, stamp, float(bar["open"]), reason)
                 else:
                     pending[underlying] = (action, created_at, reason)   # no print yet; retry next bar
-            elif action == "entry" and underlying not in positions and len(positions) < max_positions:
-                open_position(underlying, created_at, timestamp)
+            elif action == "entry" and underlying not in positions:
+                if len(positions) >= max_positions:
+                    skipped_entries["已达到持仓数量上限"] += 1
+                else:
+                    open_position(underlying, created_at, timestamp)
 
         # Premium stop/take-profit, pre-expiry close and expiration settlement.
         for underlying, position in list(positions.items()):
@@ -242,7 +258,7 @@ def run_option_backtest(
                 continue
             if days_to_expiry(parsed.expiration, today) <= config.close_dte:
                 stamp, bar = option_bar(position, timestamp)
-                if bar is not None:
+                if bar is not None and stamp <= timestamp:
                     close(underlying, stamp, float(bar["open"]), "临近到期平仓")
                 continue
             # Conservative order inside each option bar: stop before take-profit.
@@ -286,6 +302,8 @@ def run_option_backtest(
     if equity_points:
         equity_points[-1]["equity"] = round(cash, 2)
     metrics = calculate_metrics(equity_points, trades, initial_cash, exposure_points, definition.timeframe)
+    if skipped_entries:
+        metrics["skipped_option_entries"] = dict(skipped_entries)
     benchmark_curve = (build_benchmark_curve(benchmark, initial_cash, [pd.Timestamp(p["timestamp"]) for p in equity_points])
                        if benchmark is not None and not benchmark.empty else [])
     indices = curve_sample_indices(equity_points, MAX_CHART_POINTS)

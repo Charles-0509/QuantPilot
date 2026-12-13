@@ -167,6 +167,9 @@ select option { background: #0a111d; }
 .data-table tr:last-child td { border-bottom: 0; }
 .data-table tbody tr:hover { background: rgba(255,255,255,.018); }
 .table-scroll { overflow-x: auto; }
+.protection-panel { margin-block: 16px; }
+.protection-panel .data-table td:not(:last-child) { white-space: nowrap; }
+.protection-panel .data-table td:last-child { min-width: 170px; line-height: 1.6; }
 .symbol-cell { color: var(--text) !important; font-weight: 700; letter-spacing: .03em; }
 .users-layout { grid-template-columns: minmax(290px,.55fr) minmax(700px,1.45fr); align-items:start; }
 .users-table-wrap { padding-top:14px; }

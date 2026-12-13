@@ -21,6 +21,9 @@ export default function SettingsPage() {
   const marketData = useMarketDataInfo()
 
   const refresh = () => {
+    for (const key of ['dashboard', 'portfolio', 'bars', 'watch-quotes', 'market-detail', 'performance', 'signals', 'engine']) {
+      client.removeQueries({ queryKey: [key] })
+    }
     client.invalidateQueries({ queryKey: ['connection'] })
     client.invalidateQueries({ queryKey: ['connection-config'] })
     client.invalidateQueries({ queryKey: ['dashboard'] })
@@ -121,6 +124,8 @@ export default function SettingsPage() {
           <StatusRow icon={<Server size={16} />} label="下次自动重试" value={formatTime(status?.retry_at)} />
           <StatusRow icon={<WifiOff size={16} />} label="连续失败" value={status?.consecutive_failures === undefined ? '—' : `${status.consecutive_failures} 次`} />
           <StatusRow icon={<WifiOff size={16} />} label="最近错误类型" value={errorCategoryLabel(status?.last_error_category)} />
+          {status?.operation_issues?.map(item => <StatusRow key={`${item.channel}-${item.operation}`} icon={<WifiOff size={16} />}
+            label={`待复核 · ${item.operation}`} value={`${errorCategoryLabel(item.category)} · ${formatTime(item.at)}`} />)}
           <div className={connectionView.tone === 'danger' ? 'danger-callout' : 'warning-callout'}>
             {connection.error ? '无法读取券商连接状态，请稍后重试。' : status?.message || connectionView.label}
           </div>

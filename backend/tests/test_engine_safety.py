@@ -61,6 +61,13 @@ class SafetyAlpaca(FakeAlpaca):
     def get_positions_fresh(self) -> list[dict]:
         return self.get_positions()
 
+    def get_order_by_id(self, order_id):
+        if order_id == "qp-trailing":
+            if self.open_orders:
+                return self.open_orders[0]
+            return dict(id=order_id, symbol="SPY", side="sell", qty=5, filled_qty=0, status="canceled")
+        return None
+
     def cancel_order(self, order_id: str) -> None:
         self.cancel_calls.append(order_id)
         if self.cancel_fails:
@@ -306,6 +313,7 @@ async def test_rest_reconciliation_detects_manual_sell_when_stream_was_missed(
     alpaca.all_orders.append(
         {
             "id": "manual-rest-sell",
+            "filled_at": engine_module.datetime.now(engine_module.timezone.utc).isoformat(),
             "client_order_id": "manual-rest-client",
             "symbol": "SPY",
             "side": "sell",
@@ -406,6 +414,8 @@ async def test_pause_persists_hard_boundary_before_cancel_request(
 
     with sessions() as db:
         db.add(EngineState(user_id=7, status="running", reason="test"))
+        db.add(OrderRecord(id="entry-1", user_id=7, strategy_id="s", client_order_id="qp-b-pause",
+                           symbol="SPY", side="buy", order_type="limit", status="new", qty=1))
         db.commit()
 
     engine = TradingEngine(
@@ -442,6 +452,12 @@ async def test_emergency_liquidation_holds_gate_until_close_request_finishes(
 
     class BlockingCloseAlpaca(FakeAlpaca):
         configured = True
+
+        def get_positions_fresh(self):
+            return []
+
+        def get_open_orders_fresh(self):
+            return []
 
         def close_all_positions(self) -> list[object]:
             close_started.set()
@@ -565,6 +581,26 @@ async def test_bracket_leg_stream_without_parent_id_preserves_strategy_ownership
         assert db.scalar(select(EngineState)).status == 'running'
         assert db.scalar(select(ExecutionIncident)) is None
     db_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_prefixed_external_sell_and_manual_bracket_fills_require_verification(tmp_path, monkeypatch):
+    database_engine = create_engine(f"sqlite:///{tmp_path / 'external-sale.db'}")
+    Base.metadata.create_all(database_engine)
+    sessions = sessionmaker(bind=database_engine, expire_on_commit=False, autoflush=False)
+    monkeypatch.setattr(engine_module, "SessionLocal", sessions)
+    with sessions() as db:
+        db.add(EngineState(user_id=1, status="running"))
+        db.commit()
+    engine = TradingEngine(Settings(_env_file=None), FakeAlpaca())
+    for code, client, kind in [("AAA", "qp-sweep-sell-unrelated", "simple"), ("BBB", "manual", "bracket")]:
+        await engine.handle_trade_update({"event": "fill", "order": {
+            "id": code, "client_order_id": client, "symbol": code, "side": "sell",
+            "qty": 1, "filled_qty": 1, "order_class": kind, "status": "filled"}})
+    assert set(engine._active_incident_symbols()) == {"AAA", "BBB"}
+    with sessions() as db:
+        assert db.scalar(select(EngineState.status)) == "paused"
+    database_engine.dispose()
 
 
 @pytest.mark.asyncio

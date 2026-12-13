@@ -130,10 +130,11 @@ export type FeedComparison = {
 }
 
 export type PaperComparisonRow = {
-  symbol: string; signal_time: string; action: string; stage: 'signal' | 'risk' | 'quantity' | 'fill' | 'match'; stage_label: string
+  symbol: string; signal_time: string; action: string; stage: 'signal' | 'risk' | 'quantity' | 'fill' | 'match' | 'version' | 'pending' | 'fees'; stage_label: string
   version_mismatch?: boolean
-  backtest?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; fill_price?: number; fill_time?: string }
-  paper?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; equity?: number; filled_qty?: number; fill_price?: number; fill_time?: string; source?: string }
+  missing_fields?: string[]
+  backtest?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; fill_price?: number; fill_time?: string; qty?: number; fees?: number; data_feed?: string }
+  paper?: { status: string; reason?: string; requested_qty?: number; approved_qty?: number; approved_notional?: number; equity?: number; filled_qty?: number; fill_price?: number; fill_time?: string; source?: string; fees?: number; order_id?: string; reference_price?: number; data_feed?: string; decision_time?: string; submitted_at?: string }
 }
 
 export type PaperComparison = {
@@ -145,7 +146,10 @@ export type PaperComparison = {
 }
 
 export type RiskActionItem = { order_id: string; client_order_id: string; symbol: string; side: string; type: string; status: string; remaining_qty: number; role: string; role_label: string }
-export type ProtectionRow = { strategy_id: string; symbol: string; owned_qty: number; protected_qty: number; status: 'protected' | 'unprotected' | 'over_protected' | 'not_configured' | 'engine_managed'; broker_qty?: number }
+export type ProtectionRow = { strategy_id: string; symbol: string; owned_qty: number; protected_qty: number; status: 'protected' | 'unprotected' | 'over_protected' | 'not_configured' | 'engine_managed' | 'unknown'; broker_qty?: number
+  strategy_name?: string; message?: string; stop_price?: number; take_price?: number
+  quote_at?: string; bid?: number; review_required?: boolean
+}
 
 export type RiskAction = {
   id: number
@@ -156,7 +160,10 @@ export type RiskAction = {
   details: {
     observed_at?: string
     cancelled?: RiskActionItem[]
+    other_terminal?: RiskActionItem[]
+    unconfirmed?: string[]
     initial_cancelled?: RiskActionItem[]
+    initial_snapshot?: { observed_at?: string; protection?: ProtectionRow[]; kept?: RiskActionItem[] }
     still_open?: RiskActionItem[]
     kept?: RiskActionItem[]
     protection?: ProtectionRow[]
@@ -173,7 +180,7 @@ export type ResearchTrial = { id: string; label: string; kind: 'base' | 'neighbo
 
 export type ResearchStudy = {
   id: string; strategy_id: string; strategy_version: number
-  status: 'preparing' | 'exploring' | 'frozen' | 'evaluating' | 'evaluated' | 'failed'
+  status: 'preparing' | 'exploring' | 'training' | 'frozen' | 'evaluating' | 'evaluated' | 'failed'
   train_start: string; train_end: string; oos_end: string
   parameters: Record<string, unknown>; trial_count: number
   frozen_trial_id: string | null; frozen_at: string | null; error: string | null
@@ -189,10 +196,13 @@ export type ResearchReport = {
   out_of_sample: Record<string, number | null>
   stress: Array<{ label: string; slippage_bps: number; extra_commission: number } & Record<string, number | null | string>>
   breakdown: {
-    symbols: Array<{ symbol: string; pnl: number; trades: number; return_pct: number; share_of_pnl: number | null; buy_hold_pct: number | null }>
-    years: Array<{ year: number; pnl: number; trades: number; return_pct: number | null; benchmark_pct: number | null; excess_pct: number | null; share_of_pnl: number | null }>
+    annual_basis?: 'mark_to_market' | 'closed_trades'
+    concentration_basis?: 'loss' | 'profit'
+    top_trade_count?: number
+    symbols: Array<{ symbol: string; pnl: number; trades: number; return_pct: number; share_of_pnl: number | null; buy_hold_pct: number | null; excess_contribution_pct?: number | null }>
+    years: Array<{ year: number; pnl: number | null; trades: number; return_pct: number | null; benchmark_pct: number | null; excess_pct: number | null; share_of_pnl: number | null }>
     total_pnl: number; top5_trades_share: number | null; ambiguous_trades: number
-    answers: Record<'single_symbol' | 'single_year' | 'ambiguous_trades', { answer: boolean; detail: string }>
+    answers: Record<'single_symbol' | 'single_year' | 'ambiguous_trades', { answer: boolean | null; detail: string }>
   }
   intrabar_scenarios?: { conservative: ScenarioSummary; optimistic: ScenarioSummary } | null
 }
@@ -214,9 +224,11 @@ export type ConnectionStatus = {
   last_failure_at?: string | null
   retry_at?: string | null
   last_error_category?: string | null
+  execution_dependencies_ready?: boolean
+  operation_issues?: Array<{ operation: string; channel: string; category?: string; at?: string }>
 }
 
-export type EngineOperationalStatus = 'active' | 'degraded' | 'circuit_open' | 'paused'
+export type EngineOperationalStatus = 'active' | 'degraded' | 'circuit_open' | 'paused' | 'reconciling'
 
 export type ExecutionIncident = {
   id: number
@@ -236,12 +248,16 @@ export type ExecutionIncident = {
     destructive?: boolean
     resolution?: string
     snapshot_attempts?: number
+    symbol_endpoint_qty?: number
+    triggered_at?: string
     open_orders?: Array<{ id: string; parent_order_id?: string; status: string; qty: string | number; filled_qty: string | number; remaining_qty?: number }> | null
   }
 }
 
 export type EngineStatus = {
   status: string
+  broker?: 'alpaca' | 'ibkr'
+  control_context?: string
   operational_status?: EngineOperationalStatus
   operational_reason?: string
   accepting_new_orders?: boolean
@@ -255,6 +271,10 @@ export type EngineStatus = {
   active_incidents?: string[]
   execution_incidents?: ExecutionIncident[]
   evaluation_health?: EvaluationHealth
+  blocked_symbols?: string[]
+  last_reconciled_at?: string | null
+  reconciliation_error?: string | null
+  unresolved_orders?: Array<{ symbol: string; qty: number; purpose: string; created_at: string; reference?: string; error?: string }>
 }
 
 export type EvaluationRow = {
@@ -272,22 +292,24 @@ export type EvaluationRow = {
   error?: string
 }
 
-export type EvaluationHealth = { checked_at: string; tracked: number; stalled: string[]; rows: EvaluationRow[] }
+export type EvaluationHealth = { checked_at: string; expected?: number; missing?: string[]; tracked: number; stalled: string[]; rows: EvaluationRow[] }
 
 export type PortfolioPosition = {
   symbol: string
   qty: number
   side: string
-  avg_entry_price: number
-  current_price: number
+  avg_entry_price: number | null
+  current_price: number | null
   market_value: number
-  cost_basis: number
-  unrealized_pl: number
-  unrealized_plpc: number
-  change_today_pct: number
+  cost_basis: number | null
+  unrealized_pl: number | null
+  unrealized_plpc: number | null
+  change_today_pct: number | null
   owners: Array<{ strategy_id: string; strategy_name: string; qty: number; side?: 'long' | 'short' }>
   strategy_qty: number
   unattributed_qty: number
+  cash_management_qty?: number
+  exposure_pct?: number
   instrument?: 'stock' | 'option'
   underlying?: string
   expiration?: string
@@ -296,6 +318,7 @@ export type PortfolioPosition = {
 }
 
 export type PortfolioOrder = {
+  purpose?: string
   id: string
   parent_order_id: string | null
   symbol: string
@@ -311,6 +334,9 @@ export type PortfolioOrder = {
 }
 
 export type PortfolioSnapshot = {
+  snapshot_id?: string
+  protection?: ProtectionRow[]
+  risk_limits?: { max_symbol_pct: number; max_total_exposure_pct: number; cash_sweep_enabled: boolean }
   as_of: string
   source: string
   paper: boolean
@@ -329,6 +355,7 @@ export type PortfolioSnapshot = {
     day_change: number | null
     day_change_pct: number | null
     exposure_pct: number | null
+    risk_exposure_pct?: number
     trading_blocked: boolean
   }
   positions?: PortfolioPosition[]
@@ -341,6 +368,10 @@ export type CashSweepStatus = {
   until: string | null
   last_rotation_at: string | null
   min_trade_usd: number
+  recent_orders?: Array<{
+    reference: string; created_at: string; symbol: string; side: 'buy' | 'sell'
+    qty: number; filled_qty?: number; status: string; reason?: string | null
+  }>
 }
 
 export type DataAvailability = 'fresh' | 'stale' | 'unavailable' | boolean
@@ -356,9 +387,9 @@ export type DashboardData = {
   snapshot_at?: string
   portfolio?: PortfolioSnapshot
   engine: EngineStatus
-  events: Array<{ level: string; category: string; message: string; created_at: string }>
+  events: Array<{ id?: number; level: string; category: string; message: string; created_at: string }>
   signals: Array<{ symbol: string; action: string; price: number; reason: string; status: string; created_at: string }>
-  fills?: Array<{ filled_at: string; symbol: string; side: string; qty: number; price: number | null; kind: string; label: string; strategy_name: string }>
+  fills?: Array<{ order_id?: string; time_confirmed?: boolean; filled_at: string; symbol: string; side: string; qty: number; requested_qty?: number | null; status?: string; account_confirmed?: boolean; price: number | null; kind: string; label: string; strategy_name: string }>
 }
 
 export type RiskSettings = {
@@ -433,8 +464,8 @@ export type StrategyPerformance = {
   enabled: boolean
   symbols: string[]
   realized_pnl: number
-  unrealized_pnl: number
-  total_pnl: number
+  unrealized_pnl: number | null
+  total_pnl: number | null
   trades: number
   wins: number
   losses: number
@@ -457,6 +488,7 @@ export type StrategyPerformance = {
   open_lots: Array<{ symbol: string; qty: number; side?: 'long' | 'short'; entry_price: number; entry_time: string; current_price: number | null; unrealized_pnl: number | null }>
   ownership_cleared_qty: number
   unmatched_sell_qty: number
+  unpriced_owned_qty?: number
   diagnosis: string[]
   first_trade_at: string | null
 }

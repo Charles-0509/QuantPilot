@@ -70,6 +70,7 @@ def test_study_workflow_enforces_freeze_before_one_evaluation(client) -> None:
     study = client.get(f"/api/research/studies/{study_id}").json()
     assert study["status"] == "exploring" and study["trial_count"] == 1
     assert study["parameters"]["dataset_sha256"]
+    assert client.get(f"/api/research/studies/{study_id}/artifact").status_code == 409
 
     early = client.post(f"/api/research/studies/{study_id}/evaluate", headers=headers)
     assert early.status_code == 409  # must freeze first
@@ -84,6 +85,7 @@ def test_study_workflow_enforces_freeze_before_one_evaluation(client) -> None:
     base = study["trials"][0]
     frozen = client.post(f"/api/research/studies/{study_id}/freeze", headers=headers, json={"trial_id": base["id"]})
     assert frozen.json()["status"] == "frozen"
+    assert client.get(f"/api/research/studies/{study_id}/artifact").status_code == 409
     assert client.post(f"/api/research/studies/{study_id}/trials", headers=headers,
                        json={"mode": "neighbors"}).status_code == 409
 
@@ -115,3 +117,67 @@ def test_breakdown_lists_every_year_and_explains_single_symbol_strategies() -> N
     assert set(years) == {2024, 2025}
     assert years[2024]["pnl"] == 0 and years[2024]["benchmark_pct"] is not None
     assert "只交易 AAA 一只股票" in report["answers"]["single_symbol"]["detail"]
+
+
+def test_training_claim_invalidates_parallel_freeze_request(tmp_path):
+    from datetime import datetime, timezone
+    from fastapi import HTTPException
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.database import Base
+    from app.models import ResearchStudy
+    engine = create_engine(f"sqlite:///{tmp_path / 'claim.db'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine, autoflush=False, expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    with sessions() as db:
+        db.add(ResearchStudy(id="test", user_id=1, strategy_id="s", status="exploring",
+                             train_start=now, train_end=now, oos_end=now))
+        db.commit()
+    with sessions() as first, sessions() as second:
+        current = first.get(ResearchStudy, "test")
+        stale = second.get(ResearchStudy, "test")
+        api_module._transition_study(first, current, "training")
+        with pytest.raises(HTTPException) as error:
+            api_module._transition_study(second, stale, "frozen")
+        assert error.value.status_code == 409
+        assert second.get(ResearchStudy, "test").status == "training"
+    engine.dispose()
+
+
+def test_years_use_unsampled_equity_and_do_not_hide_ambiguous_entries():
+    from app.services.backtest import BacktestResult
+    frames = {"AAA": wave(1.0), "BBB": wave(1.0), "SPY": wave(0.5)}
+    result = BacktestResult(
+        metrics={"intrabar_ambiguous": 2, "intrabar_resolved": 1,
+                 "intrabar_scenarios": {"optimistic": {"total_return_pct": 8.0},
+                                        "conservative": {"total_return_pct": 5.0}}},
+        equity_curve=[], benchmark_curve=[],
+        trades=[{"symbol": "AAA", "pnl": 5, "exit_time": "2025-04-01T14:30:00Z"}],
+        year_marks={2024: (70, 110), 2025: (105, 121)})
+    report = research.breakdown(result, frames, {"initial_cash": 100, "benchmark": "SPY", "symbols": ["AAA", "BBB"]},
+                                pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2026-01-01", tz="UTC"))
+    assert [row["pnl"] for row in report["years"]] == [-30, 35]
+    assert [row["return_pct"] for row in report["years"]] == [-30, 50]
+    assert [row["benchmark_pct"] for row in report["years"]] == [10, 10]
+    assert report["years"][0]["trades"] == 0
+    assert report["symbols"][1]["trades"] == 0 and report["symbols"][1]["symbol"] == "BBB"
+    assert report["symbols"][1]["excess_contribution_pct"] == pytest.approx(
+        -report["symbols"][1]["buy_hold_pct"] / 2, abs=0.001)
+    assert report["ambiguous_bars"] == 1
+    assert report["answers"]["ambiguous_trades"]["answer"]
+    assert report["scenario_spread_pct"] == 3
+
+
+def test_loss_concentration_does_not_pick_the_best_year_or_include_profitable_trades():
+    from app.services.backtest import BacktestResult
+    trades = [{"symbol": key, "exit_time": f"{year}-03-03T15:00:00Z", "pnl": pnl}
+              for key, year, pnl in [("AAA", 2024, -20), ("BBB", 2025, -90), ("CCC", 2025, 10)]]
+    result = BacktestResult({}, [], [], trades, year_marks={2024: (980, 1000), 2025: (900, 1000)})
+    data = research.breakdown(result, {}, {"initial_cash": 1000, "benchmark": "SPY"},
+                              pd.Timestamp("2024-01-01", tz="UTC"), pd.Timestamp("2026-01-01", tz="UTC"))
+    assert data["concentration_basis"] == "loss"
+    assert data["top5_trades_share"] == 1 and data["top_trade_count"] == 2
+    assert "BBB" in data["answers"]["single_symbol"]["detail"]
+    assert "2025" in data["answers"]["single_year"]["detail"]
+    assert "80.0%" in data["answers"]["single_year"]["detail"]

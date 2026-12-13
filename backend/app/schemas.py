@@ -361,6 +361,7 @@ class EngineAction(BaseModel):
 class AccountCancelAction(BaseModel):
     reason: str = Field(default="用户账户级紧急撤单", max_length=300)
     confirm_account_scope: bool = False
+    control_context: str = Field(min_length=32, max_length=32, pattern="^[0-9a-f]+$")
 
 
 class ConnectionConfigUpdate(BaseModel):

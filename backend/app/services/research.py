@@ -213,59 +213,86 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
             return None
         return (float(window["close"].iloc[-1]) / float(window["close"].iloc[0]) - 1) * 100
 
+    universe = sorted(set(params.get("symbols") or []) | set(by_symbol))
     symbols = []
+    for symbol in universe:
+        by_symbol.setdefault(symbol, {"pnl": 0, "trades": 0})
     for symbol, item in sorted(by_symbol.items(), key=lambda pair: -pair[1]["pnl"]):
+        hold = hold_return(symbol, start_ts, end_ts)
+        contribution = item["pnl"] / initial * 100
         symbols.append({"symbol": symbol, "pnl": round(item["pnl"], 2), "trades": int(item["trades"]),
-                        "return_pct": round(item["pnl"] / initial * 100, 3),
+                        "return_pct": round(contribution, 3),
+                        "excess_contribution_pct": round(contribution - hold / len(universe), 3)
+                        if hold is not None else None,
                         "share_of_pnl": round(item["pnl"] / total, 3) if total else None,
-                        "buy_hold_pct": hold_return(symbol, start_ts, end_ts)})
-    years, equity = [], initial
+                        "buy_hold_pct": hold})
+    marks = getattr(result, "year_marks", {})
+    years, equity, baseline = [], initial, initial
     # Every calendar year of the window, including years without closed trades.
-    for year in range(start_ts.year, end_ts.year + 1):
+    for year in range(start_ts.year, (end_ts - pd.Timedelta(nanoseconds=1)).year + 1):
         lo = max(start_ts, pd.Timestamp(year=year, month=1, day=1, tz="UTC"))
         hi = min(end_ts, pd.Timestamp(year=year + 1, month=1, day=1, tz="UTC"))
-        strategy_pct = by_year[year]["pnl"] / equity * 100 if equity else None
-        bench = hold_return(params["benchmark"], lo, hi)
-        years.append({"year": year, "pnl": round(by_year[year]["pnl"], 2), "trades": int(by_year[year]["trades"]),
+        if marks:
+            ending, bench_end = marks.get(year, (None, None))
+            pnl = ending - equity if equity is not None and ending is not None else None
+            bench = (bench_end / baseline - 1) * 100 if baseline and bench_end is not None else None
+        else:
+            pnl = by_year[year]["pnl"]
+            ending, bench_end = equity + pnl, None
+            bench = hold_return(params["benchmark"], lo, hi)
+        strategy_pct = pnl / equity * 100 if equity and pnl is not None else None
+        years.append({"year": year, "pnl": round(pnl, 2) if pnl is not None else None,
+                      "trades": int(by_year[year]["trades"]),
                       "return_pct": round(strategy_pct, 3) if strategy_pct is not None else None,
                       "benchmark_pct": round(bench, 3) if bench is not None else None,
                       "excess_pct": round(strategy_pct - bench, 3) if strategy_pct is not None and bench is not None else None,
-                      "share_of_pnl": round(by_year[year]["pnl"] / total, 3) if total else None})
-        equity += by_year[year]["pnl"]
-    ranked = sorted((trade["pnl"] for trade in trades), reverse=True)
-    top5 = sum(ranked[:5]) if ranked else 0.0
+                      "share_of_pnl": round(pnl / total, 3) if total and pnl is not None else None})
+        equity, baseline = ending, bench_end
+    loss = total < 0
+    direction = -1 if loss else 1
+    label = "亏损" if loss else "盈利"
+    ranked = sorted((abs(trade["pnl"]) for trade in trades if trade["pnl"] * direction > 0), reverse=True)
     ambiguous = [trade for trade in trades if trade.get("intrabar") == "ambiguous"]
     ambiguous_pnl = sum(trade["pnl"] for trade in ambiguous)
     scenarios = (result.metrics or {}).get("intrabar_scenarios")
+    unresolved = max(len(ambiguous), int(result.metrics.get("intrabar_ambiguous", 0))
+                     - int(result.metrics.get("intrabar_resolved", 0)))
+    spread = None
+    if scenarios:
+        spread = abs(scenarios["optimistic"]["total_return_pct"] - scenarios["conservative"]["total_return_pct"])
+    effect = max(abs(ambiguous_pnl), initial * (spread or 0) / 100)
 
-    def concentrated(share: float | None) -> bool:
-        return share is not None and total > 0 and share > 0.6
+    def concentration(rows, key):
+        if not total or any(item["pnl"] is None for item in rows):
+            return {"answer": None, "detail": "缺少完整估值或净盈亏为零，无法判断集中度"}
+        candidates = [item for item in rows if item["pnl"] * direction > 0]
+        if not candidates:
+            return {"answer": None, "detail": "没有可比较的盈亏"}
+        top = max(candidates, key=lambda item: abs(item["pnl"]))
+        share = abs(top["pnl"]) / sum(abs(item["pnl"]) for item in candidates)
+        group = "标的" if key == "symbol" else "年份"
+        name = top[key] if key == "symbol" else f"{top[key]} 年"
+        detail = f"{name} 占所有{label}{group}合计{label}的 {share:.1%}"
+        if key == "symbol" and len(universe) == 1:
+            detail = f"策略只交易 {name} 一只股票，{label}全部来自该标的"
+        if key == "year" and len(rows) == 1:
+            return {"answer": None, "detail": "样本外只覆盖一个年份，无法比较跨年集中度"}
+        return {"answer": share > 0.6, "detail": detail}
 
-    top_symbol = symbols[0] if symbols else None
-    top_year = max(years, key=lambda item: item["pnl"]) if years else None
-    universe = params.get("symbols") or sorted({trade["symbol"] for trade in trades})
-    single_detail = (f"{top_symbol['symbol']} 贡献 {top_symbol['share_of_pnl'] * 100:.0f}% 的盈亏"
-                     if top_symbol and top_symbol["share_of_pnl"] is not None else "没有可比较的盈亏")
-    if len(universe) == 1:
-        single_detail = f"策略只交易 {universe[0]} 一只股票，收益必然全部来自它；需要换其他标的再验证"
     answers = {
-        "single_symbol": {
-            "answer": concentrated(top_symbol and top_symbol["share_of_pnl"]),
-            "detail": single_detail,
-        },
-        "single_year": {
-            "answer": concentrated(top_year and top_year["share_of_pnl"]),
-            "detail": (f"{top_year['year']} 年贡献 {top_year['share_of_pnl'] * 100:.0f}% 的盈亏"
-                       if top_year and top_year["share_of_pnl"] is not None else "没有可比较的盈亏"),
-        },
+        "single_symbol": concentration(symbols, "symbol"),
+        "single_year": concentration(years, "year"),
         "ambiguous_trades": {
-            "answer": bool(total > 0 and ambiguous and ambiguous_pnl / total > 0.3),
-            "detail": (f"{len(ambiguous)} 笔成交顺序不明的交易合计 {ambiguous_pnl:,.2f} 美元"
-                       + (f"；乐观情景收益 {scenarios['optimistic']['total_return_pct']}%，保守情景 "
+            "answer": bool(unresolved and (effect > abs(total) * 0.3 or spread is None)),
+            "detail": (f"{unresolved} 根 K 线内成交顺序仍不明确"
+                       + (f"，两种假设相差 {spread:.3f} 个百分点。乐观情景收益 {scenarios['optimistic']['total_return_pct']}%，保守情景 "
                           f"{scenarios['conservative']['total_return_pct']}%" if scenarios else "")
-                       if ambiguous else "没有成交顺序不明的交易"),
+                       if unresolved else "没有成交顺序不明的交易"),
         },
     }
     return {"symbols": symbols, "years": years, "total_pnl": round(total, 2),
-            "top5_trades_share": round(top5 / total, 3) if total > 0 else None,
-            "ambiguous_trades": len(ambiguous), "answers": answers}
+            "concentration_basis": "loss" if loss else "profit", "top_trade_count": min(5, len(ranked)),
+            "top5_trades_share": round(sum(ranked[:5]) / sum(ranked), 3) if ranked and total else None,
+            "annual_basis": "mark_to_market" if marks else "closed_trades",
+            "ambiguous_trades": len(ambiguous), "ambiguous_bars": unresolved,
+            "scenario_spread_pct": spread, "answers": answers}

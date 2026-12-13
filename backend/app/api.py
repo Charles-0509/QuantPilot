@@ -13,12 +13,14 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, defer
 
+from . import __version__ as APP_VERSION
 from .auth_api import require_session
 from .database import SessionLocal, get_db
 from .models import (
+    AuxiliaryIntent,
     BacktestRun,
     RiskAction,
     ResearchArtifact,
@@ -34,6 +36,7 @@ from .models import (
     RiskSettings,
     Signal,
     Strategy,
+    StrategyPosition,
     StrategyVersion,
     WatchlistGroup,
     WatchlistItem,
@@ -71,8 +74,8 @@ from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.rules import required_history
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
-from .services.performance import EXIT_LABELS, _fill_time as fill_time, exit_kind, strategy_performance
-from .services import research
+from .services.performance import EXIT_LABELS, _fill_time as fill_time, _fee, exit_kind, strategy_performance
+from .services import research, order_state, execution_scope
 from .services.instruments import is_option_symbol
 from .services.strategy_ai import StrategyAIError, draft_strategy, test_connection
 from .services.engine import (
@@ -82,13 +85,12 @@ from .services.engine import (
     TradingEngine,
 )
 from .services.runtime import UserRuntime, UserRuntimeManager, build_alpaca, build_ibkr, with_market_data
-from .services.portfolio import build_portfolio, enabled_strategy_count
+from .services.portfolio import enabled_strategy_count
 from .services.market_cache import TIMEFRAMES as CACHE_TIMEFRAMES, MarketCache
 from .services.quotes import market_quotes
 from .services.strategy_safety import strategy_has_unresolved_execution
 from .services.websocket import websocket_manager
 
-APP_VERSION = "1.7.0"
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 router = APIRouter(prefix="/api")
@@ -123,18 +125,6 @@ def service_error(exc: Exception) -> HTTPException:
     )
 
 
-ENGINE_CRITICAL_OPERATIONS = {
-    ("trading", "clock"),
-    ("trading", "account"),
-    ("trading", "positions"),
-    ("trading", "orders:open"),
-    ("trading", "calendar"),
-    ("trading", "asset"),
-    ("trading", "submit_order"),
-    ("data", "stock_bars"),
-    ("data", "latest_quotes"),
-}
-
 def ensure_strategy_definition_is_mutable(
     db: Session, user_id: int, strategy_id: str
 ) -> None:
@@ -146,24 +136,10 @@ def ensure_strategy_definition_is_mutable(
 
 
 def engine_connection_state(connection: dict[str, Any]) -> str:
-    """Return the connection state that actually gates automatic orders.
-
-    Only failures that can invalidate the account snapshot, tradability check,
-    execution price, or submit result block automatic orders. Other UI/research
-    requests remain visible in global health without contradicting the engine.
-    """
     state = str(connection.get("state", "unknown"))
-    if state != "degraded":
-        return state
-    health = connection.get("health")
-    if not isinstance(health, dict) or "failed_operations" not in health:
-        return "degraded"
-    failures = health.get("failed_operations", [])
-    for failure in failures:
-        key = (str(failure.get("channel", "")), str(failure.get("operation", "")))
-        if key in ENGINE_CRITICAL_OPERATIONS:
-            return "degraded"
-    return "connected"
+    if state == "degraded" and TradingEngine._accepting_new_orders(connection):
+        return "connected"
+    return state
 
 
 def operational_engine_status(
@@ -249,7 +225,14 @@ def metadata() -> dict[str, Any]:
 def connection(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
     # This endpoint is polled by the UI. It must only read the in-memory health
     # snapshot and must never generate another Alpaca request by itself.
-    return alpaca.connection_status()
+    snapshot = dict(alpaca.connection_status())
+    failures = (snapshot.get("health") or {}).get("failed_operations") or []
+    snapshot["execution_dependencies_ready"] = TradingEngine._accepting_new_orders(snapshot)
+    snapshot["operation_issues"] = [{key: item.get(key) for key in ("operation", "channel", "category", "at")}
+                                    for item in failures]
+    if snapshot.get("state") == "degraded" and snapshot["execution_dependencies_ready"] and failures:
+        snapshot["message"] = "交易所需的基础接口可用，部分功能仍有待复核的错误"
+    return snapshot
 
 
 def data_keys_client(alpaca: Any, user_id: int) -> AlpacaService:
@@ -456,6 +439,7 @@ async def market_bars(
         if frame is None or frame.empty:
             return []
         feed = frame.attrs.get('data_feed') or getattr(alpaca, 'feed', '')
+        fetched_at = frame.attrs.get("fetched_at")
         return [
             {
                 "timestamp": index.isoformat(),
@@ -465,6 +449,8 @@ async def market_bars(
                 "close": float(row["close"]),
                 "volume": float(row["volume"]),
                 "feed": feed,
+                "symbol": symbol.upper(), "timeframe": timeframe,
+                "fetched_at": fetched_at, "stale": bool(frame.attrs.get("stale")),
             }
             for index, row in frame.tail(limit).iterrows()
         ]
@@ -1067,9 +1053,6 @@ async def execute_backtest_job(
             for symbol in requested:
                 if symbol not in frames or frames[symbol].empty:
                     raise ValueError(f'{symbol} 缺少回测行情，无法生成可信结果')
-            artifact, metadata = pack_experiment(definition_data, payload_data, frames, frozen_risk,
-                data_feed=frames[requested[0]].attrs.get('data_feed') or getattr(alpaca,'feed','iex'),
-                adjustment=getattr(alpaca,'history_adjustment','all'))
             warnings = [
                 f'{symbol} 在区间开始时预热不足（需要 {history_bars} 根）；数据满足前不会生成信号'
                 for symbol in definition.symbols
@@ -1093,11 +1076,13 @@ async def execute_backtest_job(
                     definition_data, payload_data, {**frames, **history.frames}, frozen_risk,
                     data_feed=frames[requested[0]].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex'),
                     adjustment=getattr(alpaca, 'history_adjustment', 'all'), option_chains=history.chains)
+                if result.metrics.get("skipped_option_entries"):
+                    warnings.append("期权入场未执行。" + "，".join(
+                        f"{reason} {count} 次" for reason, count in result.metrics["skipped_option_entries"].items()))
                 warnings.append('期权价格来自 Alpaca 免费 indicative 数据（非交易所实际报价），成交为估算；'
                                 '历史数据从 2024 年 2 月开始，历史持仓量不可用，合约只按到期日和行权价规则选择。')
                 metadata['warnings'] = warnings
                 return result.metrics, result.equity_curve, result.benchmark_curve, result.trades, artifact, metadata
-            metadata['warnings'] = warnings
             fractionable = bool(getattr(alpaca, 'supports_fractional', True))
             run_kwargs = dict(
                 initial_cash=payload.initial_cash,
@@ -1122,27 +1107,44 @@ async def execute_backtest_job(
             if fallbacks:
                 warnings.append(f'{"、".join(fallbacks)} 请求 {payload.data_feed.upper()} 行情但实际使用 '
                                 f'{feed_by_symbol[fallbacks[0]].upper()}（订阅不含该行情源时自动回退）')
-            artifact, metadata = pack_experiment(definition_data, payload_data, frames, frozen_risk,
-                data_feed=frames[requested[0]].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex'),
-                adjustment=getattr(alpaca, 'history_adjustment', 'all'), minute_frames=minute_frames,
-                fill_model=fill_model, feed_by_symbol=feed_by_symbol)
-            metadata['warnings'] = warnings
-            metadata['requested_feed'] = payload.data_feed
+            comparison = None
             if fill_model['ambiguous_bars'] > fill_model['resolved_bars']:
                 warnings.append(f'{fill_model["ambiguous_bars"] - fill_model["resolved_bars"]} 根K线内止损/止盈顺序无法确定，'
                                 '结果按保守顺序计算，另列乐观情景供对比')
             if payload.compare_feed and feed_kwargs:
                 other = 'iex' if payload.data_feed == 'sip' else 'sip'
-                other_frames = alpaca.get_bars(list(definition.symbols), definition.timeframe, history_start,
+                other_frames = alpaca.get_bars(requested, definition.timeframe, history_start,
                                                payload.end, use_cache=True, feed=other)
-                other_result, _, _ = run_stock_backtest(
-                    definition, {symbol: other_frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols},
-                    **run_kwargs)
-                other_feeds = {symbol: other_frames.get(symbol, pd.DataFrame()).attrs.get('data_feed') or other
-                               for symbol in definition.symbols}
-                result.metrics['feed_comparison'] = compare_feeds(
-                    payload.data_feed, {s: feed_by_symbol[s] for s in definition.symbols}, result,
-                    other, other_feeds, other_result)
+                if any(symbol not in other_frames or other_frames[symbol].empty for symbol in requested):
+                    raise ValueError("对照行情缺少标的或基准，不能生成可信对照")
+
+                def other_minutes(symbol, start, end):
+                    return alpaca.get_bars([symbol], "1Min", start.to_pydatetime(), end.to_pydatetime(),
+                                           use_cache=True, feed=other).get(symbol)
+
+                other_kwargs = {**run_kwargs, "benchmark": other_frames[payload.benchmark].loc[
+                    other_frames[payload.benchmark].index >= payload.start]}
+                other_result, other_minutes_data, other_model = run_stock_backtest(
+                    definition, {symbol: other_frames[symbol] for symbol in definition.symbols},
+                    fetch_minutes=other_minutes, **other_kwargs)
+                other_feeds = {symbol: other_frames[symbol].attrs.get("data_feed") or "unknown"
+                               for symbol in requested}
+                comparison, _ = pack_experiment(
+                    definition_data, {**payload_data, "data_feed": other, "compare_feed": False},
+                    other_frames, frozen_risk, data_feed=other_feeds[requested[0]],
+                    adjustment=getattr(alpaca, "history_adjustment", "all"), minute_frames=other_minutes_data,
+                    fill_model=other_model, feed_by_symbol=other_feeds)
+                result.metrics["feed_comparison"] = compare_feeds(
+                    payload.data_feed, {symbol: feed_by_symbol[symbol] for symbol in definition.symbols}, result,
+                    other, {symbol: other_feeds[symbol] for symbol in definition.symbols}, other_result)
+            elif payload.compare_feed:
+                warnings.append("该行情接入无法执行 SIP / IEX 双源对照")
+            artifact, metadata = pack_experiment(
+                definition_data, payload_data, frames, frozen_risk, data_feed=feed_by_symbol[requested[0]],
+                adjustment=getattr(alpaca, "history_adjustment", "all"), minute_frames=minute_frames,
+                fill_model=fill_model, feed_by_symbol=feed_by_symbol, comparison=comparison)
+            metadata["warnings"] = warnings
+            metadata["requested_feed"] = payload.data_feed
             return (result.metrics, result.equity_curve, result.benchmark_curve, result.trades,
                     artifact, {**metadata, 'decisions': result.decisions})
 
@@ -1268,7 +1270,7 @@ def backtest_paper_comparison(
         raise HTTPException(status_code=404, detail="回测记录不存在")
     if run.status != "completed":
         raise HTTPException(status_code=409, detail="回测尚未完成")
-    if not run.decisions:
+    if not run.decisions and not (run.parameters or {}).get("fill_model"):
         raise HTTPException(status_code=409, detail="此回测没有逐笔决策记录（旧版本回测），请重新运行")
     params = run.parameters or {}
     start = datetime.fromisoformat(str(params["start"]).replace("Z", "+00:00"))
@@ -1286,7 +1288,7 @@ def backtest_paper_comparison(
         OrderRecord.user_id == user_id, OrderRecord.signal_id.in_([row.id for row in signals]))).all() if signals else []
     primary: dict[str, OrderRecord] = {}
     for record in orders:
-        if (record.raw or {}).get("parent_order_id"):
+        if order_state.parent_id(record) or record.purpose == execution_scope.ROLE_PROTECTIVE:
             continue
         current = primary.get(record.signal_id)
         if current is None or (record.filled_qty or 0) > (current.filled_qty or 0):
@@ -1296,6 +1298,8 @@ def backtest_paper_comparison(
         if symbols and row.symbol.upper() not in symbols:
             continue
         record = primary.get(row.id)
+        if (row.payload or {}).get("paper") is False or (record and ":live:" in (record.account_scope or "")):
+            continue
         raw = (record.raw or {}) if record else {}
         raw = raw.get("order") if isinstance(raw.get("order"), dict) else raw
         status = row.status
@@ -1307,7 +1311,15 @@ def backtest_paper_comparison(
             "symbol": row.symbol.upper(), "bar_timestamp": row.bar_timestamp, "action": row.action,
             "status": status, "reason": (row.payload or {}).get("error") or "",
             "payload": row.payload or {}, "filled_qty": record.filled_qty if record else 0,
-            "fill_price": record.filled_avg_price if record else None, "fill_time": raw.get("filled_at"),
+            "signal_id": row.id, "order_id": record.id if record else None,
+            "approved_qty": record.qty if record else (row.payload or {}).get("qty"),
+            "approved_notional": (row.payload or {}).get("notional"),
+            "signal_price": row.price, "reference_price": (row.payload or {}).get("risk_reference_price"),
+            "data_feed": (row.payload or {}).get("data_feed"), "decision_time": row.created_at,
+            "submitted_at": raw.get("submitted_at") or (row.payload or {}).get("submitted_at"),
+            "fill_price": record.filled_avg_price if record else None,
+            "fill_time": (record.execution_at if record else None) or raw.get("filled_at"),
+            "fees": _fee(record) if record and any(raw.get(key) is not None for key in ("commission", "fees")) else None,
         })
     rejections = []
     logs = db.scalars(select(EventLog).where(
@@ -1324,12 +1336,13 @@ def backtest_paper_comparison(
                            "action": "short" if (run.parameters or {}).get("strategy_definition", {}).get("direction") == "short" else "buy",
                            "decision": details["decision"], "reason": details["decision"].get("reason")})
     report = compare_with_paper(
-        decisions=run.decisions, initial_cash=float(params.get("initial_cash") or 100_000),
+        decisions=run.decisions or [], initial_cash=float(params.get("initial_cash") or 100_000),
         paper_signals=paper_signals, paper_rejections=rejections,
         strategy_version=params.get("strategy_version"))
     report["window"] = {"start": start.isoformat(), "end": end.isoformat()}
-    report["note"] = ("回测按初始资金计算仓位，Paper 按账户净值计算；数量按“占净值比例”比较。"
-                      "早于本版本的 Paper 记录没有风控决策明细，数量差异只能按股数比较。")
+    report["note"] = ("优先比较决策时的净值占比，再核对成交比例、终态、成交价和已知费用。"
+                      "历史记录缺少决策净值时，回测使用初始资金，缺少占比时按数量比较。"
+                      "缺少成交量、费用或策略版本证明的匹配项标为待核实。")
     return report
 
 
@@ -1376,8 +1389,22 @@ def _load_study_frames(study_id: str) -> dict[str, pd.DataFrame]:
         artifact = db.get(ResearchArtifact, study_id)
         if artifact is None:
             raise ValueError("研究快照不存在")
-        frames, _ = research.unpack_study_data(artifact.content)
+        frames, meta = research.unpack_study_data(artifact.content)
+        if meta.get("engine") != research.engine_identity():
+            raise ValueError("研究引擎或依赖已变化，需使用原版本复现或新建研究")
     return frames
+
+
+def _transition_study(db: Session, study: ResearchStudy, target: str, **values) -> None:
+    result = db.execute(update(ResearchStudy).where(
+        ResearchStudy.id == study.id, ResearchStudy.user_id == study.user_id,
+        ResearchStudy.status == study.status, ResearchStudy.updated_at == study.updated_at,
+    ).values(status=target, error=None, **values))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="研究已被其他任务更新，请刷新查看")
+    db.commit()
+    db.refresh(study)
 
 
 async def _study_job(study_id: str, work) -> None:
@@ -1389,8 +1416,8 @@ async def _study_job(study_id: str, work) -> None:
                 study = db.get(ResearchStudy, study_id)
                 if study is not None:
                     study.error = str(exc)[:500]
-                    if study.status in ("preparing", "evaluating"):
-                        study.status = "failed" if study.status == "preparing" else "frozen"
+                    study.status = {"preparing": "failed", "evaluating": "frozen",
+                                    "training": "exploring"}.get(study.status, study.status)
                     db.commit()
 
 
@@ -1481,7 +1508,8 @@ async def add_trials(study_id: str, payload: ResearchTrialRequest, background_ta
         if payload.definition is None:
             raise HTTPException(status_code=422, detail="自定义试验需要策略定义")
         custom = payload.definition.model_dump(mode="json")
-        if custom["symbols"] != base.get("symbols") or custom["timeframe"] != base.get("timeframe"):
+        if (custom["symbols"] != base.get("symbols") or custom["timeframe"] != base.get("timeframe")
+                or payload.definition.is_option):
             raise HTTPException(status_code=422, detail="试验不能改变股票池或周期（快照只包含原始股票池）")
         variants = [(payload.label or "自定义参数", custom)]
         kind = "custom"
@@ -1492,6 +1520,8 @@ async def add_trials(study_id: str, payload: ResearchTrialRequest, background_ta
             raise HTTPException(status_code=422, detail="策略中没有可调整的数值参数")
     params = dict(study.parameters or {})
     train_start, train_end = study.train_start, study.train_end
+    variants = variants[:research.MAX_TRIALS - len(study.trials or [])]
+    _transition_study(db, study, "training")
     db.close()
 
     def work() -> None:
@@ -1502,9 +1532,10 @@ async def add_trials(study_id: str, payload: ResearchTrialRequest, background_ta
                       for label, definition in variants]
         with SessionLocal() as session:
             row = session.get(ResearchStudy, study_id)
-            if row.status != "exploring":
+            if row.status != "training":
                 return
-            row.trials = [*(row.trials or []), *new_trials][: research.MAX_TRIALS]
+            row.trials = [*(row.trials or []), *new_trials]
+            row.status = "exploring"
             session.commit()
 
     background_tasks.add_task(_study_job, study_id, work)
@@ -1520,11 +1551,8 @@ def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: Session = De
     trial = next((item for item in study.trials or [] if item["id"] == payload.trial_id), None)
     if trial is None:
         raise HTTPException(status_code=404, detail="试验不存在")
-    study.frozen_trial_id = trial["id"]
-    study.frozen_definition = trial["definition"]
-    study.frozen_at = utcnow()
-    study.status = "frozen"
-    db.commit()
+    _transition_study(db, study, "frozen", frozen_trial_id=trial["id"],
+                      frozen_definition=trial["definition"], frozen_at=utcnow())
     return study_view(study)
 
 
@@ -1536,8 +1564,7 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
         raise HTTPException(status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）")
     if study.status != "frozen" or not study.frozen_definition:
         raise HTTPException(status_code=409, detail="请先在训练期选定并冻结参数")
-    study.status = "evaluating"
-    db.commit()
+    _transition_study(db, study, "evaluating")
     frozen = dict(study.frozen_definition)
     params = dict(study.parameters or {})
     train_end, oos_end = study.train_end, study.oos_end
@@ -1580,7 +1607,9 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
 
 @router.get("/research/studies/{study_id}/artifact")
 def export_study_artifact(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    _owned_study(db, study_id, user_id)
+    study = _owned_study(db, study_id, user_id)
+    if study.status != "evaluated":
+        raise HTTPException(status_code=409, detail="样本外评估完成后可下载完整行情快照")
     artifact = db.get(ResearchArtifact, study_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail="研究快照尚未生成")
@@ -1589,9 +1618,10 @@ def export_study_artifact(study_id: str, db: Session = Depends(get_db), user_id:
 
 
 def execution_incident_summaries(db: Session, user_id: int) -> list[dict[str, Any]]:
-    rows = db.scalars(select(ExecutionIncident).where(
-        ExecutionIncident.user_id == user_id,
-    ).order_by(ExecutionIncident.updated_at.desc()).limit(10)).all()
+    query = select(ExecutionIncident).where(ExecutionIncident.user_id == user_id).order_by(
+        ExecutionIncident.updated_at.desc())
+    rows = db.scalars(query.where(ExecutionIncident.status == "active")).all()
+    rows += db.scalars(query.where(ExecutionIncident.status != "active").limit(10)).all()
     return [{'id': row.id, 'symbol': row.symbol, 'status': row.status,
              'reason': row.reason, 'updated_at': row.updated_at,
              'details': row.details or {}} for row in rows]
@@ -1613,10 +1643,67 @@ def engine_status(
         )
     ).all()
     connection = alpaca.connection_status()
-    operational_status, accepting_new_orders, operational_reason = operational_engine_status(
-        state.status, connection
-    )
+    operational_status, accepting_new_orders, operational_reason = operational_engine_status(state.status, connection)
+    now = datetime.now(timezone.utc)
+    heartbeat = order_state.parse_time(state.last_heartbeat)
+    heartbeat_age = (now - heartbeat).total_seconds() if heartbeat else None
+    pending = db.scalars(select(AuxiliaryIntent).where(
+        AuxiliaryIntent.user_id == user_id, AuxiliaryIntent.status.in_(["pending_reconciliation", "review_required"])
+    ).order_by(AuxiliaryIntent.created_at.desc())).all()
+    unresolved = [row for row in pending if row.status == "pending_reconciliation"]
+    # Reviews must survive restarts and remain visible when the engine is paused
+    # or before the first evaluation. Never treat absent in-memory state as safe.
+    scope = order_state.account_scope(alpaca)
+    holdings = {(row.strategy_id, row.symbol) for row in db.scalars(select(StrategyPosition).where(
+        StrategyPosition.user_id == user_id, StrategyPosition.qty != 0))}
+    reviews = [row for row in pending if row.status == "review_required" and row.account_scope == scope
+               and (row.strategy_id, row.symbol) in holdings]
+    blocked = set(engine._uncertain_symbols) | set(active_incidents) | {row.symbol for row in reviews + unresolved}
+    blocked.update(row["symbol"] for row in engine._protection_snapshot
+                   if (row["strategy_id"], row["symbol"]) in holdings
+                   and row["status"] in execution_scope.COVERAGE_PROBLEMS)
+    last_sync = engine.last_reconciled_at
+    if state.status == "running":
+        reason = None
+        if active_incidents:
+            reason = "仍有活动隔离"
+        elif engine.account_snapshot_issue:
+            reason = engine.account_snapshot_issue
+        elif gate := engine.reconciliation_gate(state, now):
+            reason = gate
+        elif unresolved:
+            reason = "存在未核实的保护或现金管理订单"
+        elif engine._unsettled_action(db):
+            reason = "有委托或处置结果待核，暂停新增风险"
+        if reason:
+            operational_status, accepting_new_orders, operational_reason = "reconciling", False, reason
+    evaluation = engine.evaluation_health(engine.market_open_observed)
+    expected = {(item.id, symbol): item for item in db.scalars(select(Strategy).where(
+        Strategy.owner_user_id == user_id, Strategy.is_template.is_(False), Strategy.enabled.is_(True)))
+        for symbol in item.definition.get("symbols", [])}
+    evaluation["rows"] = [row for row in evaluation["rows"] if (row["strategy_id"], row["symbol"]) in expected
+                          and row.get("strategy_version") == expected[row["strategy_id"], row["symbol"]].version]
+    present = {(row["strategy_id"], row["symbol"]) for row in evaluation["rows"]}
+    evaluation["expected"] = len(expected)
+    evaluation["tracked"] = len(present)
+    evaluation["missing"] = [f"{item.name}/{symbol}" for (key, symbol), item in expected.items()
+                             if (key, symbol) not in present]
+    evaluation["stalled"] = [f"{row['strategy_name']}/{row['symbol']}" for row in evaluation["rows"] if row["stalled"]]
     return {
+        "last_reconciled_at": last_sync, "reconciliation_error": engine.last_reconciliation_error,
+        "heartbeat_age_seconds": round(heartbeat_age, 1) if heartbeat_age is not None else None,
+        "protection_checked_at": engine._last_protection_check,
+        "blocked_symbols": sorted(blocked),
+        "protection_reviews": [{"symbol": row.symbol, "strategy_id": row.strategy_id,
+                                "qty": row.qty, "created_at": row.created_at,
+                                **{key: (row.details or {}).get(key) for key in
+                                   ("entry_id", "quote_at", "stop_price", "take_price", "bid")}} for row in reviews],
+        "control_context": engine.control_context,
+        "unresolved_orders": [{"symbol": row.symbol, "purpose": row.purpose, "qty": row.qty,
+                               "status": row.status, "created_at": row.created_at,
+                               "reference": row.client_order_id[-12:],
+                               "error": (row.details or {}).get("last_error")} for row in unresolved],
+        "evaluation_health": evaluation,
         "status": state.status,
         "reason": state.reason,
         "last_heartbeat": state.last_heartbeat,
@@ -1632,19 +1719,12 @@ def engine_status(
         "consecutive_failures": connection.get("consecutive_failures", 0),
         "active_incidents": list(active_incidents),
         "execution_incidents": execution_incident_summaries(db, user_id),
-        "evaluation_health": engine.evaluation_health(engine.market_open_observed),
     }
 
 
 @router.get("/portfolio")
-async def portfolio(
-    alpaca: AlpacaService = Depends(get_alpaca),
-    user_id: int = Depends(current_user_id),
-) -> dict[str, Any]:
-    def read() -> dict[str, Any]:
-        with SessionLocal() as db:
-            return build_portfolio(alpaca, db, user_id)
-    return await asyncio.to_thread(read)
+async def portfolio(engine: TradingEngine = Depends(get_engine)) -> dict[str, Any]:
+    return await engine.portfolio_snapshot()
 
 
 @router.get("/cash-sweep/status")
@@ -1654,7 +1734,7 @@ def cash_sweep_status(
     user_id: int = Depends(current_user_id),
 ) -> dict[str, Any]:
     settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
-    return engine.cash_sweep_status(settings)
+    return {**engine.cash_sweep_status(settings), "recent_orders": engine.recent_cash_orders(db)}
 
 
 @router.get("/monitoring/summary")
@@ -1665,50 +1745,72 @@ async def monitoring_summary(
     user_id: int = Depends(current_user_id),
 ) -> dict[str, Any]:
     """One authenticated read for external monitors; no browser rendering required."""
+    snapshot = await engine.portfolio_snapshot() if include_portfolio else None
+
     def read() -> dict[str, Any]:
         with SessionLocal() as db:
-            state = db.scalar(select(EngineState).where(EngineState.user_id == user_id))
             settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
-            connection = alpaca.connection_status()
-            operational_status, accepting, operational_reason = operational_engine_status(state.status, connection)
-            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            connection_info = connection(alpaca)
+            status = engine_status(db, alpaca, engine, user_id)
+            now = datetime.now(timezone.utc)
+            day_start = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
             signals = db.execute(select(Signal.status, func.count()).where(
                 Signal.user_id == user_id, Signal.created_at >= day_start).group_by(Signal.status)).all()
             last_signal = db.scalar(select(func.max(Signal.created_at)).where(Signal.user_id == user_id))
             problems = db.scalars(select(EventLog).where(
                 EventLog.user_id == user_id, EventLog.created_at >= day_start,
                 EventLog.level.in_(["warning", "error", "critical"])).order_by(EventLog.created_at.desc()).limit(20)).all()
+            current_scope = order_state.account_scope(alpaca)
+            fills = db.scalar(select(func.count()).select_from(OrderRecord).where(
+                OrderRecord.user_id == user_id, OrderRecord.account_scope == current_scope,
+                OrderRecord.filled_qty > 0, OrderRecord.execution_at >= day_start, OrderRecord.execution_at <= now))
+            rejected = db.scalar(select(func.count()).select_from(OrderRecord).where(
+                OrderRecord.user_id == user_id, OrderRecord.account_scope == current_scope,
+                OrderRecord.submitted_at >= day_start, OrderRecord.submitted_at <= now, OrderRecord.status == "rejected"))
+            actions = db.scalars(select(RiskAction).where(RiskAction.user_id == user_id,
+                (RiskAction.status == "pending_reconciliation") | (RiskAction.created_at >= day_start)
+            ).order_by(RiskAction.id.desc())).all()
             return {
-                "checked_at": datetime.now(timezone.utc),
-                "engine": {"status": state.status, "reason": state.reason, "last_heartbeat": state.last_heartbeat,
-                           "operational_status": operational_status, "operational_reason": operational_reason,
-                           "accepting_new_orders": accepting, "enabled_strategies": enabled_strategy_count(db, user_id)},
-                "connection": {key: connection.get(key) for key in (
-                    "state", "broker", "paper", "message", "last_success_at", "last_failure_at", "retry_at", "consecutive_failures")},
-                "incidents": [row for row in execution_incident_summaries(db, user_id) if row["status"] == "active"],
-                "evaluation_health": engine.evaluation_health(engine.market_open_observed),
+                "checked_at": now, "trading_date_et": day_start.astimezone(ET).date(),
+                "version": APP_VERSION, "release": health()["release"],
+                "engine": status, "snapshot_id": snapshot.get("snapshot_id") if snapshot else None,
+                "filled_orders_today": fills, "rejected_orders_today": rejected,
+                "risk_actions": [{"id": row.id, "status": row.status, "kind": row.kind, "updated_at": row.updated_at}
+                                 for row in actions],
+                "recent_fills": recent_fills(db, user_id, account=current_scope),
+                "cash_orders": engine.recent_cash_orders(db),
+                "connection": {key: connection_info.get(key) for key in (
+                    "state", "broker", "paper", "message", "last_success_at", "last_failure_at", "retry_at",
+                    "consecutive_failures", "execution_dependencies_ready", "operation_issues", "market_data")},
+                "incidents": [row for row in status["execution_incidents"] if row["status"] == "active"],
+                "evaluation_health": status["evaluation_health"],
                 "cash_sweep": engine.cash_sweep_status(settings) if settings else None,
                 "signals_today": dict(signals), "last_signal_at": last_signal,
-                "recent_problems": [{"level": row.level, "category": row.category, "message": row.message,
+                "recent_problems": [{"id": row.id, "level": row.level, "category": row.category, "message": row.message,
                                      "created_at": row.created_at} for row in problems],
-                "portfolio": build_portfolio(alpaca, db, user_id) if include_portfolio else None,
+                "portfolio": snapshot,
             }
     return await asyncio.to_thread(read)
 
 
 @router.get("/performance/strategies")
 async def performance_strategies(
+    engine: TradingEngine = Depends(get_engine),
     alpaca: AlpacaService = Depends(get_alpaca),
     user_id: int = Depends(current_user_id),
 ) -> dict[str, Any]:
+    portfolio_snapshot = await engine.portfolio_snapshot()
+
     def read() -> dict[str, Any]:
         with SessionLocal() as db:
-            portfolio_snapshot = build_portfolio(alpaca, db, user_id)
-            prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []}
+            prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []
+                      if portfolio_snapshot["status"] == "ok" and row.get("current_price")}
             closes, closes_status = performance_daily_closes(alpaca, db, user_id)
             return {"as_of": portfolio_snapshot["as_of"], "prices_status": portfolio_snapshot["status"],
                     "closes_status": closes_status,
-                    "strategies": strategy_performance(db, user_id, prices, closes)}
+                    "paper": bool(getattr(alpaca, "paper", True)),
+                    "broker": getattr(alpaca, "broker_name", "alpaca"),
+                    "strategies": strategy_performance(db, user_id, prices, closes, account=order_state.account_scope(alpaca))}
     return await asyncio.to_thread(read)
 
 
@@ -1728,7 +1830,7 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
     ).group_by(OrderRecord.symbol)).all()
     if not rows or not getattr(alpaca, "configured", False):
         return {}, "unavailable" if rows else "ok"
-    symbols_key = tuple(sorted(row[0].upper() for row in rows))
+    symbols_key = (order_state.account_scope(alpaca), *sorted(row[0].upper() for row in rows))
     cached = _closes_cache.get(user_id)
     now_monotonic = time.monotonic()
     if cached and cached[1] == symbols_key and now_monotonic - cached[0] < CLOSES_CACHE_SECONDS:
@@ -1890,7 +1992,9 @@ async def cancel_orders(payload: AccountCancelAction, engine: TradingEngine = De
     if not payload.confirm_account_scope:
         raise HTTPException(status_code=422, detail="账户级撤单会撤销手工单和保护单，需要明确确认")
     try:
-        return await engine.cancel_all_orders(payload.reason)
+        return await engine.cancel_all_orders(payload.reason, expected=payload.control_context)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise service_error(exc) from exc
 
@@ -1920,8 +2024,9 @@ def list_risk_actions(
     db: Session = Depends(get_db),
     user_id: int = Depends(current_user_id),
 ) -> list[dict[str, Any]]:
-    rows = db.scalars(select(RiskAction).where(RiskAction.user_id == user_id)
-                      .order_by(RiskAction.id.desc()).limit(limit)).all()
+    statement = select(RiskAction).where(RiskAction.user_id == user_id).order_by(RiskAction.id.desc())
+    rows = db.scalars(statement.where(RiskAction.status == "pending_reconciliation")).all()
+    rows += db.scalars(statement.where(RiskAction.status != "pending_reconciliation").limit(limit)).all()
     return [{"id": row.id, "kind": row.kind, "scope": row.scope, "reason": row.reason,
              "status": row.status, "details": row.details or {},
              "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]
@@ -1929,11 +2034,15 @@ def list_risk_actions(
 
 @router.post("/engine/emergency-liquidate")
 async def emergency_liquidate(
-    payload: EngineAction, engine: TradingEngine = Depends(get_engine)
+    payload: AccountCancelAction, engine: TradingEngine = Depends(get_engine)
 ) -> dict[str, Any]:
+    if not payload.confirm_account_scope:
+        raise HTTPException(status_code=422, detail="账户级平仓会撤销所有挂单并处理全部持仓，需要明确确认")
     try:
-        result = await engine.emergency_liquidate(payload.reason)
+        result = await engine.emergency_liquidate(payload.reason, expected=payload.control_context)
         return {"status": "liquidating", "orders": result}
+    except (ValueError, ExecutionQuarantineError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise service_error(exc) from exc
 
@@ -2035,18 +2144,12 @@ def signals(
 async def dashboard(
     db: Session = Depends(get_db),
     alpaca: AlpacaService = Depends(get_alpaca),
+    engine: TradingEngine = Depends(get_engine),
     user_id: int = Depends(current_user_id),
 ) -> dict[str, Any]:
-    snapshot = await asyncio.to_thread(collect_dashboard_snapshot, alpaca)
-    def read_portfolio() -> dict[str, Any]:
-        with SessionLocal() as portfolio_db:
-            return build_portfolio(alpaca, portfolio_db, user_id)
-    portfolio_snapshot = await asyncio.to_thread(read_portfolio)
-    connection_status = alpaca.connection_status()
-    state = db.scalar(select(EngineState).where(EngineState.user_id == user_id))
-    operational_status, accepting_new_orders, operational_reason = operational_engine_status(
-        state.status, connection_status
-    )
+    portfolio_snapshot = await engine.portfolio_snapshot()
+    ready = portfolio_snapshot["status"] == "ok"
+    status = engine_status(db, alpaca, engine, user_id)
     recent_events = db.scalars(
         select(EventLog)
         .where(EventLog.user_id == user_id)
@@ -2060,28 +2163,20 @@ async def dashboard(
         .limit(8)
     ).all()
     return {
-        "connection": connection_status,
-        "account": snapshot["account"],
-        "positions": snapshot["positions"],
-        "orders": snapshot["orders"],
-        "clock": snapshot["clock"],
-        "availability": snapshot["availability"],
-        "data_errors": snapshot["data_errors"],
-        "snapshot_at": datetime.now(timezone.utc),
+        "connection": connection(alpaca),
+        "account": portfolio_snapshot.get("account"),
+        "positions": portfolio_snapshot.get("positions"),
+        "orders": portfolio_snapshot.get("orders"),
+        "clock": ({"is_open": portfolio_snapshot["market_open"], "next_open": portfolio_snapshot.get("next_open"),
+                   "next_close": portfolio_snapshot.get("next_close")} if ready else None),
+        "availability": {key: "fresh" if ready else "unavailable" for key in ("account", "positions", "orders", "clock")},
+        "data_errors": {} if ready else {"account": "账户快照未通过核对"},
+        "snapshot_at": portfolio_snapshot["as_of"],
         "portfolio": portfolio_snapshot,
-        "engine": {
-            "status": state.status,
-            "reason": state.reason,
-            "last_heartbeat": state.last_heartbeat,
-            "operational_status": operational_status,
-            "operational_reason": operational_reason,
-            "accepting_new_orders": accepting_new_orders,
-            "enabled_strategies": enabled_strategy_count(db, user_id),
-            "execution_incidents": execution_incident_summaries(db, user_id),
-        },
+        "engine": status,
         "events": [
             {
-                "level": row.level,
+                "id": row.id, "level": row.level,
                 "category": row.category,
                 "message": row.message,
                 "created_at": row.created_at,
@@ -2090,7 +2185,7 @@ async def dashboard(
         ],
         "signals": [
             {
-                "symbol": row.symbol,
+                "id": row.id, "symbol": row.symbol,
                 "action": row.action,
                 "price": row.price,
                 "reason": row.reason,
@@ -2099,25 +2194,34 @@ async def dashboard(
             }
             for row in recent_signals
         ],
-        "fills": recent_fills(db, user_id),
+        "fills": recent_fills(db, user_id, account=order_state.account_scope(alpaca)),
     }
 
 
-def recent_fills(db: Session, user_id: int, limit: int = 12) -> list[dict[str, Any]]:
+def recent_fills(db: Session, user_id: int, limit: int = 12, *, account: str | None = None) -> list[dict[str, Any]]:
     """Latest strategy fills with execution price, including bracket/OCO stop and take-profit legs."""
     names = dict(db.execute(select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)).all())
-    records = db.scalars(select(OrderRecord).where(
+    statement = select(OrderRecord).where(
         OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
-    ).order_by(OrderRecord.updated_at.desc()).limit(limit * 3)).all()
+    )
+    if account is not None:
+        statement = statement.where((OrderRecord.account_scope == account) | OrderRecord.account_scope.is_(None))
+    records = db.scalars(statement.order_by(
+        func.coalesce(OrderRecord.execution_at, OrderRecord.submitted_at).desc(), OrderRecord.id.desc()
+    ).limit(limit)).all()
     signals = {row.id: row for row in db.scalars(select(Signal).where(
-        Signal.id.in_([record.signal_id for record in records if record.signal_id]))).all()}
+        Signal.user_id == user_id, Signal.id.in_([record.signal_id for record in records if record.signal_id]))).all()}
     rows = []
     for record in records:
         signal = signals.get(record.signal_id) if record.signal_id else None
         opening = signal is not None and signal.action in ("buy", "short") and record.side == (
             "sell" if signal.action == "short" else "buy")
         kind = "entry" if opening else exit_kind(record, signal)
-        rows.append({"filled_at": fill_time(record), "symbol": record.symbol, "side": record.side,
+        rows.append({"order_id": record.id, "parent_order_id": order_state.parent_id(record),
+                     "signal_id": record.signal_id, "status": record.status, "requested_qty": record.qty,
+                     "account_confirmed": bool(record.account_scope),
+                     "time_confirmed": bool(record.execution_at or order_state.order_data(record).get("filled_at")),
+                     "filled_at": fill_time(record), "symbol": record.symbol, "side": record.side,
                      "qty": record.filled_qty, "price": record.filled_avg_price, "kind": kind,
                      "label": "开仓" if opening else EXIT_LABELS[kind],
                      "strategy_name": names.get(record.strategy_id, record.strategy_id)})

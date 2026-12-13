@@ -64,3 +64,11 @@ describe('status helpers', () => {
     expect(errorCategoryLabel('custom')).toBe('custom')
   })
 })
+
+it('separates optional data entitlements from a trading connection outage', () => {
+  const info = connectionPresentation({
+    state: 'degraded', broker: 'alpaca', execution_dependencies_ready: true,
+    operation_issues: [{ operation: 'option_bars', channel: 'data' }],
+  })
+  expect(info.label).toBe('Alpaca 部分功能受限')
+})

@@ -14,7 +14,7 @@ from .indicators import atr, ensure_frame
 from .entry_decision import (
     EntryBook,
     EntryLimits,
-    bars_since_entry,
+    bars_since_fill,
     decide_entry,
     entry_eligibility,
     requested_entry_qty,
@@ -63,11 +63,11 @@ class BacktestResult:
     trades: list[dict[str, Any]]
     decisions: list[dict[str, Any]] = field(default_factory=list)
     intrabar_windows: list[dict[str, Any]] = field(default_factory=list)
+    year_marks: dict[int, tuple[float, float | None]] = field(default_factory=dict)
 
 
 # Fill-model identity recorded in every experiment snapshot.
-FILL_MODEL_VERSION = "bar-fill-v3"
-MAX_DECISIONS = 5000
+FILL_MODEL_VERSION = "bar-fill-v4"
 # Minute bars may only resolve this many ambiguous bars per run.
 MAX_INTRABAR_RESOLUTIONS = 60
 TIMEFRAME_DELTA = {
@@ -121,12 +121,14 @@ def resolve_intrabar(
     """Walk finer bars in time order; return ``stop``, ``take``, ``none`` or ``None``.
 
     ``entry_limit`` is set when the position was opened by a limit fill inside
-    the bar being resolved: exits are only possible after the first finer bar
-    that touches the limit, and in that fill bar only the stop counts.
+    the bar being resolved. Ambiguity inside a minute is still ambiguity.
     """
     if fine is None or fine.empty:
         return None
+    if not fine.index.is_unique or fine[["high", "low"]].isna().any().any():
+        return None
     filled = entry_limit is None
+    uncertain_take = False
     for _, row in fine.sort_index().iterrows():
         high, low = float(row["high"]), float(row["low"])
         fill_bar = False
@@ -137,11 +139,15 @@ def resolve_intrabar(
             filled, fill_bar = True, True
         stop_hit = stop is not None and (high >= stop if short else low <= stop)
         take_hit = take is not None and (low <= take if short else high >= take)
+        if stop_hit and (take_hit or uncertain_take):
+            return None
         if stop_hit:
             return "stop"
+        if take_hit and fill_bar:
+            uncertain_take = True
         if take_hit and not fill_bar:
             return "take"
-    return "none" if filled else None
+    return "none" if filled and not uncertain_take else None
 
 
 def run_backtest(
@@ -209,7 +215,7 @@ def run_backtest(
     cash = float(initial_cash)
     positions: dict[str, Position] = {}
     pending: dict[str, PendingAction] = {}
-    last_entry_signal: dict[str, pd.Timestamp] = {}
+    last_entry_fill: dict[str, pd.Timestamp] = {}
     trades: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
     intrabar_windows: list[dict[str, Any]] = []
@@ -255,8 +261,8 @@ def run_backtest(
                    for symbol, position in positions.items())
 
     def record(event: dict[str, Any]) -> dict[str, Any]:
-        if len(decisions) < MAX_DECISIONS:
-            decisions.append(event)
+        event["data_feed"] = frames[event["symbol"]].attrs.get("data_feed")
+        decisions.append(event)
         return event
 
     def close_position(symbol: str, timestamp: pd.Timestamp, price: float, reason: str,
@@ -328,7 +334,8 @@ def run_backtest(
                 close_position(symbol, timestamp, float(row["open"]), "规则离场")
                 if action.event is not None:
                     action.event.update(status="filled", fill_time=timestamp.isoformat(),
-                                        fill_price=round(float(row["open"]), 4))
+                                        fill_price=trades[-1]["exit_price"], qty=trades[-1]["qty"],
+                                        approved_qty=trades[-1]["qty"], fees=commission)
             elif action.event is not None:
                 action.event.update(status="cancelled", reason="持仓已被保护单平仓")
             pending.pop(symbol, None)
@@ -398,6 +405,7 @@ def run_backtest(
             decision = decide_entry(definition, symbol=symbol, price=fill, stop=stop, book=book,
                                     limits=entry_limits, fractionable=fractionable, budget_cap=budget_cap)
             event.update(decision.as_payload())
+            event.update(equity=equity, stop_price=stop, take_price=take)
             if not decision.allowed:
                 event["status"] = "rejected"
                 pending.pop(symbol, None)
@@ -405,7 +413,7 @@ def run_backtest(
             qty = decision.approved_qty
             cash += (qty * fill - commission) if short else -(qty * fill + commission)
             event.update(status="filled", fill_time=timestamp.isoformat(), fill_price=round(fill, 4),
-                         qty=round(qty, 6))
+                         qty=round(qty, 6), fees=commission)
             if symbol in positions:
                 old = positions[symbol]
                 total_qty = old.qty + qty
@@ -436,7 +444,7 @@ def run_backtest(
                     entry_intrabar=intrabar_fill,
                     entry_limit=action.limit_price if intrabar_fill else None,
                 )
-            last_entry_signal[symbol] = action.created_at
+            last_entry_fill[symbol] = timestamp
             pending.pop(symbol, None)
 
         # Protective exits.  When the bar's high/low order matters and is
@@ -470,6 +478,8 @@ def run_backtest(
                 take_fill = max(open_, position.take_price) if take_hit else None
                 stop_label = "止损/移动止损"
             entry_bar_fill = position.entry_bar == timestamp and position.entry_intrabar
+            if entry_bar_fill and take_hit:
+                take_fill = position.take_price
             # An open beyond a level is a gap: that exit happened first, no ambiguity.
             gap_stop = stop_hit and stop_fill == open_
             gap_take = take_hit and take_fill == open_ and not entry_bar_fill
@@ -483,11 +493,16 @@ def run_backtest(
                           "end": (timestamp + bar_delta).isoformat()}
                 resolved = None
                 if intrabar_resolver is not None and intrabar_stats["resolved"] < MAX_INTRABAR_RESOLUTIONS:
-                    resolved = resolve_intrabar(
-                        intrabar_resolver(symbol, timestamp, timestamp + bar_delta),
-                        short=position.short, stop=stop_level if stop_hit else None,
-                        take=position.take_price if take_hit else None,
-                        entry_limit=position.entry_limit if entry_bar_fill else None)
+                    fine = intrabar_resolver(symbol, timestamp, timestamp + bar_delta)
+                    if (fine is not None and not fine.empty
+                            and math.isclose(float(fine["high"].max()), high, abs_tol=1e-6)
+                            and math.isclose(float(fine["low"].min()), low, abs_tol=1e-6)
+                            and math.isclose(float(fine["open"].iloc[0]), open_, abs_tol=1e-6)
+                            and math.isclose(float(fine["close"].iloc[-1]), float(row["close"]), abs_tol=1e-6)):
+                        resolved = resolve_intrabar(
+                            fine, short=position.short, stop=stop_level if stop_hit else None,
+                            take=position.take_price if take_hit else None,
+                            entry_limit=position.entry_limit if entry_bar_fill else None)
                 if resolved is not None:
                     intrabar_stats["resolved"] += 1
                     outcome, tag = resolved, "resolved"
@@ -537,7 +552,7 @@ def run_backtest(
             blocked = entry_eligibility(
                 definition, has_position=has_position,
                 entries=positions[symbol].additions if has_position else 0,
-                bars_since=bars_since_entry(frame.index[: bar_index + 1], last_entry_signal.get(symbol)),
+                bars_since=bars_since_fill(frame.index[: bar_index + 1], last_entry_fill.get(symbol)),
             )
             if blocked:
                 continue
@@ -596,7 +611,13 @@ def run_backtest(
     sample_indices = curve_sample_indices(equity_points, MAX_CHART_POINTS)
     sampled_equity = [equity_points[index] for index in sample_indices]
     sampled_benchmark = [benchmark_curve[index] for index in sample_indices] if benchmark_curve else []
-    return BacktestResult(metrics, sampled_equity, sampled_benchmark, trades, decisions, intrabar_windows)
+    # Never infer annual returns from the year a position happens to be sold,
+    # or from a downsampled chart that might skip the last session of a year.
+    year_marks = {}
+    for index, point in enumerate(equity_points):
+        year_marks[int(point["timestamp"][:4])] = (
+            point["equity"], benchmark_curve[index]["equity"] if benchmark_curve else None)
+    return BacktestResult(metrics, sampled_equity, sampled_benchmark, trades, decisions, intrabar_windows, year_marks)
 
 
 def periods_per_year(timeframe: str) -> int:
@@ -632,7 +653,7 @@ def calculate_metrics(
     # Zero minimum acceptable return; include all periods in downside deviation.
     downside = math.sqrt(float((returns.clip(upper=0) ** 2).mean()))
     sortino = returns.mean() / downside * math.sqrt(annual_periods) if downside > 0 else None
-    running_max = equity.cummax()
+    running_max = equity.cummax().clip(lower=initial_cash)
     drawdown = equity / running_max - 1
     pnls = [float(trade["pnl"]) for trade in trades]
     wins = [value for value in pnls if value > 0]

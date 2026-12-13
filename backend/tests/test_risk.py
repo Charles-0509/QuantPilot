@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from app.models import EngineState, RiskSettings
 from app.services.risk import RiskManager
 
@@ -75,7 +77,8 @@ def test_open_buy_orders_are_included_in_projected_exposure() -> None:
     assert decision.allowed is False
     assert "待成交 $2,000.00" in decision.reason
 
-def test_risk_excludes_cash_sweep_symbol_from_total_exposure_and_count() -> None:
+@pytest.mark.parametrize("managed,allowed", [(950, True), (0, False), (949, False)])
+def test_risk_excludes_only_verified_cash_sweep_units_from_total_exposure_and_count(managed, allowed) -> None:
     settings = RiskSettings(
         id=1,
         max_symbol_pct=50,
@@ -88,7 +91,7 @@ def test_risk_excludes_cash_sweep_symbol_from_total_exposure_and_count() -> None
         {"symbol": "SGOV", "market_value": "95000", "qty": "950"},
         {"symbol": "AAPL", "market_value": "10000", "qty": "50"},
     ]
-    # SGOV should not count towards max_total_exposure or max_positions count.
+    # Only the verified cash-management quantity is exempt from gross limits.
     # Total equity = 100k. AAPL = 10k. SPY desired = 15k. Total active exposure = 25k (25% < 80%).
     # Active positions = AAPL (1) + SPY (1) = 2 <= 2.
     decision = RiskManager().check_entry(
@@ -104,5 +107,11 @@ def test_risk_excludes_cash_sweep_symbol_from_total_exposure_and_count() -> None
         state=EngineState(id=1),
         strategy_max_symbol_pct=50,
         strategy_max_positions=5,
+        managed_cash_qty=managed,
     )
-    assert decision.allowed is True
+    assert decision.allowed is allowed
+
+
+def test_pending_option_limit_uses_contract_multiplier():
+    order = dict(symbol="SPY270115C00600000", side="buy", qty=3, filled_qty=1, limit_price=5)
+    assert RiskManager.pending_buy_exposure([order], 99) == {order["symbol"]: 1000}

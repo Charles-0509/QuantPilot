@@ -60,6 +60,20 @@ def model_reply(content):
     return httpx.Response(200, json={'choices': [{'message': {'content': content}}]})
 
 
+def test_protective_fill_closes_its_exact_lot_and_missing_basis_stays_unknown(tmp_path):
+    db = session(tmp_path)
+    stop = order("stop", "sell", 2, 105, 12, order_type="stop")
+    stop.parent_order_id = "later"
+    db.add_all([order("earlier", "buy", 2, 100, 3), order("later", "buy", 2, 110, 9), stop,
+                StrategyPosition(user_id=1, strategy_id="s", symbol="SPY", qty=2),
+                StrategyPosition(user_id=1, strategy_id="missing", symbol="XYZ", qty=3)])
+    db.commit()
+    report = {item["strategy_id"]: item for item in strategy_performance(db, 1, {"SPY": 102, "XYZ": 120})}
+    assert report["s"]["realized_pnl"] == -10 and report["s"]["unrealized_pnl"] == 4
+    assert report["s"]["trade_list"][0]["entry_order_id"] == "later"
+    assert report["missing"]["total_pnl"] is None and report["missing"]["unpriced_owned_qty"] == 3
+
+
 @pytest.mark.asyncio
 async def test_strategy_draft_repairs_invalid_model_output_once():
     calls = []

@@ -5,6 +5,8 @@ import type { BacktestDecision, FeedComparison, PaperComparison, ScenarioSummary
 import { Badge, Button, Card, Empty, ErrorPanel, Loading } from './UI'
 
 const STATUS_LABELS: Record<string, string> = {
+  partially_filled: '部分成交', partially_filled_canceled: '部分成交后撤单', pending_reconciliation: '待对账',
+  pending_submission: '等待提交', submitted: '已提交', canceled: '已撤单', new: '待成交', accepted: '已接受',
   filled: '已成交', rejected: '风控拒绝', expired: '限价单到期', cancelled: '已撤销', unfilled: '未执行', pending: '等待执行',
 }
 const ACTION_LABELS: Record<string, string> = { buy: '买入', sell: '卖出', short: '开空', cover: '平空' }
@@ -66,8 +68,15 @@ export function FeedComparisonCard({ report }: { report?: FeedComparison }) {
 
 export function PaperComparisonPanel({ runId }: { runId: string }) {
   const [enabled, setEnabled] = useState(false)
+  const [filter, setFilter] = useState<'all' | 'different' | 'pending'>('all')
+  const [page, setPage] = useState(0)
   const query = useQuery({ queryKey: ['paper-comparison', runId], queryFn: () => api<PaperComparison>(`/api/backtests/${runId}/paper-comparison`), enabled, retry: false })
   const report = query.data
+  const rows = (report?.rows || []).filter(row => filter === 'all' || (filter === 'pending'
+    ? row.stage === 'pending' : !['pending', 'match'].includes(row.stage)))
+  const pageSize = 50
+  const pages = Math.max(1, Math.ceil(rows.length / pageSize))
+  const currentPage = Math.min(pages - 1, page)
   return <Card>
     <div className="card-header"><div><h2>与模拟盘逐笔对照</h2><p>按“行情 → 信号 → 风控 → 委托 → 成交”找出回测与模拟盘第一次不一致的环节</p></div>
       {!enabled && <Button onClick={() => setEnabled(true)}>生成对照</Button>}</div>
@@ -75,17 +84,38 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
     {query.error && <div className="card-pad"><ErrorPanel message={(query.error as Error).message} /></div>}
     {report && <div className="card-pad stack">
       <p>{report.summary.total} 个信号：一致 {report.summary.matched}，仅回测 {report.summary.backtest_only}，仅模拟盘 {report.summary.paper_only}；
-        差异环节：信号 {report.summary.by_stage.signal}、风控 {report.summary.by_stage.risk}、数量 {report.summary.by_stage.quantity}、成交 {report.summary.by_stage.fill}。</p>
+        差异环节：信号 {report.summary.by_stage.signal}、版本 {report.summary.by_stage.version ?? 0}、风控 {report.summary.by_stage.risk}、数量 {report.summary.by_stage.quantity}、成交 {report.summary.by_stage.fill}、费用 {report.summary.by_stage.fees ?? 0}。待核实 {report.summary.by_stage.pending ?? 0}。</p>
       {report.first_divergence && <div className="warning-callout">第一次差异：{formatTime(report.first_divergence.signal_time)} {report.first_divergence.symbol}，出现在“{report.first_divergence.stage_label}”环节。</div>}
       <p className="field-hint">{report.note}</p>
-      {report.rows.length ? <div className="table-scroll"><table className="data-table">
+      <div className="inline-actions">
+        <select aria-label="筛选对照结果" value={filter} onChange={event => { setPage(0); setFilter(event.target.value as typeof filter) }}>
+          <option value="all">全部记录</option><option value="different">仅差异</option><option value="pending">仅待核实</option>
+        </select>
+        <Button variant="secondary" disabled={query.isFetching} onClick={() => query.refetch()}>刷新对照</Button>
+        {pages > 1 && <><Button variant="ghost" disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>上一页</Button>
+          <span>{currentPage + 1} / {pages}</span>
+          <Button variant="ghost" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)}>下一页</Button></>}
+      </div>
+      {rows.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>信号K线</th><th>代码</th><th>动作</th><th>回测</th><th>模拟盘</th><th>差异环节</th></tr></thead>
-        <tbody>{report.rows.map((row) => <tr key={`${row.symbol}-${row.signal_time}-${row.action}`}>
+        <tbody>{rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map((row) => <tr key={`${row.symbol}-${row.signal_time}-${row.action}`}>
           <td>{formatTime(row.signal_time)}</td><td className="symbol-cell">{row.symbol}</td><td>{ACTION_LABELS[row.action] || row.action}</td>
-          <td>{row.backtest ? <>{STATUS_LABELS[row.backtest.status] || row.backtest.status}{row.backtest.fill_price ? ` @ ${money(row.backtest.fill_price)}` : ''}{row.backtest.reason ? <div className="field-hint">{row.backtest.reason}</div> : null}</> : '—'}</td>
-          <td>{row.paper ? <>{row.paper.status}{row.paper.fill_price ? ` @ ${money(row.paper.fill_price)}` : ''}{row.paper.reason ? <div className="field-hint">{row.paper.reason}</div> : null}{row.version_mismatch ? <div className="field-hint">策略版本与回测不同</div> : null}</> : '—'}</td>
-          <td><span className={`stage-chip ${row.stage}`}>{row.stage_label}</span></td></tr>)}</tbody></table></div>
-        : <Empty title="回测区间内没有可对照的信号" detail="请用覆盖策略启用期间的日期范围重新回测。" />}
+          <td>{row.backtest ? <>{STATUS_LABELS[row.backtest.status] || row.backtest.status}
+            {row.backtest.fill_price ? ` @ ${money(row.backtest.fill_price)}` : ''}
+            <div className="field-hint">成交 / 批准 {row.backtest.qty ?? '—'} / {row.backtest.approved_qty ?? '—'} · 费用 {row.backtest.fees == null ? '—' : money(row.backtest.fees)}</div>
+            {row.backtest.reason && <div className="field-hint">{row.backtest.reason}</div>}</> : '—'}</td>
+          <td>{row.paper ? <>{STATUS_LABELS[row.paper.status] || row.paper.status}
+            {row.paper.fill_price ? ` @ ${money(row.paper.fill_price)}` : ''}
+            <div className="field-hint">成交 / 批准 {row.paper.filled_qty ?? '—'} / {row.paper.approved_qty ?? '—'} · 费用 {row.paper.fees == null ? '—' : money(row.paper.fees)}</div>
+            {row.paper.order_id && <details><summary>订单 #{row.paper.order_id.slice(0, 8)}</summary>
+              <div>决策 {formatTime(row.paper.decision_time)} · {row.paper.data_feed?.toUpperCase() || '行情源未知'}</div>
+              <div>提交 {formatTime(row.paper.submitted_at)} · 参考价 {row.paper.reference_price == null ? '—' : money(row.paper.reference_price)}</div>
+              <div>成交 {formatTime(row.paper.fill_time)}</div></details>}
+            {row.paper.reason && <div className="field-hint">{row.paper.reason}</div>}
+            {row.version_mismatch && <div className="field-hint">策略版本与回测不同</div>}</> : '—'}</td>
+          <td><span className={`stage-chip ${row.stage}`}>{row.stage_label}</span>
+            {row.missing_fields?.length && <p className="field-hint">缺少{row.missing_fields.join('、')}</p>}</td></tr>)}</tbody></table></div>
+        : report.rows.length ? <Empty title="当前筛选没有记录" /> : <Empty title="回测区间内没有可对照的信号" detail="请用覆盖策略启用期间的日期范围重新回测。" />}
     </div>}
   </Card>
 }

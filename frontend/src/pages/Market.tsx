@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Search } from 'lucide-react'
 import { api, formatTime } from '../api'
 import type { SymbolDetail, Timeframe, WatchlistGroup, WatchQuote } from '../types'
@@ -34,25 +34,23 @@ export default function Market() {
   const allSymbols = useMemo(() => (groups.data || []).flatMap((group) => group.symbols), [groups.data])
   const quoteSymbols = useMemo(() => [...new Set([...allSymbols, symbol])], [allSymbols, symbol])
   const quotes = useQuery({
-    queryKey: ['watch-quotes', quoteSymbols.join(',')],
+    queryKey: ['watch-quotes', quoteSymbols.join(','), marketData.data?.source],
     queryFn: () => api<{ as_of: string; errors?: string[]; quotes: WatchQuote[] }>(`/api/market/watch-quotes?symbols=${encodeURIComponent(quoteSymbols.join(','))}`),
     enabled: quoteSymbols.length > 0,
     refetchInterval: 15000,
-    placeholderData: keepPreviousData,
   })
   const quoteMap = useMemo(() => Object.fromEntries((quotes.data?.quotes || []).map((quote) => [quote.symbol, quote])), [quotes.data])
   const detail = useQuery({
-    queryKey: ['market-detail', symbol],
+    queryKey: ['market-detail', symbol, marketData.data?.source],
     queryFn: () => api<SymbolDetail>(`/api/market/detail?symbol=${encodeURIComponent(symbol)}`),
     refetchInterval: 15000,
     retry: false,
   })
   const bars = useQuery({
-    queryKey: ['bars', symbol, timeframe],
+    queryKey: ['bars', symbol, timeframe, marketData.data?.source],
     queryFn: () => api<Bar[]>(`/api/market/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${timeframe === '1Day' ? 500 : 600}`),
     retry: false,
     refetchInterval: 15000,
-    placeholderData: keepPreviousData,
   })
   const addCurrent = useMutation({
     mutationFn: () => api<WatchlistGroup[]>('/api/watchlist/items', { method: 'POST', body: JSON.stringify({ symbol, group_id: groups.data?.[0]?.id }) }),
@@ -60,7 +58,8 @@ export default function Market() {
   })
 
   const last = bars.data?.[bars.data.length - 1]
-  const current = quoteMap[symbol] || detail.data
+  const selectedDetail = detail.data?.symbol === symbol ? detail.data : undefined
+  const current = quoteMap[symbol] || selectedDetail
   const showSymbol = (event: FormEvent) => {
     event.preventDefault()
     const next = search.trim().toUpperCase()
@@ -94,15 +93,15 @@ export default function Market() {
           : bars.data?.length ? <MarketChart bars={bars.data} viewKey={`${symbol}-${timeframe}`} visibleMa={visibleMa} daily={timeframe === '1Day'} /> : <Empty title="没有行情数据" detail="该代码在当前周期没有已完成的 K 线。" />}
       </div>
       <p className="market-footnote">
-        数据：{last?.feed === 'sip' ? 'SIP 全市场（15 分钟前）' : last?.feed === 'iex' ? 'IEX 实时（成交量只含 IEX）' : last?.feed || '—'} · {timeframe === '1Day' ? <>最新日线：{last ? formatTradingDate(Math.floor(parseUtcDate(last.timestamp).getTime() / 1000)) : '—'}</> : <>最新已完成K线起始时间：{formatTime(last?.timestamp)}</>} · 最近读取成功：{bars.dataUpdatedAt ? formatTime(new Date(bars.dataUpdatedAt).toISOString()) : '尚未成功'}
-        {bars.error ? ' · 刷新失败，显示的数据为缓存' : ' · 每15秒刷新'}{marketData.data ? ` · ${marketData.data.label}` : ''}
+        数据：{last?.feed === 'sip' ? 'SIP 全市场（15 分钟前）' : last?.feed === 'iex' ? 'IEX 实时（成交量只含 IEX）' : last?.feed || '—'} · {timeframe === '1Day' ? <>最新日线：{last ? formatTradingDate(Math.floor(parseUtcDate(last.timestamp).getTime() / 1000)) : '—'}</> : <>最新已完成K线起始时间：{formatTime(last?.timestamp)}</>} · 最近采集 {last?.fetched_at ? formatTime(last.fetched_at) : '时间未知'}
+        {bars.error || last?.stale ? ' · 刷新未成功，当前为缓存' : ' · 每15秒刷新'}{marketData.data ? ` · ${marketData.data.label}` : ''}
       </p>
     </section>
     <aside className="market-side">
       {groups.isLoading ? <Loading label="正在读取自选" /> : groups.error ? <ErrorPanel message={(groups.error as Error).message} />
         : <WatchlistPanel groups={groups.data || []} quotes={quoteMap} selected={symbol} onSelect={setSymbol}
           error={quotes.error ? (quotes.error as Error).message : quotes.data?.errors?.join('；')} />}
-      <SymbolDetailPanel detail={detail.data} loading={detail.isLoading} error={detail.error ? (detail.error as Error).message : undefined}
+      <SymbolDetailPanel detail={selectedDetail && { ...selectedDetail, ...current }} loading={detail.isLoading} error={detail.error ? (detail.error as Error).message : undefined}
         inWatchlist={allSymbols.includes(symbol)} onAdd={() => addCurrent.mutate()} />
     </aside>
   </div>

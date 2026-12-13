@@ -86,7 +86,7 @@ export default function Shell() {
     refetchInterval: 15000,
   })
   const me = useQuery({ queryKey: ['auth-me'], queryFn: () => api<AuthUser>('/api/auth/me') })
-  const health = useQuery({ queryKey: ['health'], queryFn: () => api<{ version?: string; release?: string }>('/api/health') })
+  const health = useQuery({ queryKey: ['health'], queryFn: () => api<{ status: string; version?: string; release?: string }>('/api/health'), retry: false, refetchInterval: 30000 })
   const logout = useMutation({
     mutationFn: () => api<void>('/api/auth/logout', { method: 'POST' }),
     onSuccess: () => {
@@ -119,7 +119,9 @@ export default function Shell() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <div className="system-pulse"><span /> QuantPilot 服务在线</div>
+          {health.data?.status === 'ok' && !health.error
+            ? <div className="system-pulse"><span /> QuantPilot 服务在线</div>
+            : <div className="field-hint">{health.isLoading ? '正在检查服务' : '服务状态未确认'}</div>}
           <p>Version {health.data?.version || '—'}{health.data?.release && health.data.release !== 'dev' ? ` · ${health.data.release}` : ''}</p>
         </div>
       </aside>

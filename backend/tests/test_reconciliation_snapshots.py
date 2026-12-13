@@ -95,8 +95,8 @@ async def test_unexplained_violations_quarantine_without_partial_fill_grace(audi
         incident = db.scalar(select(ExecutionIncident))
         assert incident is not None
         assert db.scalar(select(EngineState)).status == 'paused'
-        # Ownership is reduced to the confirmed broker long quantity, never wiped.
-        assert db.scalar(select(StrategyPosition)).qty == (0 if unsafe == 'short' else 2)
+        assert db.scalar(select(StrategyPosition)).qty == 4
+        assert incident.status == "active"
         assert incident.details['actual_qty'] == (-1 if unsafe == 'short' else 2)
         assert incident.details['snapshot_started_at']
         assert incident.details['positions_observed_at']
@@ -127,6 +127,10 @@ async def test_bracket_cancel_failure_rechecks_final_state_and_retries(audit_eng
     broker.order.update(id='take', type='limit', status='new', qty='6', filled_qty='0',
                         parent_order_id='entry', order_class='bracket')
     with sessions() as db:
+        # The fixture originally models a standalone exit. Make its local
+        # identity match the bracket child returned by this broker.
+        child = db.get(OrderRecord, 'exit')
+        child.id, child.order_type, child.parent_order_id = 'take', 'limit', 'entry'
         db.add(OrderRecord(id='entry', user_id=7, strategy_id='s', client_order_id='qp-b-entry',
                            symbol='NVDA', side='buy', order_type='market', qty=6,
                            filled_qty=6, status='filled'))
@@ -150,6 +154,18 @@ async def test_bracket_cancel_failure_rechecks_final_state_and_retries(audit_eng
     assert broker.cancel_calls == (['take'] if response_lost else ['take', 'take'])
     with sessions() as db:
         assert db.scalar(select(ExecutionIncident)) is None
+        assert db.get(OrderRecord, 'take').status == 'canceled'
+
+
+@pytest.mark.asyncio
+async def test_missing_local_order_without_precise_lookup_stays_unconfirmed(audit_engine):
+    engine, broker, _ = audit_engine
+    broker.get_open_orders_fresh = lambda: []
+    broker.get_orders = lambda status: []
+    with pytest.raises(StrategyOrderCancellationError) as exc:
+        await engine._cancel_strategy_symbol_orders('s', 'NVDA')
+    assert exc.value.order_ids == ['exit']
+    assert broker.cancel_calls == []
 
 
 @pytest.mark.asyncio
@@ -320,7 +336,7 @@ def entry_lag_engine(tmp_path, monkeypatch):
     from datetime import datetime, timezone
     db_engine = create_engine(f"sqlite:///{tmp_path / 'entry-lag.db'}")
     Base.metadata.create_all(db_engine)
-    sessions = sessionmaker(bind=db_engine, expire_on_commit=False)
+    sessions = sessionmaker(bind=db_engine, expire_on_commit=False, autoflush=False)
     monkeypatch.setattr(engine_module, 'SessionLocal', sessions)
 
     async def no_broadcast(*args, **kwargs):
@@ -405,7 +421,7 @@ async def test_entry_lag_that_never_catches_up_escalates_to_quarantine(entry_lag
         incident = db.scalar(select(ExecutionIncident))
         assert incident.details['destructive'] is True and 'escalated_at' in incident.details
         assert db.scalar(select(EngineState)).status == 'paused'
-        assert sum(row.qty for row in db.scalars(select(StrategyPosition))) == 0
+        assert sum(row.qty for row in db.scalars(select(StrategyPosition))) == 14
 
 
 @pytest.mark.asyncio
@@ -416,7 +432,7 @@ async def test_old_buy_does_not_excuse_ownership_mismatch(entry_lag_engine):
     with sessions() as db:
         incident = db.scalar(select(ExecutionIncident))
         assert incident.details['destructive'] is True
-        assert sum(row.qty for row in db.scalars(select(StrategyPosition))) == 9
+        assert sum(row.qty for row in db.scalars(select(StrategyPosition))) == 14
 
 
 class IncidentBroker:
@@ -503,7 +519,7 @@ async def test_partially_filled_stop_leg_does_not_overstate_sibling_reservation(
 
 
 @pytest.mark.asyncio
-async def test_confirmed_missing_shares_reduce_ownership_without_wiping_it(tmp_path, monkeypatch):
+async def test_multiple_owners_stay_frozen_without_attributable_fill(tmp_path, monkeypatch):
     broker = IncidentBroker([dict(symbol='SPY', qty='30')])
     engine, sessions = incident_engine(tmp_path, monkeypatch, broker,
                                        [('old', 'SPY', 20), ('new', 'SPY', 20)])
@@ -511,6 +527,6 @@ async def test_confirmed_missing_shares_reduce_ownership_without_wiping_it(tmp_p
     with sessions() as db:
         incident = db.scalar(select(ExecutionIncident))
         owned = {row.strategy_id: row.qty for row in db.scalars(select(StrategyPosition))}
-    assert incident is not None and incident.status == 'contained'
-    assert sum(owned.values()) == 30
-    assert incident.details['ledger_adjustment']['broker_qty'] == 30
+    assert incident is not None and incident.status == 'active'
+    assert owned == {"old": 20, "new": 20}
+    assert "ledger_adjustment" not in incident.details

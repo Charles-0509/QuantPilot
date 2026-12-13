@@ -39,7 +39,7 @@ ROLE_LABELS = {
 
 # Roles cancelled when new risk is halted: unfilled entries only.
 HALT_CANCEL_ROLES = frozenset({ROLE_ENTRY, ROLE_CASH_ENTRY})
-TERMINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "replaced", "done_for_day"}
+TERMINAL = {"filled", "canceled", "cancelled", "expired", "rejected", "replaced"}
 STOP_TYPES = {"stop", "stop_limit", "trailing_stop"}
 
 
@@ -132,7 +132,12 @@ def halt_plan(
     for order in orders:
         if not is_open(order):
             continue
+        order_id = str(order.get("id") or "")
         role = order_role(order, known_roles)
+        # A user can supply arbitrary client_order_id strings. A prefix alone
+        # is useful for display, never authority to cancel someone else's order.
+        if cancel_on_halt(role) and order_id not in (known_roles or {}):
+            role = ROLE_MANUAL
         if scope == "account":
             # Cancelling a bracket parent cancels its legs; list legs separately only
             # when their parent is not open anymore.
@@ -161,18 +166,36 @@ def protection_coverage(
     Options are managed by the engine itself and are reported as such.
     """
     protected: dict[tuple[str, str], float] = defaultdict(float)
+    uncertain = set()
+    by_id = {str(order.get("id")): order for order in orders if order.get("id")}
+    seen_stops = set()
     for order in orders:
         if not is_open(order):
             continue
         if order_role(order, known_roles) != ROLE_PROTECTIVE:
             continue
-        if _text(order.get("type") or order.get("order_type")) not in STOP_TYPES:
-            continue
         order_id = str(order.get("id") or "")
         strategy_id = order_strategy.get(order_id) or order_strategy.get(str(order.get("parent_order_id") or ""))
         if not strategy_id:
             continue
-        protected[(strategy_id, str(order.get("symbol") or "").upper())] += remaining_qty(order)
+        key = (strategy_id, str(order.get("symbol") or "").upper())
+        parent = by_id.get(str(order.get("parent_order_id") or ""))
+        if order_status(order) == "held" and (order.get("_unfilled_parent") or (
+                parent and _text(parent.get("side")) != _text(order.get("side"))
+                and order_status(parent) != "filled")):
+            continue
+        if order.get("_group_unknown") or order_status(order) in {"pending_cancel", "pending_replace", "unknown"}:
+            uncertain.add(key)
+            continue
+        if _text(order.get("type") or order.get("order_type")) not in STOP_TYPES:
+            continue
+        if _text(order.get("side")) != ("buy" if ledger.get(key, 0) < 0 else "sell"):
+            uncertain.add(key)
+            continue
+        if not order_id or order_id in seen_stops:
+            continue
+        seen_stops.add(order_id)
+        protected[key] += remaining_qty(order)
     rows = []
     for (strategy_id, symbol), qty in sorted(ledger.items()):
         if abs(qty) < 1e-9:
@@ -180,7 +203,9 @@ def protection_coverage(
         size = abs(qty)
         cover = protected.get((strategy_id, symbol), 0.0)
         option = is_option_symbol(symbol)
-        if option:
+        if (strategy_id, symbol) in uncertain:
+            status = "unknown"
+        elif option:
             status = "engine_managed"
         elif not configured.get(strategy_id, False):
             status = "not_configured"
@@ -198,4 +223,4 @@ def protection_coverage(
     return rows
 
 
-COVERAGE_PROBLEMS = {"unprotected", "over_protected"}
+COVERAGE_PROBLEMS = {"unprotected", "over_protected", "unknown"}

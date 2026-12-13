@@ -66,7 +66,8 @@ def test_backtest_request_normalizes_override_symbols_and_benchmark() -> None:
 
 
 @pytest.mark.asyncio
-async def test_background_job_batches_symbols_and_persists_result(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("compare", [False, True])
+async def test_background_job_batches_symbols_and_persists_result(monkeypatch, tmp_path, compare) -> None:
     database_engine = create_engine(f"sqlite:///{tmp_path / 'backtest-job.db'}")
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
@@ -101,16 +102,24 @@ async def test_background_job_batches_symbols_and_persists_result(monkeypatch, t
         def __init__(self) -> None:
             self.calls: list[tuple[list[str], bool]] = []
 
-        def get_bars(self, symbols, _timeframe, _start, _end, *, use_cache=False):
+        def get_bars(self, symbols, _timeframe, _start, _end, *, use_cache=False, feed="iex"):
             self.calls.append((symbols, use_cache))
-            return {symbol: frame.copy() for symbol in symbols}
+            data = {symbol: frame.copy() for symbol in symbols}
+            for key, value in data.items():
+                value.attrs["data_feed"] = feed
+                if key == "QQQ" and feed == "iex":
+                    value.iloc[-1, value.columns.get_loc("close")] -= 0.5
+            return data
 
     fake_alpaca = FakeAlpaca()
+    if compare:
+        fake_alpaca._sip_history_available = True
     monkeypatch.setattr(api, "SessionLocal", sessions)
     payload = BacktestRequest(
         strategy_id="strategy-id",
         symbols=["GOOGL"],
         benchmark="QQQ",
+        compare_feed=compare,
         start=index[0].to_pydatetime(),
         end=index[-1].to_pydatetime(),
     )
@@ -123,7 +132,7 @@ async def test_background_job_batches_symbols_and_persists_result(monkeypatch, t
         fake_alpaca,
     )
 
-    assert fake_alpaca.calls == [(["GOOGL", "QQQ"], True)]
+    assert fake_alpaca.calls == [(["GOOGL", "QQQ"], True)] * (2 if compare else 1)
     with sessions() as db:
         saved = db.get(BacktestRun, "run-id")
         assert saved is not None
@@ -134,6 +143,13 @@ async def test_background_job_batches_symbols_and_persists_result(monkeypatch, t
         assert saved.parameters['strategy_definition'] == definition
         assert saved.parameters['dataset_sha256']
         assert saved.parameters['engine']['source_sha256']
+        if compare:
+            from app.models import BacktestArtifact
+            from app.services.backtest_artifacts import replay_experiment
+            assert saved.metrics["feed_comparison"]["valid"]
+            replayed = replay_experiment(db.get(BacktestArtifact, "run-id").content)
+            assert replayed.metrics == saved.metrics
+            assert replayed.decisions == saved.decisions
     database_engine.dispose()
 
 

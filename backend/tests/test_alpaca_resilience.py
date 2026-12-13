@@ -78,6 +78,49 @@ def api_error(status: int, *, retry_after: str | None = None) -> APIError:
     return APIError(response.text, requests.HTTPError(response=response))
 
 
+def test_position_lookup_does_not_mistake_generic_404_or_wrong_symbol_for_flat(tmp_path):
+    class Trading:
+        def get_open_position(self, symbol):
+            raise api_error(404)
+
+    client = Trading()
+    service = attached_service(tmp_path, client)
+    with pytest.raises(APIError):
+        service.get_position_qty("AAA")
+    missing = api_error(404)
+    missing = APIError('{"message":"position does not exist","code":40410000}', missing._http_error)
+    client.get_open_position = lambda symbol: (_ for _ in ()).throw(missing)
+    assert service.get_position_qty("AAA") == 0
+    client.get_open_position = lambda symbol: {"symbol": "BBB", "qty": "55"}
+    with pytest.raises(RuntimeError):
+        service.get_position_qty("AAA")
+
+
+def test_sdk_parent_details_request_nested_preserves_held_sibling_without_parent_id(tmp_path):
+    from uuid import uuid4
+    from alpaca.trading.models import Order
+    from app.services.engine import TradingEngine
+    from app.services.execution_scope import protection_coverage
+    parent_id, stop_id, take_id = [str(uuid4()) for _ in range(3)]
+    stamp = "2025-04-01T15:30:00Z"
+    base = dict(created_at=stamp, updated_at=stamp, submitted_at=stamp, symbol="AAA", qty="1",
+                time_in_force="gtc", order_class="bracket", extended_hours=False)
+    take = dict(**base, id=take_id, client_order_id="tp", type="limit", side="sell", status="new", filled_qty="0")
+    stop = dict(**base, id=stop_id, client_order_id="sl", type="stop", side="sell", status="held", filled_qty="0")
+    class Trading:
+        def get_order_by_id(self, order_id, filter):
+            assert order_id == parent_id and filter.nested
+            return Order(**base, id=parent_id, client_order_id="qp-b-entry", side="buy", type="market",
+                         status="filled", filled_qty="1", legs=[take, stop])
+    snapshot = attached_service(tmp_path, Trading()).get_order_by_id(parent_id)
+    assert not snapshot["legs"][1].get("parent_order_id")
+    flat = TradingEngine._flatten_orders([snapshot])
+    assert len(flat) == 3 and flat[2]["parent_order_id"] == parent_id
+    assert TradingEngine._reserved_sell_qty(flat, "AAA") == 1
+    rows = protection_coverage({("s", "AAA"): 1}, flat, {parent_id: "entry"}, {parent_id: "s"}, {"s": True})
+    assert rows[0]["protected_qty"] == 1 and rows[0]["status"] == "protected"
+
+
 def test_timeout_session_applies_default_and_preserves_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

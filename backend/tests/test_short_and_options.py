@@ -320,6 +320,11 @@ async def test_cover_never_buys_more_than_the_actual_short(env):
     broker.positions = [{"symbol": "SPY", "qty": "-4"}]
     with pytest.raises(engine_module.LongOnlyInvariantError):
         await engine._verify_cover_capacity("SPY", 10, "qp-c-test")
+    with pytest.raises(engine_module.AlpacaTransientError):
+        await engine._verify_cover_capacity("SPY", 4, "qp-c-test")
+    with sessions() as db:
+        db.add(StrategyPosition(user_id=engine.user_id, strategy_id="s", symbol="SPY", qty=-4))
+        db.commit()
     await engine._verify_cover_capacity("SPY", 4, "qp-c-test")
 
 
@@ -443,6 +448,10 @@ def test_option_backtest_uses_listed_contracts_and_premium_take_profit():
     assert trade["symbol"] == symbol and trade["entry_price"] == 2.0
     assert trade["reason"] == "权利金止盈" and trade["exit_price"] == pytest.approx(4.0)
     assert trade["qty"] == 10 and trade["pnl"] == pytest.approx(10 * 100 * 2.0)   # 2% of 100k = $2,000 / $200
+    refused = run_option_backtest(definition_model, {"SPY": underlying}, History({}, {symbol: option_bars}),
+                                  slippage_bps=0, start=signal_day, risk_settings={"max_symbol_pct": 1})
+    assert not refused.trades
+    assert refused.metrics["skipped_option_entries"]["超过单标的仓位上限，整单拒绝"] > 0
 
 
 def test_option_backtest_requires_data_from_2024():

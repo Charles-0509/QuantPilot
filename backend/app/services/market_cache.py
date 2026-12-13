@@ -182,20 +182,25 @@ class MarketCache:
             entry = self._entries.get(key)
             if self._fresh(entry, timeframe):
                 return self._view(entry, limit)
+            stale = False
             try:
                 self.refresh([symbol], timeframe)
             except Exception:
                 if entry is None:
                     raise
+                stale = True
                 logger.warning("Serving cached %s %s after refresh failure", symbol, timeframe)
             entry = self._entries[key]
             entry.last_access = self._monotonic()
-            return self._view(entry, limit)
+            frame = self._view(entry, limit)
+            frame.attrs["stale"] = stale or not self._fresh(entry, timeframe)
+            return frame
 
     @staticmethod
     def _view(entry: Entry, limit: int) -> pd.DataFrame:
         frame = entry.frame.tail(limit).copy()
         frame.attrs["data_feed"] = entry.feed
+        frame.attrs["fetched_at"] = entry.fetched_wall.isoformat()
         return frame
 
     def _has_data(self, symbol: str, timeframe: str) -> bool:
@@ -227,6 +232,10 @@ class MarketCache:
             fresh = frames.get(symbol, pd.DataFrame())
             key = (symbol, timeframe)
             previous = self._entries.get(key)
+            if fresh.empty and previous is not None and not previous.frame.empty:
+                continue
+            if previous is not None and fresh.attrs.get("data_feed") and previous.feed != fresh.attrs["data_feed"]:
+                previous = None
             if previous is not None and not previous.frame.empty:
                 merged = pd.concat([previous.frame, fresh]) if not fresh.empty else previous.frame
                 merged = merged[~merged.index.duplicated(keep="last")].sort_index()

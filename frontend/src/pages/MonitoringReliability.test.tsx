@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,26 @@ function show(component: React.ReactNode) {
 }
 
 describe('monitoring reliability', () => {
+  it('labels stale data and removes the original chart before switching symbols', async () => {
+    localStorage.setItem('qp-market-view', JSON.stringify({ symbol: 'SPY' }))
+    api.mockImplementation((path: string) => {
+      if (path.includes('/bars?symbol=SPY')) return Promise.resolve([
+        { timestamp: '2026-12-04T14:30:00Z', fetched_at: '2026-12-04T14:46:00Z', stale: true },
+      ])
+      if (path.includes('/bars?symbol=QQQ')) return new Promise(() => {})
+      if (path.includes('watchlist/groups')) return Promise.resolve([])
+      if (path.includes('watch-quotes')) return Promise.resolve({ quotes: [] })
+      return Promise.resolve(null)
+    })
+    show(<Market />)
+    expect(await screen.findByText(/刷新未成功，当前为缓存/)).toHaveTextContent('2026-12-04T14:46:00Z')
+    expect(screen.getByText('chart')).toBeInTheDocument()
+    const input = screen.getByLabelText('查看股票')
+    fireEvent.change(input, { target: { value: 'QQQ' } })
+    fireEvent.submit(input.closest('form')!)
+    expect(screen.queryByText('chart')).not.toBeInTheDocument()
+    expect(screen.queryByText(/2026-12-04T14:46/)).not.toBeInTheDocument()
+  })
   it('shows the risk request failure instead of loading forever', async () => {
     api.mockRejectedValue(new Error('请求失败 (530)'))
     show(<Risk />)

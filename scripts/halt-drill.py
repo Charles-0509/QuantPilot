@@ -37,7 +37,7 @@ from app.database import SessionLocal  # noqa: E402
 from app.models import (  # noqa: E402
     EngineState, ExecutionIncident, OrderRecord, RiskAction, Signal, Strategy, StrategyPosition,
 )
-from app.services import execution_scope  # noqa: E402
+from app.services import execution_scope, order_state  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("paper_validation", ROOT / "scripts" / "paper-validation.py")
 _base = importlib.util.module_from_spec(_spec)
@@ -161,24 +161,36 @@ def leg_ids(run: dict, parent_id: str) -> list[str]:
     with SessionLocal() as db:
         rows = db.scalars(select(OrderRecord).where(OrderRecord.user_id == run["user_id"],
                                                     OrderRecord.strategy_id == run["strategy_id"])).all()
-    return sorted(r.id for r in rows if (r.raw or {}).get("parent_order_id") == parent_id)
+    return sorted(r.id for r in rows if order_state.parent_id(r) == parent_id)
+
+
+def observed_orders(alpaca, run: dict) -> list[dict]:
+    """Use the same bracket evidence as the engine. This read sends no mutations."""
+    return asyncio.run(_engine(alpaca, run["user_id"])._fresh_open_orders())
 
 
 def verify(run: dict, orders: list[dict], details: dict) -> dict:
     """Checklist 01 verdict from broker orders after the breaker and the risk action record."""
     by_id = {str(o.get("id")): o for o in orders if execution_scope.is_open(o)}
     legs = run.get("protected_legs", [])
+    pending_id = run["orders"]["pending_entry"]["order_id"]
+    cancelled = {item.get("order_id") for item in details.get("cancelled", [])
+                 if item.get("status") in {"canceled", "cancelled"} and item.get("role") == "entry"}
     protection = [row for row in details.get("protection", [])
                   if row["strategy_id"] == run["strategy_id"] and row["symbol"] == run["symbol"]]
     checks = {
         "manual_order_kept": run["orders"]["manual"]["order_id"] in by_id,
-        "pending_entry_cancelled": run["orders"]["pending_entry"]["order_id"] not in by_id,
-        "protective_legs_kept": bool(legs) and all(leg in by_id for leg in legs),
+        "pending_entry_cancelled": pending_id not in by_id and pending_id in cancelled,
+        "protective_legs_kept": len(set(legs)) == 2 and all(
+            leg in by_id and not by_id[leg].get("_group_unknown") and not by_id[leg].get("_unfilled_parent")
+            for leg in legs),
         "protection_matches_position": bool(protection) and protection[0]["status"] == "protected"
+        and protection[0]["owned_qty"] > 0
+        and protection[0].get("broker_qty") == protection[0]["owned_qty"]
         and abs(protection[0]["protected_qty"] - protection[0]["owned_qty"]) < 1e-9,
         "only_entries_cancelled": all(item["role"] in execution_scope.HALT_CANCEL_ROLES
                                       for item in details.get("cancelled", [])),
-        "action_completed": details.get("_status") == "completed",
+        "action_completed": details.get("_status") == "completed" and not details.get("unconfirmed"),
     }
     return {"passed": all(checks.values()), "checks": checks}
 
@@ -252,7 +264,7 @@ def trigger(args, path):
         action = db.get(RiskAction, action_id)
         details = {**(action.details or {}), "_status": action.status}
     run["risk_action_id"] = action_id
-    run["verdict"] = verify(run, open_orders(alpaca), details)
+    run["verdict"] = verify(run, observed_orders(alpaca, run), details)
     run["phase"] = "triggered"
     save(path, run)
     return run
@@ -261,7 +273,8 @@ def trigger(args, path):
 def status(args, path):
     run = json.loads(path.read_text())
     alpaca = broker(run["user_id"])
-    orders = {str(o.get("id")): execution_scope.order_status(o) for o in open_orders(alpaca)}
+    orders = {str(o.get("id")): execution_scope.order_status(o) for o in observed_orders(alpaca, run)
+              if execution_scope.is_open(o)}
     tracked = {key: value.get("order_id") for key, value in run.get("orders", {}).items()}
     return {"run_id": run["run_id"], "phase": run["phase"], "symbol": run["symbol"], "ledger": ledger(run) if run.get("strategy_id") else None,
             "open": {key: orders.get(order_id) for key, order_id in tracked.items()},

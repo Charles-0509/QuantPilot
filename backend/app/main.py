@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,19 +13,21 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, update
 
+from . import __version__
 from .api import router, websocket_endpoint
 from .auth_api import router as auth_router
 from .users_api import router as users_router
 from .broker_api import router as broker_router
 from .config import get_settings
 from .database import SessionLocal, init_db
-from .models import AuthUser, BacktestRun, EngineState, WatchlistItem, utcnow
+from .models import AuthUser, BacktestRun, EngineState, ResearchStudy, WatchlistItem, utcnow
 from .services.auth import SESSION_COOKIE, authenticate_raw_token, authenticate_request, validate_csrf
 from .services.market_cache import MarketCache
 from .services.runtime import UserRuntimeManager, build_alpaca
 from .templates import seed_templates, seed_user_defaults
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -46,6 +50,17 @@ def watchlist_symbols() -> list[str]:
         return sorted(set(db.scalars(select(WatchlistItem.symbol)).all()))
 
 
+def recover_interrupted_studies(db) -> None:
+    # SQL NULL and JSON null both deserialize to None. A saved report is final.
+    recovery = {"preparing": "failed", "training": "exploring", "evaluating": "frozen"}
+    for study in db.scalars(select(ResearchStudy).where(ResearchStudy.status.in_(recovery))):
+        if study.report is not None:
+            study.status, study.error = "evaluated", None
+        else:
+            study.status = recovery[study.status]
+            study.error = "服务重启，研究计算中断，请核对后重试"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
@@ -54,6 +69,7 @@ async def lifespan(app: FastAPI):
         users = db.scalars(select(AuthUser)).all()
         for user in users:
             seed_user_defaults(db, user.id)
+        recover_interrupted_studies(db)
         db.execute(
             update(BacktestRun)
             .where(BacktestRun.status.in_(["queued", "running"]))
@@ -83,7 +99,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="QuantPilot",
     description="支持 Alpaca Paper 与 IBKR 的自托管量化交易平台，默认模拟环境",
-    version="1.7.0",
+    version=__version__,
     lifespan=lifespan,
 )
 app.add_middleware(
@@ -104,8 +120,7 @@ PUBLIC_API_PATHS = {
 PROTECTED_DOC_PATHS = {"/docs", "/docs/", "/redoc", "/redoc/", "/openapi.json"}
 
 
-@app.middleware("http")
-async def oauth_session_auth(request: Request, call_next):
+async def _authenticated_request(request: Request, call_next):
     path = request.url.path
     protected = (path.startswith("/api/") and path not in PUBLIC_API_PATHS) or path in PROTECTED_DOC_PATHS
     if protected:
@@ -123,6 +138,31 @@ async def oauth_session_auth(request: Request, call_next):
                 return JSONResponse(status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"})
             request.state.auth_session = auth_session
     return await call_next(request)
+
+
+@app.middleware("http")
+async def oauth_session_auth(request: Request, call_next):
+    started = time.monotonic()
+    request_id = uuid.uuid4().hex[:16]
+    path = request.url.path
+    try:
+        response = await _authenticated_request(request, call_next)
+    except Exception as exc:
+        if not path.startswith("/api/"):
+            raise
+        # No query strings, broker responses, request payloads or credentials in logs.
+        logger.error("API request=%s error=%s", request_id, type(exc).__name__)
+        response = JSONResponse(status_code=500, content={"detail": "服务处理失败，请凭请求编号核查"})
+    if path.startswith("/api/"):
+        duration = round((time.monotonic() - started) * 1000)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["Server-Timing"] = f"app;dur={duration}"
+        response.headers.setdefault("Cache-Control", "private, no-store")
+        if duration > 3000 or response.status_code >= 500:
+            route = getattr(request.scope.get("route"), "path", "unknown")
+            logger.warning("API request=%s route=%s status=%s duration_ms=%s",
+                           request_id, route, response.status_code, duration)
+    return response
 
 
 app.include_router(auth_router)

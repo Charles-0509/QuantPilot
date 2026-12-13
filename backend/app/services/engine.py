@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import math
-import uuid
 import logging
+import secrets
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager
@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import Settings
 from app.database import SessionLocal
 from app.models import (
+    AuxiliaryIntent,
     EngineState,
     EventLog,
     ExecutionIncident,
@@ -37,6 +38,8 @@ from .broker_service import BrokerService
 
 from .alpaca_service import (
     AlpacaAmbiguousOrderError,
+    AlpacaService,
+    AlpacaServiceError,
     AlpacaTransientError,
 )
 
@@ -52,8 +55,8 @@ from .instruments import (
 from .risk import RiskManager, as_float
 from .rules import RuleResult, required_history, operand_required_history, evaluate_latest
 from .sizing import normalize_entry_qty
-from . import execution_scope
-from .entry_decision import bars_since_entry, entry_eligibility, requested_entry_qty
+from . import auxiliary, execution_scope, order_state
+from .entry_decision import bars_since_entry, bars_since_fill, entry_eligibility, requested_entry_qty
 from .backtest import signal_score
 from .strategy_safety import (
     TERMINAL_ORDER_STATUSES,
@@ -125,7 +128,7 @@ class ExecutionQuarantineError(RuntimeError):
     """Automatic trading remains paused until long-only invariants are restored."""
 
     def __init__(self):
-        super().__init__("仍有未解除的执行安全隔离，请先确认持仓和开放卖单")
+        super().__init__("持仓、订单或处置结果尚未核实，请先查看执行隔离与对账记录")
 
 
 class LongOnlyInvariantError(RuntimeError):
@@ -160,8 +163,12 @@ class TradingEngine:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._order_submission_lock = asyncio.Lock()
+        self.control_context = secrets.token_hex(16)
         self._last_evaluated: dict[tuple[str, str], str] = {}
         self._last_reconcile = datetime.min.replace(tzinfo=timezone.utc)
+        self.last_reconciled_at: datetime | None = None
+        self.last_reconciliation_error: str | None = None
+        self.account_snapshot_issue: str | None = None
         self._next_strategy_evaluation = datetime.min.replace(tzinfo=timezone.utc)
         self._stream_signature: tuple[str, ...] = ()
         self._connection_failure_active = False
@@ -177,6 +184,13 @@ class TradingEngine:
         self._last_risk_snapshot = datetime.min.replace(tzinfo=timezone.utc)
         self._evaluation_status: dict[tuple[str, str], dict[str, Any]] = {}
         self._last_evaluation_stall_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._uncertain_symbols: set[str] = set()
+        self._protection_notices: dict[tuple[str, str], dict] = {}
+        self._cycle_entries: dict[str, dict] = {}
+        self._last_protection_check: datetime | None = None
+        self._protection_snapshot: list[dict] = []
+        self._portfolio_task: asyncio.Task | None = None
+        self._portfolio_expires = 0.0
         self._protection_log_at: dict[tuple[str, str, str], datetime] = {}
         self.market_open_observed = False
         self._preopen_checked_for: str | None = None
@@ -218,6 +232,7 @@ class TradingEngine:
                            bar: Any = None, **extra: Any) -> None:
         self._evaluation_status[(strategy.id, symbol)] = {
             'strategy_id': strategy.id, 'strategy_name': strategy.name, 'symbol': symbol,
+            'strategy_version': getattr(strategy, "version", None),
             'timeframe': timeframe, 'outcome': outcome,
             'bar_timestamp': bar.isoformat() if hasattr(bar, 'isoformat') else bar,
             'checked_at': datetime.now(timezone.utc).isoformat(), **extra,
@@ -236,10 +251,11 @@ class TradingEngine:
             if bar is not None and bar < session_open <= now:
                 bar = session_open
             limit = TIMEFRAME_SECONDS.get(row['timeframe'], 900) * 2 + 300
-            is_stalled = bool(market_open and row['timeframe'] != '1Day' and (
+            is_stalled = bool(market_open and (
                 checked is None or (now - checked).total_seconds() > EVALUATION_INTERVAL_SECONDS * 8
-                or (bar is not None and (now - bar).total_seconds() > limit
-                    and row['outcome'] not in {'insufficient_bars'})))
+                or row["outcome"] in {"missing_bars", "error"}
+                or (row["timeframe"] != "1Day" and bar is not None and (now - bar).total_seconds() > limit
+                    and row["outcome"] != "insufficient_bars")))
             rows.append({**row, 'stalled': is_stalled})
             if is_stalled:
                 stalled.append(f"{row['strategy_name']}/{row['symbol']}")
@@ -277,8 +293,20 @@ class TradingEngine:
 
     def reset_connection(self) -> None:
         """Forget stream/evaluation state after replacing Paper credentials."""
+        self.control_context = secrets.token_hex(16)
         self._stream_signature = ()
         self._last_evaluated.clear()
+        self._evaluation_status.clear()
+        self._protection_notices.clear()
+        self._cycle_entries.clear()
+        self._protection_snapshot.clear()
+        self._portfolio_task = None
+        self._portfolio_expires = 0.0
+        self._last_protection_check = None
+        self._uncertain_symbols.clear()
+        self.last_reconciled_at = None
+        self.last_reconciliation_error = None
+        self.account_snapshot_issue = None
         self._last_reconcile = datetime.min.replace(tzinfo=timezone.utc)
         self._next_strategy_evaluation = datetime.min.replace(tzinfo=timezone.utc)
         self._connection_failure_active = False
@@ -306,23 +334,23 @@ class TradingEngine:
                         running = state is not None and state.status == "running"
                     now = datetime.now(timezone.utc)
                     evaluation_due = running and now >= self._next_strategy_evaluation
-                    if evaluation_due:
-                        await self.evaluate_active_strategies()
-                        await self._warn_evaluation_stalls()
-                    elif now - self._last_risk_snapshot >= timedelta(
-                        seconds=RISK_SNAPSHOT_INTERVAL_SECONDS
-                    ):
-                        self._last_risk_snapshot = now
-                        await self._refresh_risk_equity_snapshot()
-                    if now - self._last_reconcile > timedelta(
+                    reconcile_due = now - self._last_reconcile > timedelta(
                         seconds=RECONCILE_INTERVAL_SECONDS
-                    ):
+                    )
+                    if reconcile_due:
                         await self.reconcile_orders()
                         try:
                             await self.recheck_risk_actions()
                         except Exception as exc:  # pragma: no cover - safety boundary
                             logger.warning("Risk action recheck failed: %s", exc)
                         self._last_reconcile = datetime.now(timezone.utc)
+                    if evaluation_due and self._control_allows():
+                        await self.evaluate_active_strategies()
+                        await self._warn_evaluation_stalls()
+                    elif now - self._last_risk_snapshot >= timedelta(seconds=RISK_SNAPSHOT_INTERVAL_SECONDS):
+                        self._last_risk_snapshot = now
+                        await self._refresh_risk_equity_snapshot()
+                    if reconcile_due and not self.last_reconciliation_error:
                         with SessionLocal() as db:
                             current_risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
                         if (running and current_risk and getattr(current_risk, "cash_sweep_enabled", False)
@@ -346,7 +374,7 @@ class TradingEngine:
                 db.commit()
 
     async def _refresh_risk_equity_snapshot(
-        self, account: dict[str, Any] | None = None
+        self, account: dict[str, Any] | None = None, positions: list[dict] | None = None,
     ) -> bool:
         """Refresh day-start equity and the intraday high independently of signals."""
         try:
@@ -355,6 +383,15 @@ class TradingEngine:
                 if not bool(clock.get("is_open")):
                     return False
                 account = await asyncio.to_thread(self.alpaca.get_account)
+            if hasattr(self.alpaca, "get_account_fresh"):
+                from .portfolio import account_checks
+                if positions is None:
+                    positions = await asyncio.to_thread(self.alpaca.get_positions)
+                problems = account_checks(account, positions)
+                if problems:
+                    self.account_snapshot_issue = "账户快照不一致，暂停新增风险"
+                    return False
+                self.account_snapshot_issue = None
             with SessionLocal() as db:
                 state = db.scalar(
                     select(EngineState).where(EngineState.user_id == self.user_id)
@@ -470,10 +507,14 @@ class TradingEngine:
         await websocket_manager.broadcast(self.user_id, "market_bar", payload)
 
     async def handle_trade_update(self, payload: dict[str, Any]) -> None:
+        self._portfolio_expires = 0.0
         event = str(payload.get("event", "update"))
         order = payload.get("order") or {}
+        if event in {"fill", "partial_fill", "filled"} and payload.get("timestamp"):
+            order = {**order, "_execution_timestamp": payload["timestamp"]}
         order_id = str(order.get("id", ""))
         manual_sell_fill: tuple[str, str] | None = None
+        parent = None
         with SessionLocal() as db:
             record = db.scalar(
                 select(OrderRecord).where(
@@ -516,7 +557,7 @@ class TradingEngine:
             if record is None and order_id:
                 parent_id = str(order.get("parent_order_id") or "")
                 client_order_id = str(order.get("client_order_id") or "")
-                if not parent_id and not client_order_id.startswith("qp-"):
+                if not self._has_local_client_intent(db, client_order_id):
                     record = OrderRecord(
                         user_id=self.user_id,
                         id=order_id,
@@ -536,20 +577,16 @@ class TradingEngine:
                     db.flush()
             if record:
                 previous_filled_qty = record.filled_qty
-                record.status = str(order.get("status", event))
-                filled = order.get("filled_avg_price")
-                record.filled_avg_price = as_float(filled) if filled is not None else None
-                record.raw = payload
+                order_state.observe(record, order, parent=parent.id if parent else None)
                 self._apply_fill_delta(db, record, order)
                 self._register_order_legs(db, record, order)
                 db.commit()
-                is_sweep = bool(record.client_order_id and str(record.client_order_id).startswith("qp-sweep-"))
+                is_sweep = record.purpose == execution_scope.ROLE_CASH_EXIT
                 if (
                     record.strategy_id is None
                     and not is_sweep
                     and record.side == "sell"
                     and record.filled_qty > previous_filled_qty
-                    and str(order.get('order_class', '')).lower().split('.')[-1] not in {'bracket', 'oco', 'oto'}
                 ):
                     manual_sell_fill = (record.symbol, record.id)
                 if event in {"fill", "filled"} and record.side == "buy" and record.strategy_id:
@@ -608,6 +645,20 @@ class TradingEngine:
             await self._contain_active_execution_incidents()
         await websocket_manager.broadcast(self.user_id, "trade_update", payload)
 
+    def _has_local_client_intent(self, db, client: str) -> bool:
+        """During POST/stream races, require an exact durable intent, never a prefix alone."""
+        if not client or not client.startswith("qp-"):
+            return False
+        intent = db.get(AuxiliaryIntent, client)
+        if (intent and intent.user_id == self.user_id
+                and intent.account_scope == order_state.account_scope(self.alpaca)):
+            return True
+        reference = db.scalar(select(Signal.id).where(
+            Signal.user_id == self.user_id,
+            (Signal.payload["client_order_id"].as_string() == client)
+            | (Signal.payload["trailing_stop_intent"]["client_order_id"].as_string() == client)))
+        return reference is not None
+
     @staticmethod
     def _order_side(order: dict[str, Any]) -> str:
         value = str(order.get("side", "")).lower()
@@ -653,9 +704,10 @@ class TradingEngine:
                 record.strategy_id = parent.strategy_id
                 record.signal_id = parent.signal_id
                 record.filled_qty = 0.0
-            if str(record.status).lower().split('.')[-1] not in TERMINAL_ORDER_STATUSES:
-                record.status = self._order_status_str(leg)
-                record.raw = {**leg, 'parent_order_id': parent.id}
+            if record.strategy_id != parent.strategy_id or record.symbol.upper() != parent.symbol.upper():
+                raise RuntimeError("保护子单归属与父单不一致")
+            record.account_scope = parent.account_scope
+            order_state.observe(record, leg, parent=parent.id)
             self._apply_fill_delta(db, record, leg)
 
     @staticmethod
@@ -665,8 +717,17 @@ class TradingEngine:
     def _apply_fill_delta(
         self, db, record: OrderRecord, order: dict[str, Any]
     ) -> None:
+        if record.account_scope is None:
+            record.account_scope = order_state.account_scope(self.alpaca)
+        elif record.account_scope != order_state.account_scope(self.alpaca):
+            raise RuntimeError("订单所属账户与当前连接不一致")
+        if record.purpose and record.client_order_id:
+            intent = db.get(AuxiliaryIntent, record.client_order_id)
+            if (intent and intent.user_id == self.user_id and intent.account_scope == record.account_scope
+                    and intent.order_id == record.id):
+                intent.status = record.status
         new_filled_qty = as_float(order.get("filled_qty"))
-        if new_filled_qty <= record.filled_qty:
+        if not math.isfinite(new_filled_qty) or new_filled_qty <= record.filled_qty:
             return
         first_fill = record.filled_qty <= 1e-12
         delta = new_filled_qty - record.filled_qty
@@ -688,6 +749,7 @@ class TradingEngine:
                 qty=0,
             )
             db.add(position)
+            db.flush()
         previous_qty = position.qty or 0.0
         if self._record_is_short(db, record):
             # Short ledger rows are negative: sells open, buys cover (never past zero).
@@ -700,13 +762,17 @@ class TradingEngine:
         else:
             position.qty = max(0.0, position.qty - delta)
         signal = db.get(Signal, record.signal_id) if record.signal_id else None
-        is_leg = bool((record.raw or {}).get("parent_order_id"))
+        is_leg = bool(order_state.parent_id(record))
         entry_side = "sell" if signal is not None and signal.action == "short" else "buy"
         if (first_fill and not is_leg and signal is not None and signal.action in ENTRY_ACTIONS
                 and record.side == entry_side):
             # One filled entry order is one entry, however many partial fills it has.
             position.entry_count = 1 if abs(previous_qty) < 1e-9 else (position.entry_count or 0) + 1
-            position.last_entry_bar = signal.bar_timestamp
+            if (not position.last_entry_bar or order_state.parse_time(position.last_entry_bar)
+                    <= order_state.parse_time(signal.bar_timestamp)):
+                position.last_entry_bar = signal.bar_timestamp
+                position.last_entry_fill_at = record.execution_at or order_state.parse_time(
+                    order.get("filled_at") or order.get("_execution_timestamp"))
         if abs(position.qty) < 1e-9:
             position.entry_count = 0
 
@@ -782,15 +848,37 @@ class TradingEngine:
         reader = getattr(self.alpaca, "get_positions_fresh", None)
         if reader is None:
             reader = self.alpaca.get_positions
-        return await asyncio.to_thread(reader)
+        positions = await asyncio.to_thread(reader)
+        if not isinstance(positions, list):
+            raise AlpacaTransientError("券商未返回持仓列表")
+        seen = set()
+        for row in positions:
+            symbol = str(row.get("symbol") or "").strip().upper() if isinstance(row, dict) else ""
+            if not symbol or symbol in seen or not math.isfinite(as_float(row.get("qty"), math.nan)):
+                raise AlpacaTransientError("券商持仓快照缺少数量、标的或存在重复记录")
+            seen.add(symbol)
+        return positions
 
     async def _fresh_open_orders(self) -> list[dict[str, Any]]:
         reader = getattr(self.alpaca, "get_open_orders_fresh", None)
-        if reader is not None:
-            return self._flatten_orders(await asyncio.to_thread(reader))
-        return self._flatten_orders(
-            await asyncio.to_thread(self.alpaca.get_orders, "open")
-        )
+        orders = (await asyncio.to_thread(reader) if reader is not None
+                  else await asyncio.to_thread(self.alpaca.get_orders, "open"))
+        if not isinstance(orders, list):
+            raise AlpacaTransientError("券商未返回开放订单列表")
+        if len(orders) >= 500 and getattr(self.alpaca, "broker_name", "") == "alpaca":
+            raise AlpacaTransientError("开放订单达到查询上限，无法核实完整委托")
+        flat = await self._with_held_sibling_legs(orders)
+        for row in flat:
+            if self._order_is_terminal(row):
+                continue
+            qty = as_float(row.get("qty"), math.nan)
+            filled = as_float(row.get("filled_qty", 0), math.nan)
+            if (not row.get("symbol") or self._order_side(row) not in {"buy", "sell"}
+                    or not math.isfinite(filled) or filled < 0
+                    or (not math.isfinite(qty) or qty <= 0 or filled > qty + 1e-6)
+                    and not (self._order_side(row) == "buy" and as_float(row.get("notional")) > 0)):
+                raise AlpacaTransientError("开放委托数量或标的无法核实")
+        return flat
 
     @classmethod
     def _reserved_sell_qty(
@@ -815,7 +903,7 @@ class TradingEngine:
             order_identity = str(
                 order.get("id") or order.get("client_order_id") or id(order)
             )
-            if (not parent_id and order.get('legs')
+            if (not parent_id
                 and str(order.get('order_class', '')).lower().split('.')[-1] == 'oco'):
                 # OCO's top-level take-profit is itself a sell, unlike bracket's
                 # buy parent. It and the nested stop consume the same shares.
@@ -829,6 +917,8 @@ class TradingEngine:
             if cls._order_is_terminal(order):
                 continue
             parent = by_id.get(str(order.get('parent_order_id') or ''))
+            if cls._order_status_str(order) == 'held' and order.get("_unfilled_parent"):
+                continue
             if (cls._order_status_str(order) == 'held' and parent
                 and cls._order_side(parent) == 'buy'
                 and str(parent.get('order_class', '')).lower().split('.')[-1] in {'bracket', 'oto'}
@@ -847,7 +937,10 @@ class TradingEngine:
                 continue
             groups[group] = max(groups.get(group, 0.0), remaining)
         return sum(
-            min(value, max(0.0, group_size[group] - group_filled[group])) if group in group_size else value
+            # A sibling still open after a complete fill must be reserved
+            # until its terminal status has been verified.
+            min(value, group_size[group] - group_filled[group])
+            if group in group_size and group_size[group] > group_filled[group] else value
             for group, value in groups.items()
         )
 
@@ -856,6 +949,7 @@ class TradingEngine:
         symbol: str,
         intended_qty: float,
         client_order_id: str,
+        *, strategy_id: str | None = None,
     ) -> None:
         started_at = datetime.now(timezone.utc).isoformat()
         try:
@@ -874,8 +968,13 @@ class TradingEngine:
         )
         if actual_qty < -1e-6:
             reason = "券商账户已出现空头持仓，禁止继续卖出"
-        elif intended_qty <= 0:
+        elif not math.isfinite(intended_qty) or intended_qty <= 0:
             reason = "待提交卖单数量无效"
+        elif (any(row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol)
+              or self._ledger_by_symbol(symbol)[0].get(symbol, 0) > actual_qty + 1e-6
+              or (strategy_id and (intended_qty > self._owned_qty(strategy_id, symbol) + 1e-6
+                                   or not self._control_allows(strategy_id)))):
+            raise AlpacaTransientError("持仓归属、保护组或交易状态待核实，暂缓卖出")
         elif reserved_qty + intended_qty > max(actual_qty, 0.0) + 1e-6:
             reason = "卖单数量与其他开放卖单合计超过实际多头持仓"
         else:
@@ -916,6 +1015,8 @@ class TradingEngine:
             if str(order.get("symbol", "")).upper() != normalized:
                 continue
             parent = by_id.get(str(order.get('parent_order_id') or ''))
+            if cls._order_status_str(order) == 'held' and order.get("_unfilled_parent"):
+                continue
             if (cls._order_status_str(order) == 'held' and parent
                 and cls._order_side(parent) == 'sell'
                 and str(parent.get('order_class', '')).lower().split('.')[-1] in {'bracket', 'oto'}
@@ -996,17 +1097,23 @@ class TradingEngine:
                                        "pre_submit_short_capacity", actual_qty=actual,
                                        owned_short_qty=short_owned.get(symbol.upper(), 0.0), intended_qty=intended_qty)
 
-    async def _verify_cover_capacity(self, symbol: str, intended_qty: float, client_order_id: str) -> None:
+    async def _verify_cover_capacity(self, symbol: str, intended_qty: float, client_order_id: str,
+                                     *, strategy_id: str | None = None) -> None:
         """Right before buy-to-cover: never buy more than the actual short (no flip to long)."""
         positions, open_orders, times = await self._fresh_capacity_snapshot("无法取得最新持仓和开放订单，已阻止平空买单提交")
         actual = self._position_qty(positions, symbol)
         reserved = self._reserved_cover_qty(open_orders, symbol, exclude_client_order_id=client_order_id)
         if actual > 1e-6:
             reason = "做空标的出现券商多头持仓，禁止继续买入"
-        elif intended_qty <= 0:
+        elif not math.isfinite(intended_qty) or intended_qty <= 0:
             reason = "待提交平空买单数量无效"
         elif reserved + intended_qty > max(-actual, 0.0) + 1e-6:
             reason = "平空买单与其他开放买单合计超过实际空头"
+        elif (abs(self._ledger_by_symbol(symbol)[1].get(symbol, 0) + actual) > 1e-6
+              or any(row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol)
+              or (strategy_id and (intended_qty > self._owned_short_qty(strategy_id, symbol) + 1e-6
+                                   or not self._control_allows(strategy_id)))):
+            raise AlpacaTransientError("空头归属、保护组或交易状态待核实，暂缓回补")
         else:
             return
         self._raise_short_incident(symbol, reason, positions, open_orders, times, "pre_submit_cover_capacity",
@@ -1051,6 +1158,14 @@ class TradingEngine:
                 )
             )
             newly_active = incident is None or incident.status != "active"
+            if incident is not None and newly_active:
+                db.add(EventLog(user_id=self.user_id, level="info", category="risk",
+                                message=f"{normalized} 历史隔离已归档",
+                                details={"previous": incident.details, "reason": incident.reason,
+                                         "trigger_order_id": incident.trigger_order_id}))
+            if incident is not None and not newly_active and (incident.details or {}).get("destructive"):
+                self._abort_new_orders_for_cycle = True
+                return False
             if incident is None:
                 incident = ExecutionIncident(
                     user_id=self.user_id,
@@ -1064,19 +1179,20 @@ class TradingEngine:
             else:
                 incident.status = "active"
                 incident.reason = reason
-                incident.trigger_order_id = trigger_order_id or incident.trigger_order_id
+                incident.trigger_order_id = trigger_order_id
                 incident.details = details
                 incident.resolved_at = None
                 incident.updated_at = now
-            # Ownership stays intact: containment reduces it only to a broker
-            # quantity confirmed by two independent position reads.
             state = db.scalar(
                 select(EngineState).where(EngineState.user_id == self.user_id)
             )
             if state is not None:
-                state.status = "paused"
-                state.reason = (f"执行安全隔离：{normalized} {reason}" if destructive
-                                else f"{HOLD_REASON_PREFIX}{normalized} {reason}")
+                auto_resume = state.status == "running" or str(state.reason or "").startswith(HOLD_REASON_PREFIX)
+                incident.details = {**details, "auto_resume": auto_resume and not destructive}
+                if auto_resume:
+                    state.status = "paused"
+                    state.reason = (f"执行安全隔离：{normalized} {reason}" if destructive
+                                    else f"{HOLD_REASON_PREFIX}{normalized} {reason}")
             if details.get('snapshot_completed_at'):
                 db.add(EventLog(user_id=self.user_id, level='critical', category='risk',
                                 message=f'{normalized} 执行安全隔离快照：{reason}', details=details))
@@ -1084,37 +1200,39 @@ class TradingEngine:
         self._abort_new_orders_for_cycle = True
         return newly_active
 
-    def _quantpilot_order_identity(
-        self, symbol: str
-    ) -> tuple[set[str], set[str]]:
-        with SessionLocal() as db:
-            records = db.scalars(
-                select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    OrderRecord.symbol == symbol.upper(),
-                    OrderRecord.strategy_id.is_not(None),
-                )
-            ).all()
-        return (
-            {str(record.id) for record in records},
-            {str(record.client_order_id) for record in records},
-        )
+    def _containment_targets(self, symbol: str, positions: list[dict], orders: list[dict]) -> dict[str, dict]:
+        """Keep safe exits. Cancel owned entries and the excess exit groups only."""
+        roles, owners, _ = self._known_order_roles()
+        targets: dict[str, dict] = {}
+        groups = defaultdict(list)
+        for row in orders:
+            if str(row.get("symbol", "")).upper() != symbol or self._order_is_terminal(row):
+                continue
+            key = str(row.get("id") or "")
+            parent = str(row.get("parent_order_id") or "")
+            if not key or (key not in owners and parent not in owners and
+                           roles.get(key) not in {execution_scope.ROLE_CASH_ENTRY, execution_scope.ROLE_CASH_EXIT}):
+                continue
+            role = execution_scope.order_role(row, roles)
+            if execution_scope.cancel_on_halt(role):
+                targets[key] = row
+            else:
+                groups[parent or key].append(row)
+        actual = self._position_qty(positions, symbol)
 
-    def _is_quantpilot_order(
-        self,
-        order: dict[str, Any],
-        local_order_ids: set[str],
-        local_client_ids: set[str],
-    ) -> bool:
-        order_id = str(order.get("id") or "")
-        parent_id = str(order.get("parent_order_id") or "")
-        client_order_id = str(order.get("client_order_id") or "")
-        return bool(
-            client_order_id.startswith("qp-")
-            or order_id in local_order_ids
-            or parent_id in local_order_ids
-            or client_order_id in local_client_ids
-        )
+        def priority(group):
+            return (any(execution_scope.order_role(row, roles) == execution_scope.ROLE_PROTECTIVE
+                        for row in group), str(group[0].get("id")))
+
+        for group in sorted(groups.values(), key=priority):
+            remaining = [row for row in orders if str(row.get("id")) not in targets]
+            if self._order_side(group[0]) == "sell":
+                excess = self._reserved_sell_qty(remaining, symbol) > max(0, actual) + 1e-6
+            else:
+                excess = self._reserved_cover_qty(remaining, symbol) > max(0, -actual) + 1e-6
+            if excess:
+                targets.update({str(row["id"]): row for row in group})
+        return targets
 
     def _audit_long_only_invariants(
         self,
@@ -1172,21 +1290,22 @@ class TradingEngine:
         # The all-orders response can precede executions seen by the fresh reads.
         external_fills: dict[str, str] = {}
         with SessionLocal() as db:
-            for order in self._flatten_orders(orders):
-                record = db.scalar(select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    OrderRecord.id == str(order.get('id') or ''),
-                ))
+            flat = self._flatten_orders(orders)
+            by_id = {record.id: record for record in db.scalars(select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id,
+                OrderRecord.id.in_([str(row["id"]) for row in flat if row.get("id")])
+            ))}
+            for order in flat:
+                record = by_id.get(str(order.get("id") or ""))
                 if record is not None:
                     if (not record.strategy_id and record.side == 'sell'
-                        and not str(record.client_order_id).startswith('qp-sweep-')
-                        and as_float(order.get('filled_qty')) > record.filled_qty
-                        and str(order.get('order_class', '')).lower().split('.')[-1] not in {'bracket', 'oco', 'oto'}):
+                        and record.purpose != execution_scope.ROLE_CASH_EXIT
+                        and as_float(order.get('filled_qty')) > record.filled_qty):
                         external_fills[record.symbol] = record.id
+                    order_state.observe(record, order)
                     self._apply_fill_delta(db, record, order)
-                    if not self._order_is_terminal({'status': record.status}):
-                        record.status = self._order_status_str(order)
-                        record.raw = order
+                    if order.get("legs") and record.strategy_id:
+                        self._register_order_legs(db, record, order)
             db.commit()
         return external_fills
 
@@ -1331,7 +1450,7 @@ class TradingEngine:
         self, recent_orders: list[dict[str, Any]], all_orders_observed_at: str
     ) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
         history: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        persistent: dict[str, str] | None = None
+        self._uncertain_symbols.clear()
         for attempt in range(INVARIANT_SNAPSHOT_ATTEMPTS):
             started_at = datetime.now(timezone.utc).isoformat()
             if attempt:
@@ -1349,6 +1468,11 @@ class TradingEngine:
             # cumulative fill/terminal status from the other broker observation.
             open_orders = [observed_by_id.get(str(order.get('id') or ''), order)
                            for order in open_orders]
+            groups = {order["parent_order_id"] for order in open_orders if order.get("parent_order_id")}
+            open_orders = self._flatten_orders(open_orders + [
+                order for order in observed_orders
+                if order.get("parent_order_id") in groups and as_float(order.get("filled_qty")) > 0
+            ])
             external_fills = self._sync_audit_fills(observed_orders)
             violations = self._audit_long_only_invariants(positions, open_orders)
             violations.update({symbol: 'REST 对账检测到未由 QuantPilot 跟踪的卖出增量'
@@ -1379,41 +1503,54 @@ class TradingEngine:
                 for symbol in hard:
                     details[symbol].pop('kind', None)
                 return hard, details
-            persistent = dict(violations) if persistent is None else {
-                symbol: reason for symbol, reason in violations.items() if symbol in persistent}
-            if not persistent:
+            self._protection_snapshot = self.protection_status(open_orders, positions)
+            self._last_protection_check = datetime.now(timezone.utc)
+            if not violations:
                 return {}, details
             if attempt == INVARIANT_SNAPSHOT_ATTEMPTS - 1:
-                return await self._confirm_with_symbol_positions(persistent, details), details
+                for symbol in violations:
+                    if len(history[symbol]) < INVARIANT_SNAPSHOT_ATTEMPTS:
+                        details[symbol]["kind"] = "snapshot_uncertain"
+                return await self._confirm_with_symbol_positions(violations, details, positions, open_orders), details
             # Caller holds the submission lock: no new orders during ambiguity.
             await asyncio.sleep(INVARIANT_SNAPSHOT_RETRY_DELAYS[attempt])
         raise AssertionError('unreachable')
 
     async def _confirm_with_symbol_positions(
-        self, violations: dict[str, str], details: dict[str, dict[str, Any]]
+        self, violations: dict[str, str], details: dict[str, dict[str, Any]],
+        positions: list[dict], open_orders: list[dict],
     ) -> dict[str, str]:
-        """Re-check each quantity violation against the single-symbol position endpoint."""
-        reader = getattr(self.alpaca, 'get_position_qty', None)
+        """Check every invariant against the independent symbol observation."""
+        reader = getattr(self.alpaca, "get_position_qty", None)
         if reader is None:
+            for symbol, reason in violations.items():
+                if reason == OWNED_EXCEEDS_REASON and not self._position_qty(positions, symbol):
+                    details[symbol].update(kind="snapshot_uncertain", independent_check="not_supported")
             return violations
-        owned_by_symbol, _short = self._ledger_by_symbol()
-        confirmed: dict[str, str] = {}
+        confirmed = {}
         for symbol, reason in violations.items():
             try:
-                symbol_qty = await asyncio.to_thread(reader, symbol)
-            except Exception:
-                confirmed[symbol] = reason
+                quantity = float(await asyncio.to_thread(reader, symbol))
+                if not math.isfinite(quantity):
+                    raise ValueError("invalid position")
+            except Exception as exc:
+                details[symbol].update(kind="snapshot_uncertain", lookup_error=type(exc).__name__)
+                confirmed[symbol] = "单标的持仓暂不可核实，等待对账"
                 continue
-            details[symbol]['symbol_endpoint_qty'] = symbol_qty
-            required = (owned_by_symbol.get(symbol, 0.0) if reason == OWNED_EXCEEDS_REASON
-                        else as_float(details[symbol].get('reserved_sell_qty'))
-                        if reason == RESERVED_EXCEEDS_REASON else None)
-            if required is not None and symbol_qty >= required - 1e-6:
-                await self.log('warning', 'risk',
-                               f'{symbol} 持仓列表读数与单标的持仓不一致（列表 {details[symbol].get("actual_qty")}，'
-                               f'单标的 {symbol_qty}），判定为读取异常，未隔离', details[symbol])
-                continue
-            confirmed[symbol] = reason
+            details[symbol]["symbol_endpoint_qty"] = quantity
+            corrected = [row for row in positions if str(row.get("symbol")).upper() != symbol]
+            corrected.append({"symbol": symbol, "qty": quantity})
+            current = self._audit_long_only_invariants(corrected, open_orders).get(symbol)
+            if current:
+                confirmed[symbol] = current
+                if current in {BROKER_SHORT_REASON, RESERVED_EXCEEDS_REASON}:
+                    details[symbol].pop("kind", None)
+            else:
+                await self.log("warning", "risk",
+                               f"{symbol} 持仓列表与单标的读数冲突，独立核对通过，本轮跳过新增订单",
+                               details[symbol])
+                self._abort_new_orders_for_cycle = True
+                self._uncertain_symbols.add(symbol)
         return confirmed
 
     def _hold_incidents(self) -> list[ExecutionIncident]:
@@ -1431,16 +1568,37 @@ class TradingEngine:
         positions = await self._fresh_positions()
         open_orders = await self._fresh_open_orders()
         confirm_positions = await self._fresh_positions()
+        confirm_orders = await self._fresh_open_orders()
         violations = self._audit_long_only_invariants(positions, open_orders)
-        confirm = self._audit_long_only_invariants(confirm_positions, open_orders)
+        confirm = self._audit_long_only_invariants(confirm_positions, confirm_orders)
+        uncertain = set(self._uncertain_symbols)
+        for held in holds:
+            symbol = held.symbol
+            listed = self._position_qty(positions, symbol)
+            if abs(listed - self._position_qty(confirm_positions, symbol)) > 1e-6:
+                uncertain.add(symbol)
+            reader = getattr(self.alpaca, "get_position_qty", None)
+            if (held.details or {}).get("lookup_error") and reader is None:
+                uncertain.add(symbol)
+            if reader:
+                try:
+                    qty = float(await asyncio.to_thread(reader, symbol))
+                    if not math.isfinite(qty) or abs(qty - listed) > 1e-6:
+                        uncertain.add(symbol)
+                except Exception:
+                    uncertain.add(symbol)
         now = datetime.now(timezone.utc)
         recovered, escalated = [], []
+        recoverable = all((held.details or {}).get("auto_resume", False) for held in holds)
         with SessionLocal() as db:
             for held in holds:
                 incident = db.get(ExecutionIncident, held.id)
+                if not incident or incident.status != "active" or (incident.details or {}).get("destructive"):
+                    continue
                 details = dict(incident.details or {})
                 created = self._payload_datetime(details.get('triggered_at')) or now
-                if incident.symbol not in violations and incident.symbol not in confirm:
+                if (incident.symbol not in violations and incident.symbol not in confirm
+                        and incident.symbol not in uncertain and not self._unsettled_action(db)):
                     incident.status = 'contained'
                     incident.resolved_at = now
                     incident.details = {**details, 'resolution': 'auto_recovered_consistent',
@@ -1450,21 +1608,20 @@ class TradingEngine:
                 elif (now - created).total_seconds() >= OWNERSHIP_LAG_ESCALATE_SECONDS:
                     incident.reason = f"{OWNERSHIP_LAG_REASON}超过{OWNERSHIP_LAG_ESCALATE_SECONDS // 60}分钟，转为安全隔离"
                     incident.details = {**details, 'destructive': True, 'escalated_at': now.isoformat(),
-                                        'snapshot_completed_at': None}
-                    db.query(StrategyPosition).filter(
-                        StrategyPosition.user_id == self.user_id,
-                        StrategyPosition.symbol == incident.symbol,
-                    ).update({StrategyPosition.qty: 0.0})
+                                        'auto_resume': False}
                     escalated.append(incident.symbol)
+            db.flush()
             state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
             remaining = db.scalar(select(ExecutionIncident.id).where(
                 ExecutionIncident.user_id == self.user_id, ExecutionIncident.status == 'active'))
-            resumed = bool(recovered and remaining is None and state is not None and state.status == 'paused'
+            unresolved = self._unsettled_action(db)
+            resumed = bool(recovered and recoverable and remaining is None and not violations and not confirm
+                           and not unresolved and state is not None and state.status == 'paused'
                            and str(state.reason or '').startswith(HOLD_REASON_PREFIX))
             if resumed:
                 state.status = 'running'
                 state.reason = '执行安全核对通过：券商持仓已与策略归属一致，自动恢复'
-            elif escalated and state is not None:
+            elif escalated and state is not None and str(state.reason or "").startswith(HOLD_REASON_PREFIX):
                 state.reason = f"执行安全隔离：{'、'.join(escalated)} 持仓长时间与策略归属不一致"
             db.commit()
         for symbol in recovered:
@@ -1514,48 +1671,51 @@ class TradingEngine:
                 db.commit()
             if snapshot_error:
                 return False
+            target_map = {}
             for symbol in symbols:
-                local_order_ids, local_client_ids = self._quantpilot_order_identity(
-                    symbol
-                )
-                for order in open_orders:
-                    if str(order.get("symbol", "")).upper() != symbol:
-                        continue
-                    if not self._is_quantpilot_order(
-                        order, local_order_ids, local_client_ids
-                    ):
-                        continue
-                    order_id = str(order.get("id") or "")
-                    if not order_id or self._order_is_terminal(order):
-                        continue
+                reader = getattr(self.alpaca, "get_position_qty", None)
+                if reader:
                     try:
-                        await asyncio.to_thread(self.alpaca.cancel_order, order_id)
+                        qty = float(await asyncio.to_thread(reader, symbol))
+                        if not math.isfinite(qty) or abs(qty - self._position_qty(positions, symbol)) > 1e-6:
+                            return False
                     except Exception:
-                        # A fresh snapshot below resolves response-loss ambiguity.
-                        pass
+                        return False
+                target_map[symbol] = self._containment_targets(symbol, positions, open_orders)
+            # Remember exact targets before a cancel. Missing from the next open
+            # list does not mean that an order was cancelled.
+            with SessionLocal() as db:
+                for symbol, targets in target_map.items():
+                    incident = db.scalar(select(ExecutionIncident).where(
+                        ExecutionIncident.user_id == self.user_id, ExecutionIncident.symbol == symbol))
+                    previous = (incident.details or {}).get("containment_targets") or {}
+                    saved = {**previous, **{key: {field: row.get(field) for field in
+                             ("id", "side", "symbol", "qty", "filled_qty")} for key, row in targets.items()}}
+                    incident.details = {**(incident.details or {}), "containment_targets": saved}
+                    target_map[symbol] = saved
+                db.commit()
+            for row in open_orders:
+                symbol, key = str(row.get("symbol", "")).upper(), str(row.get("id") or "")
+                if key in target_map.get(symbol, {}) and not self._order_is_terminal(row):
+                    try:
+                        await asyncio.to_thread(self.alpaca.cancel_order, key)
+                    except Exception:
+                        pass  # settle by exact identity below
             try:
                 fresh_open_orders = await self._fresh_open_orders()
+                pending = set()
+                for symbol, targets in target_map.items():
+                    _, unknown = await self._confirmed_terminals(set(targets), fresh_open_orders, targets)
+                    if unknown:
+                        pending.add(symbol)
                 fresh_positions = await self._fresh_positions()
             except Exception:
                 return False
-            adjustments = await self._reconcile_excess_ownership(symbols, fresh_positions)
+            adjustments = await self._reconcile_excess_ownership(symbols, fresh_positions, positions)
+            unresolved = self._audit_long_only_invariants(fresh_positions, fresh_open_orders)
             with SessionLocal() as db:
                 for symbol in symbols:
-                    open_sell_qty = self._reserved_sell_qty(
-                        fresh_open_orders, symbol
-                    )
-                    actual_qty = self._position_qty(fresh_positions, symbol)
-                    local_order_ids, local_client_ids = (
-                        self._quantpilot_order_identity(symbol)
-                    )
-                    qp_open = any(
-                        str(order.get("symbol", "")).upper() == symbol
-                        and not self._order_is_terminal(order)
-                        and self._is_quantpilot_order(
-                            order, local_order_ids, local_client_ids
-                        )
-                        for order in fresh_open_orders
-                    )
+                    unsafe_orders = self._containment_targets(symbol, fresh_positions, fresh_open_orders)
                     incident = db.scalar(
                         select(ExecutionIncident).where(
                             ExecutionIncident.user_id == self.user_id,
@@ -1564,9 +1724,8 @@ class TradingEngine:
                     )
                     if (
                         incident is not None
-                        and actual_qty >= -1e-6
-                        and open_sell_qty <= 1e-6
-                        and not qp_open
+                        and symbol not in unresolved
+                        and symbol not in pending and not unsafe_orders and not self._unsettled_action(db)
                     ):
                         incident.status = "contained"
                         incident.resolved_at = datetime.now(timezone.utc)
@@ -1584,6 +1743,187 @@ class TradingEngine:
                 f"{symbol} 执行安全隔离已解除，可由用户确认后重新启动引擎",
             )
         return not self._active_incident_symbols()
+
+    async def portfolio_snapshot(self) -> dict:
+        from .portfolio import build_portfolio
+
+        def load():
+            with SessionLocal() as db:
+                return build_portfolio(self.alpaca, db, self.user_id, include_raw=True)
+
+        async def fetch():
+            snapshot = await asyncio.to_thread(load)
+            if snapshot["status"] == "ok":
+                orders = await self._with_held_sibling_legs(snapshot["_raw"]["orders"])
+                snapshot["protection"] = self.protection_status(orders, snapshot["positions"])
+                if self._portfolio_task is asyncio.current_task():
+                    self._protection_snapshot = snapshot["protection"]
+                    self._last_protection_check = snapshot["as_of"]
+                names = {owner["strategy_id"]: owner["strategy_name"] for position in snapshot["positions"]
+                         for owner in position["owners"]}
+                for row in snapshot["protection"]:
+                    row["strategy_name"] = names.get(row["strategy_id"])
+                current_ids = {str(item.get("id")) for item in orders if execution_scope.is_open(item)}
+                raw_orders = {row["id"]: row for row in snapshot["orders"] if row["id"] in current_ids}
+                roles, owners, _ = self._known_order_roles(orders)
+                for order in orders:
+                    if not execution_scope.is_open(order):
+                        continue
+                    order_id = str(order.get("id", ""))
+                    parent_id = order.get("parent_order_id")
+                    owner = owners.get(order_id) or owners.get(str(parent_id))
+                    row = raw_orders.setdefault(order_id, {})
+                    row.update({key: order.get(key) for key in ("id", "symbol", "side", "status", "type", "qty",
+                               "filled_qty", "limit_price", "stop_price", "submitted_at") if order.get(key) is not None})
+                    row.update(parent_order_id=parent_id, strategy_name=names.get(owner, row.get("strategy_name")),
+                               purpose=execution_scope.order_role(order, roles))
+                snapshot["orders"] = list(raw_orders.values())
+            snapshot.pop("_raw", None)
+            return snapshot
+
+        if self._portfolio_task is None or (self._portfolio_task.done() and self._monotonic() >= self._portfolio_expires):
+            self._portfolio_expires = self._monotonic() + 4
+            self._portfolio_task = asyncio.create_task(fetch())
+        task = self._portfolio_task
+        try:
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=10)
+            if task is not self._portfolio_task:
+                raise RuntimeError("账户已改变")
+            return result
+        except Exception as exc:
+            return {"status": "unavailable", "as_of": datetime.now(timezone.utc),
+                    "source": getattr(self.alpaca, "broker_name", "alpaca"),
+                    "paper": bool(getattr(self.alpaca, "paper", True)), "checks": [],
+                    "errors": [f"账户快照暂不可用：{type(exc).__name__}"]}
+
+    def _control_allows(self, strategy_id: str | None = None, version: int | None = None) -> bool:
+        with SessionLocal() as db:
+            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+            if not state or state.status != "running" or db.scalar(select(ExecutionIncident.id).where(
+                    ExecutionIncident.user_id == self.user_id, ExecutionIncident.status == "active")):
+                return False
+            if strategy_id:
+                strategy = db.get(Strategy, strategy_id)
+                if (not strategy or strategy.owner_user_id != self.user_id or not strategy.enabled
+                        or (version is not None and strategy.version != version)):
+                    return False
+        return True
+
+    def _bind_auxiliary(self, client_id: str, order: dict) -> None:
+        with SessionLocal() as db:
+            intent = db.get(AuxiliaryIntent, client_id)
+            if (not intent or intent.user_id != self.user_id
+                    or intent.account_scope != order_state.account_scope(self.alpaca)):
+                raise ValueError("待对账委托与当前券商账户不符")
+            record = auxiliary.bind(db, intent, order)
+            self._apply_fill_delta(db, record, order)
+            self._register_order_legs(db, record, order)
+            db.commit()
+
+    async def _recover_auxiliary(self, orders: list[dict]) -> None:
+        with SessionLocal() as db:
+            pending = auxiliary.pending(db, self.user_id)
+        by_client = {str(order.get("client_order_id")): order for order in orders}
+        for intent in pending:
+            if intent.account_scope != order_state.account_scope(self.alpaca):
+                continue
+            order = by_client.get(intent.client_order_id)
+            if order is None:
+                order = await asyncio.to_thread(self.alpaca.get_order_by_client_id, intent.client_order_id)
+            if order:
+                self._bind_auxiliary(intent.client_order_id, order)
+
+    async def _post_auxiliary(self, intent: AuxiliaryIntent, submit, *args, **kwargs) -> dict | None:
+        received = False
+        try:
+            order = await asyncio.to_thread(submit, *args, **kwargs)
+            received = True
+            self._bind_auxiliary(intent.client_order_id, order)
+            return order
+        except Exception as exc:
+            rejected = (not received and isinstance(exc, AlpacaServiceError)
+                        and not isinstance(exc, (AlpacaTransientError, AlpacaAmbiguousOrderError))
+                        and AlpacaService._http_status(exc) in {400, 401, 403, 422})
+            message = str(exc)[:200] if rejected else type(exc).__name__
+            with SessionLocal() as db:
+                stored = db.get(AuxiliaryIntent, intent.client_order_id)
+                if rejected:
+                    stored.status = "rejected"
+                stored.details = {**stored.details, "last_error": message}
+                db.commit()
+            await self.log("warning", "risk",
+                           f"{intent.symbol} 券商明确拒绝委托，{message}" if rejected else
+                           f"{intent.symbol} 委托结果待核，已禁止重复提交",
+                           {"client_order_id": intent.client_order_id, "error": message, "purpose": intent.purpose})
+            return None
+
+    def protection_status(self, orders: list[dict], positions: list[dict]) -> list[dict]:
+        orders = self._flatten_orders(orders)
+        roles, owners, configured = self._known_order_roles(orders)
+        actual = {str(position["symbol"]).upper(): as_float(position.get("qty")) for position in positions}
+        rows = execution_scope.protection_coverage(
+            self._ledger_snapshot(), orders, roles, owners, configured, positions=actual)
+        if not rows:
+            return []
+        scope = order_state.account_scope(self.alpaca)
+        with SessionLocal() as db:
+            review = db.scalars(select(AuxiliaryIntent).where(
+                AuxiliaryIntent.user_id == self.user_id, AuxiliaryIntent.account_scope == scope,
+                AuxiliaryIntent.purpose == execution_scope.ROLE_PROTECTIVE,
+                AuxiliaryIntent.status.in_([auxiliary.REVIEW, auxiliary.UNCONFIRMED])
+            ).order_by(AuxiliaryIntent.created_at.desc())).all()
+            review_by_owner = {}
+            for item in review:
+                key = (item.strategy_id, item.symbol)
+                review_by_owner.setdefault(key, item)
+        for row in rows:
+            key = (row["strategy_id"], row["symbol"])
+            notice = self._protection_notices.get(key)
+            pending = review_by_owner.get(key)
+            if pending and row["status"] in execution_scope.COVERAGE_PROBLEMS:
+                params = pending.details or {}
+                crossed = pending.status == auxiliary.REVIEW
+                row.update(quote_at=params.get("quote_at"), bid=params.get("bid"), review_required=crossed,
+                           stop_price=params.get("stop_price"), take_price=params.get("take_price"),
+                           message=(f"曾越过原保护区间 {params.get('stop_price')}–{params.get('take_price')}，"
+                                    "需人工核对，禁止自动重新挂单" if crossed else "保护委托回报待核，禁止重复提交"))
+                continue
+            if notice and row["status"] in execution_scope.COVERAGE_PROBLEMS:
+                row["message"] = notice["message"]
+                row["stop_price"] = notice.get("stop_price")
+                row["take_price"] = notice.get("take_price")
+        return rows
+
+    def _entry_freeze(self, symbol: str, orders: list[dict], positions: list[dict]) -> str:
+        if self.account_snapshot_issue:
+            return self.account_snapshot_issue
+        if self.last_reconciliation_error:
+            return "最近一次对账未成功，暂停新增风险"
+        if symbol in self._uncertain_symbols:
+            return "持仓快照冲突，暂停该标的新增风险"
+        with SessionLocal() as db:
+            if self._unsettled_action(db):
+                return "有委托或处置结果待核，暂停新增风险"
+            if self._task is not None:
+                state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+                issue = self.reconciliation_gate(state, datetime.now(timezone.utc))
+                if issue:
+                    return issue
+        for row in self.protection_status(orders, positions):
+            if row["symbol"] == symbol and row["status"] in execution_scope.COVERAGE_PROBLEMS:
+                return row.get("message") or f"{symbol} 持仓保护不足或尚未核实，暂停新增风险"
+        return ""
+
+    def reconciliation_gate(self, state: EngineState | None, now: datetime) -> str:
+        """The scheduler and the authenticated monitor must agree on stale reads."""
+        heartbeat = order_state.parse_time(state.last_heartbeat) if state else None
+        if not heartbeat or not -5 <= (now - heartbeat).total_seconds() <= max(
+                120, self.settings.quote_interval_seconds * 3):
+            return "心跳缺失或滞后"
+        last = order_state.parse_time(self.last_reconciled_at)
+        if self.last_reconciliation_error or not last or not -5 <= (now - last).total_seconds() <= 180:
+            return "对账失败或尚未取得近期对账结果"
+        return ""
 
     async def repair_missing_protection(self) -> list[dict[str, Any]]:
         """Re-arm a GTC stop/take OCO for long strategy positions that lost both legs.
@@ -1612,10 +1952,10 @@ class TradingEngine:
                 definition = RuleDefinition.model_validate(strategy.definition) if strategy else None
             except Exception:
                 definition = None
-            if (definition is None or definition.is_short or definition.is_option
+            if (definition is None or not strategy.enabled or definition.is_short or definition.is_option
                     or definition.order.stop_loss is None or definition.order.take_profit is None):
                 continue
-            candidates.append((strategy_id, symbol, qty, definition))
+            candidates.append((strategy_id, symbol, qty, definition, strategy.version))
         if not candidates:
             return []
         clock = await asyncio.to_thread(self.alpaca.get_clock)
@@ -1623,13 +1963,18 @@ class TradingEngine:
             return []
         results: list[dict[str, Any]] = []
         async with self._order_submission_lock:
-            roles, owners, _configured = self._known_order_roles()
-            open_orders = await self._with_held_sibling_legs(await self._fresh_open_orders())
+            open_orders = await self._fresh_open_orders()
+            roles, owners, _configured = self._known_order_roles(open_orders)
             positions = await self._fresh_positions()
-            for strategy_id, symbol, qty, definition in candidates:
+            for strategy_id, symbol, qty, definition, version in candidates:
+                key = (strategy_id, symbol)
+                self._protection_notices.pop(key, None)
+                if symbol in self._uncertain_symbols or not self._control_allows(strategy_id, version):
+                    continue
                 outcome = await self._repair_one_protection(
-                    strategy_id, symbol, qty, definition, open_orders, positions, roles, owners)
+                    strategy_id, symbol, qty, definition, open_orders, positions, roles, owners, version)
                 if outcome:
+                    self._protection_notices[key] = outcome
                     results.append(outcome)
         for outcome in results:
             level = "info" if outcome["status"] == "submitted" else "warning"
@@ -1643,116 +1988,204 @@ class TradingEngine:
         return results
 
     async def _repair_one_protection(self, strategy_id, symbol, qty, definition, open_orders, positions,
-                                     roles, owners) -> dict[str, Any] | None:
+                                     roles, owners, version) -> dict[str, Any] | None:
         base = {"strategy_id": strategy_id, "symbol": symbol, "qty": qty}
+
+        def skip(message: str, **details) -> dict:
+            return {**base, **details, "status": "skipped", "message": f"{symbol} {message}"}
+
         live = [order for order in open_orders if execution_scope.is_open(order)
                 and str(order.get("symbol") or "").upper() == symbol]
         mine = [order for order in live
                 if owners.get(str(order.get("id") or "")) == strategy_id
                 or owners.get(str(order.get("parent_order_id") or "")) == strategy_id]
-        if any(execution_scope.order_role(order, roles) != execution_scope.ROLE_PROTECTIVE for order in mine):
-            return None  # an entry or exit of this strategy is still working
-        if mine:
-            return None  # some protection exists; never stack a second OCO on it
-        if self._has_pending_reconciliation(strategy_id, symbol):
+        if mine or self._has_pending_reconciliation(strategy_id, symbol):
             return None
+        if any(order.get("_group_unknown") for order in live):
+            return skip("保护订单组信息不完整，等待券商确认")
+        account = order_state.account_scope(self.alpaca)
         with SessionLocal() as db:
-            entries = db.scalars(select(OrderRecord).where(
-                OrderRecord.user_id == self.user_id, OrderRecord.strategy_id == strategy_id,
-                OrderRecord.symbol == symbol, OrderRecord.side == "buy", OrderRecord.filled_qty > 0,
-            ).order_by(OrderRecord.submitted_at.desc())).all()
-            entry = next((row for row in entries if not (row.raw or {}).get("parent_order_id")
-                          and as_float(row.filled_avg_price) > 0), None)
-            generation = len(db.scalars(select(OrderRecord.id).where(
-                OrderRecord.user_id == self.user_id, OrderRecord.strategy_id == strategy_id,
-                OrderRecord.symbol == symbol, OrderRecord.client_order_id.like("qp-p-%"))).all())
-        if entry is None:
-            return {**base, "status": "skipped", "message": f"{symbol} 持仓缺少止损保护，但找不到开仓成交价，未补挂"}
-        reference = as_float(entry.filled_avg_price)
-        atr_values = {}
-        for name, guard in (("stop", definition.order.stop_loss), ("take", definition.order.take_profit)):
-            if guard.mode == "atr":
-                frame = (await asyncio.to_thread(self.alpaca.recent_bars, [symbol], definition.timeframe,
-                                                 max(60, guard.atr_period * 3))).get(symbol)
-                atr_values[name] = latest_atr(frame, guard.atr_period) if frame is not None and not frame.empty else None
-        stop = self._guard_price(reference, definition.order.stop_loss, atr_values.get("stop"), False)
-        take = self._guard_price(reference, definition.order.take_profit, atr_values.get("take"), True)
-        if stop is None or take is None:
-            return {**base, "status": "skipped", "message": f"{symbol} 保护价所需 ATR 数据不足，暂未补挂"}
-        quotes = await asyncio.to_thread(self.alpaca.get_latest_quotes, [symbol])
-        bid = as_float((quotes.get(symbol) or {}).get("bid_price"))
-        if bid <= 0 or bid <= stop:
-            return {**base, "status": "skipped", "stop_price": stop, "bid": bid,
-                    "message": f"{symbol} 现价 {bid:g} 已不高于止损价 {stop:g}，未补挂保护单，等待策略离场或人工处理"}
-        actual = self._position_qty(positions, symbol)
-        reserved = self._reserved_sell_qty(open_orders, symbol)
-        if reserved + qty > max(actual, 0.0) + 1e-6:
-            return {**base, "status": "skipped", "broker_qty": actual, "reserved_sell_qty": reserved,
-                    "message": f"{symbol} 券商持仓不足以挂保护单（持仓 {actual:g}，已挂卖单 {reserved:g}），未补挂"}
-        digest = hashlib.sha256(f"{self.user_id}:{strategy_id}:{symbol}:{entry.id}:{generation}".encode()).hexdigest()[:40]
-        client_order_id = f"qp-p-{digest}"
-        order = await asyncio.to_thread(self.alpaca.get_order_by_client_id, client_order_id)
-        if order is None:
-            order = await asyncio.to_thread(
-                self.alpaca.submit_protection_order, symbol, qty, stop, take, client_order_id)
-        with SessionLocal() as db:
-            record = db.get(OrderRecord, str(order.get("id")))
-            if record is None:
-                record = OrderRecord(id=str(order.get("id")), user_id=self.user_id, client_order_id=client_order_id,
-                                     strategy_id=strategy_id, signal_id=entry.signal_id, symbol=symbol, side="sell",
-                                     order_type=str(order.get("type") or "limit"), qty=qty,
-                                     status=self._order_status_str(order), filled_qty=0.0, raw=order)
-                db.add(record)
-                db.flush()
-            self._register_order_legs(db, record, order)
-            db.commit()
-        return {**base, "status": "submitted", "stop_price": stop, "take_price": take, "order_id": str(order.get("id")),
-                "message": f"{symbol} 持仓止损止盈已失效，已补挂 GTC 保护单 {qty:g} 股（止损 {stop:g} / 止盈 {take:g}）"}
+            if auxiliary.pending(db, self.user_id):
+                return skip("存在结果未确认的委托，暂缓补挂")
+            lots = auxiliary.remaining_lots(db, self.user_id, strategy_id, symbol, account, qty)
+            if not lots or abs(sum(lot.quantity for lot in lots) - qty) > 1e-6:
+                return skip("未能按开仓批次核对剩余数量，请核对归属")
+            risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+            max_age = risk.stale_data_seconds if risk else 900
+            working = db.scalars(select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id, OrderRecord.symbol == symbol,
+                OrderRecord.side == "sell", OrderRecord.strategy_id.is_not(None),
+                OrderRecord.status.not_in(TERMINAL_ORDER_STATUSES))).all()
+            if any(record.id not in {str(order.get("id")) for order in live} for record in working):
+                return skip("有本地未结卖单未出现在开放列表，等待逐单确认")
+        if self._position_qty(positions, symbol) < qty - 1e-6:
+            return skip("券商可核实持仓不足，未补挂")
+        prepared = []
+        for lot in lots:
+            entry = lot.entry
+            if (not entry.signal_id or not entry.filled_avg_price or entry.filled_avg_price <= 0
+                    or not float(lot.quantity).is_integer()):
+                return skip("批次成交价、信号或整股数量无法核实")
+            stop, take = lot.stop, lot.take
+            lookup = getattr(self.alpaca, "get_order_by_id", None)
+            if lookup:
+                remote = await asyncio.to_thread(lookup, entry.id)
+                if (not remote or str(remote.get("id")) != entry.id or remote.get("symbol") != symbol
+                        or not self._order_is_terminal(remote)
+                        or abs(as_float(remote.get("filled_qty")) - entry.filled_qty) > 1e-6):
+                    return skip("原始买单或成交数量未确认")
+                legs = remote.get("legs") or []
+                if (len(legs) != 2 or any(not leg.get("id")
+                        or not order_state.terminal_observation(leg, str(leg["id"]), {"symbol": symbol, "side": "sell"})
+                        for leg in legs)):
+                    return skip("原始保护腿尚未全部核实，等待对账")
+                original_stop = next((leg.get("stop_price") for leg in legs if leg.get("stop_price")), None)
+                original_take = next((leg.get("limit_price") for leg in legs if not leg.get("stop_price")), None)
+                # The broker's original bracket is authoritative. A later strategy edit
+                # or a new ATR sample must not silently widen these prices.
+                stop, take = original_stop or stop, original_take or take
+                with SessionLocal() as db:
+                    parent = db.get(OrderRecord, entry.id)
+                    self._register_order_legs(db, parent, remote)
+                    db.commit()
+                if any(as_float(leg.get("filled_qty")) > 0 for leg in legs):
+                    with SessionLocal() as db:
+                        for leg in legs:
+                            local = db.get(OrderRecord, str(leg["id"]))
+                            if (local is None or local.user_id != self.user_id or local.strategy_id != strategy_id
+                                    or abs(local.filled_qty - as_float(leg.get("filled_qty"))) > 1e-6):
+                                return skip("原保护成交待核对")
+                if abs(self._owned_qty(strategy_id, symbol) - qty) > 1e-6:
+                    return skip("原保护腿有新增成交，等待下一次核对")
+            else:
+                stop = stop or self._guard_price(entry.filled_avg_price, definition.order.stop_loss, None, False)
+                take = take or self._guard_price(entry.filled_avg_price, definition.order.take_profit, None, True)
+            if not (0 < as_float(stop) < entry.filled_avg_price < as_float(take) < math.inf):
+                return skip("原始保护价格不完整，等待人工核对")
+            with SessionLocal() as db:
+                prior = db.scalars(select(AuxiliaryIntent).where(
+                    AuxiliaryIntent.user_id == self.user_id, AuxiliaryIntent.account_scope == account,
+                    AuxiliaryIntent.strategy_id == strategy_id, AuxiliaryIntent.symbol == symbol,
+                    AuxiliaryIntent.signal_id == entry.signal_id,
+                    AuxiliaryIntent.purpose == execution_scope.ROLE_PROTECTIVE)).all()
+                for intent in prior:
+                    record = db.get(OrderRecord, intent.order_id) if intent.order_id else None
+                    if (not record or record.status not in {"expired", "canceled", "cancelled"}
+                            or record.filled_qty or intent.status == auxiliary.REVIEW):
+                        return skip("已有保护委托或价格越界记录，等待核实", stop_price=stop, take_price=take)
+            client_id = auxiliary.client_key("qp-p-", self.user_id, account, strategy_id, symbol,
+                                             entry.id, len(prior))
+            prepared.append((lot, float(stop), float(take), client_id))
+        submitted = []
+        for lot, stop, take, client_id in prepared:
+            snapshot = await self._fresh_open_orders()
+            positions = await self._fresh_positions()
+            current = self._flatten_orders([*snapshot, *open_orders])
+            actual = self._position_qty(positions, symbol)
+            reserved = self._reserved_sell_qty(current, symbol)
+            if (actual + 1e-6 < reserved + lot.quantity
+                    or self._audit_long_only_invariants(positions, current).get(symbol)):
+                return skip("券商持仓不足以覆盖其他卖单和本次保护", broker_qty=actual, reserved_sell_qty=reserved)
+            if any(order.get("_group_unknown") for order in current if order.get("symbol") == symbol):
+                return skip("存在未确认的保护订单组")
+            existing = await asyncio.to_thread(self.alpaca.get_order_by_client_id, client_id)
+            quotes = await asyncio.to_thread(self.alpaca.get_latest_quotes, [symbol])
+            quote = quotes.get(symbol) or {}
+            bid = as_float(quote.get("bid_price") or quote.get("bp"))
+            timestamp = self._payload_datetime(quote.get("timestamp") or quote.get("t"))
+            ask = as_float(quote.get("ask_price") or quote.get("ap"), math.nan)
+            if (not timestamp or not -2 <= (datetime.now(timezone.utc) - timestamp).total_seconds() <= min(60, max_age)
+                    or not math.isfinite(bid) or bid <= 0 or not math.isfinite(ask) or ask < bid):
+                return skip("最新报价无效或过期，未补挂")
+            # A fill may race the client-id lookup or quote request.
+            if not existing:
+                after_orders = self._flatten_orders([*await self._fresh_open_orders(), *open_orders])
+                after_positions = await self._fresh_positions()
+                after_qty = self._position_qty(after_positions, symbol)
+                if (abs(after_qty - actual) > 1e-6 or self._reserved_sell_qty(after_orders, symbol) != reserved
+                        or self._audit_long_only_invariants(after_positions, after_orders).get(symbol)
+                        or any(row.get("_group_unknown") for row in after_orders if row.get("symbol") == symbol)
+                        or (datetime.now(timezone.utc) - timestamp).total_seconds() > min(60, max_age)):
+                    return skip("等待报价期间持仓、保护数量或报价时效有变化，暂停补挂")
+            if (not self._control_allows(strategy_id, version)
+                    or not self._accepting_new_orders(self._alpaca_connection_status())
+                    or account != order_state.account_scope(self.alpaca)
+                    or self._has_pending_reconciliation(strategy_id, symbol)
+                    or abs(self._owned_qty(strategy_id, symbol) - qty) > 1e-6):
+                return skip("引擎、策略或持仓已变化，等待下次核对")
+            # Validate all remaining lots before sending even the first order.
+            crossed = next((item for item in prepared if not item[1] < bid < item[2]), None)
+            review = not existing and crossed is not None
+            if review:
+                lot, stop, take, client_id = crossed
+            params = {"stop_price": stop, "take_price": take, "bid": bid, "ask": ask,
+                      "quote_at": timestamp.isoformat(), "entry_id": lot.entry.id}
+            with SessionLocal() as db:
+                intent = auxiliary.reserve(db, client_id=client_id, user_id=self.user_id, account=account,
+                                           strategy_id=strategy_id, signal_id=lot.entry.signal_id,
+                                           symbol=symbol, qty=lot.quantity, purpose=execution_scope.ROLE_PROTECTIVE,
+                                           details=params, status=auxiliary.REVIEW if review else auxiliary.UNCONFIRMED)
+            if review:
+                reason = "不高于止损价" if bid <= stop else "不低于止盈价"
+                return skip(f"买价 {bid:g} {reason}，原保护区间 {stop:g}–{take:g}，需人工核对", **params)
+            if existing:
+                self._bind_auxiliary(client_id, existing)
+                order = existing
+            else:
+                order = await self._post_auxiliary(intent, self.alpaca.submit_protection_order,
+                                                   symbol, lot.quantity, stop, take, client_id)
+            if not order or not execution_scope.is_open(order):
+                return skip("保护委托待核实，禁止重复发送", **params)
+            open_orders.extend(self._flatten_orders([order]))
+            submitted.append(str(order["id"]))
+        return {**base, "status": "submitted", "order_ids": submitted,
+                "message": f"{symbol} 已按 {len(submitted)} 个批次请求 GTC 保护，等待券商核实"}
 
     async def _reconcile_excess_ownership(
-        self, symbols: list[str], positions: list[dict[str, Any]]
+        self, symbols: list[str], positions: list[dict[str, Any]], previous: list[dict[str, Any]]
     ) -> dict[str, dict[str, Any]]:
-        """Reduce long ownership to the broker quantity, only when two reads agree.
-
-        The newest ownership rows are reduced first. Nothing changes when the
-        single-symbol endpoint disagrees with the position list.
-        """
-        reader = getattr(self.alpaca, 'get_position_qty', None)
-        adjustments: dict[str, dict[str, Any]] = {}
+        """Allow only an exactly matched external sell against a single owner."""
+        adjustments = {}
+        reader = getattr(self.alpaca, "get_position_qty", None)
         for symbol in symbols:
-            listed = max(0.0, self._position_qty(positions, symbol))
-            with SessionLocal() as db:
-                rows = db.scalars(select(StrategyPosition).where(
-                    StrategyPosition.user_id == self.user_id,
-                    StrategyPosition.symbol == symbol,
-                    StrategyPosition.qty > 0,
-                ).order_by(StrategyPosition.updated_at.desc())).all()
-                owned = sum(row.qty for row in rows)
-                if owned <= listed + 1e-6:
+            listed = self._position_qty(positions, symbol)
+            if listed < 0 or abs(self._position_qty(previous, symbol) - listed) > 1e-6:
+                continue
+            if reader:
+                try:
+                    confirmed = float(await asyncio.to_thread(reader, symbol))
+                except Exception:
                     continue
-                if reader is not None:
-                    try:
-                        confirmed = max(0.0, await asyncio.to_thread(reader, symbol))
-                    except Exception:
-                        continue
-                    if abs(confirmed - listed) > 1e-6:
-                        continue
-                excess = owned - listed
-                before = {row.strategy_id: row.qty for row in rows}
-                for row in rows:
-                    cut = min(row.qty, excess)
-                    row.qty -= cut
-                    excess -= cut
-                    if row.qty <= 1e-9:
-                        row.qty = 0.0
-                        row.entry_count = 0
-                    if excess <= 1e-9:
-                        break
-                after = {row.strategy_id: row.qty for row in rows}
+                if not math.isfinite(confirmed) or abs(confirmed - listed) > 1e-6:
+                    continue
+            with SessionLocal() as db:
+                incident = db.scalar(select(ExecutionIncident).where(
+                    ExecutionIncident.user_id == self.user_id, ExecutionIncident.symbol == symbol,
+                    ExecutionIncident.status == "active"))
+                if not incident or not incident.trigger_order_id:
+                    continue
+                external = db.get(OrderRecord, incident.trigger_order_id)
+                if (not external or external.user_id != self.user_id or external.strategy_id
+                        or external.account_scope != order_state.account_scope(self.alpaca)
+                        or external.symbol != symbol or external.side != "sell" or external.filled_qty <= 0
+                        or not self._order_is_terminal({"status": external.status})):
+                    continue
+                rows = db.scalars(select(StrategyPosition).where(
+                    StrategyPosition.user_id == self.user_id, StrategyPosition.symbol == symbol,
+                    StrategyPosition.qty > 0)).all()
+                if len(rows) != 1 or abs(rows[0].qty - listed - external.filled_qty) > 1e-6:
+                    continue
+                row = rows[0]
+                adjustments[symbol] = {"broker_qty": listed, "owned_before": {row.strategy_id: row.qty},
+                                       "owned_after": {row.strategy_id: listed}, "order_id": external.id}
+                row.qty = listed
+                if not listed:
+                    row.entry_count = 0
+                incident.details = {**(incident.details or {}), "ledger_adjustment": adjustments[symbol]}
+                db.add(EventLog(user_id=self.user_id, level="warning", category="risk",
+                                message=f"{symbol} 已按外部卖出成交核对唯一策略剩余归属",
+                                details=adjustments[symbol]))
                 db.commit()
-            adjustments[symbol] = {"broker_qty": listed, "owned_before": before, "owned_after": after}
-            await self.log('warning', 'risk', f'{symbol} 策略归属已按两次确认的券商持仓 {listed:g} 股下调',
-                           adjustments[symbol])
         return adjustments
 
     async def _cancel_strategy_symbol_orders(
@@ -1762,15 +2195,14 @@ class TradingEngine:
         open_orders: list[dict[str, Any]] | None = None,
     ) -> None:
         with SessionLocal() as db:
-            own_order_ids = set(
-                db.scalars(
-                    select(OrderRecord.id).where(
-                        OrderRecord.user_id == self.user_id,
-                        OrderRecord.strategy_id == strategy_id,
-                        OrderRecord.symbol == symbol,
-                    )
-                ).all()
-            )
+            records = db.scalars(select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id, OrderRecord.strategy_id == strategy_id,
+                OrderRecord.symbol == symbol,
+                (OrderRecord.account_scope == order_state.account_scope(self.alpaca)) | OrderRecord.account_scope.is_(None),
+            )).all()
+        own_order_ids = {record.id for record in records}
+        to_confirm = {record.id for record in records
+                      if not self._order_is_terminal({"status": record.status})}
         current = await self._fresh_open_orders()
         if open_orders is None:
             open_orders = current
@@ -1782,9 +2214,10 @@ class TradingEngine:
                        (str(order.get('id') or '') in own_order_ids or
                         str(order.get('parent_order_id') or '') in own_order_ids)]
             if not targets:
-                return
+                break
             for order in targets:
                 order_id = str(order.get('id') or '')
+                to_confirm.add(order_id)
                 try:
                     await asyncio.to_thread(self.alpaca.cancel_order, order_id)
                 except Exception as exc:
@@ -1799,6 +2232,11 @@ class TradingEngine:
                        str(order.get('parent_order_id') or '') in own_order_ids)]
         if still_open:
             raise StrategyOrderCancellationError(still_open)
+        expected = {record.id: {"symbol": symbol, "side": record.side, "qty": record.qty,
+                                "filled_qty": record.filled_qty} for record in records if record.id in to_confirm}
+        _, unknown = await self._confirmed_terminals(to_confirm, current, expected)
+        if unknown:
+            raise StrategyOrderCancellationError(sorted(unknown))
 
     async def evaluate_active_strategies(self, *, force: bool = False) -> None:
         now = datetime.now(timezone.utc)
@@ -1816,6 +2254,12 @@ class TradingEngine:
                 .order_by(Strategy.created_at, Strategy.id)
             ).all()
         prepared = self._prepare_strategies(strategies)
+        expected = {(item.strategy.id, symbol): item for item in prepared for symbol in item.definition.symbols}
+        for key, row in list(self._evaluation_status.items()):
+            item = expected.get(key)
+            if not item or item.strategy.version != row.get("strategy_version"):
+                self._evaluation_status.pop(key, None)
+                self._last_evaluated.pop(key, None)
         if not prepared:
             await self._resume_pending_submissions_cycle(now)
             return
@@ -1917,10 +2361,11 @@ class TradingEngine:
                     await self._record_connection_recovery()
                 return
             account = await asyncio.to_thread(self.alpaca.get_account)
-            await self._refresh_risk_equity_snapshot(account)
             positions = await asyncio.to_thread(self.alpaca.get_positions)
-            raw_open_orders = await asyncio.to_thread(self.alpaca.get_orders, "open")
-            open_orders = self._enrich_open_orders(raw_open_orders)
+            await self._refresh_risk_equity_snapshot(account, positions)
+            raw_open_orders = await self._fresh_open_orders()
+            open_orders = self._enrich_open_orders(raw_open_orders, positions)
+            self._cycle_entries.clear()
             connection = self._alpaca_connection_status()
             if not self._snapshot_connection_ready(connection):
                 raise RuntimeError(
@@ -1971,10 +2416,13 @@ class TradingEngine:
             # the first exhausted retry budget aborts the cycle immediately instead
             # of letting two queued calls extend the outage window.
             account = await asyncio.to_thread(self.alpaca.get_account)
-            await self._refresh_risk_equity_snapshot(account)
             positions = await asyncio.to_thread(self.alpaca.get_positions)
-            raw_open_orders = await asyncio.to_thread(self.alpaca.get_orders, "open")
-            open_orders = self._enrich_open_orders(raw_open_orders)
+            await self._refresh_risk_equity_snapshot(account, positions)
+            raw_open_orders = await self._fresh_open_orders()
+            open_orders = self._enrich_open_orders(raw_open_orders, positions)
+            self._cycle_entries.clear()
+            self._protection_snapshot = self.protection_status(open_orders, positions)
+            self._last_protection_check = datetime.now(timezone.utc)
             bars_by_timeframe = await self._fetch_grouped_bars(eligible)
             connection = self._alpaca_connection_status()
             if not self._snapshot_connection_ready(connection):
@@ -1990,8 +2438,8 @@ class TradingEngine:
                     bars_by_timeframe, now_et
                 ),
             )
-            if not self._accepting_new_orders(self._alpaca_connection_status()):
-                raise RuntimeError("Alpaca 下单通道尚未恢复，本轮不生成新信号")
+            if not self._snapshot_connection_ready(self._alpaca_connection_status()):
+                raise RuntimeError("券商执行快照尚未恢复，本轮不生成新信号")
         except Exception as exc:
             await self._record_connection_failure(exc)
             return
@@ -2036,6 +2484,8 @@ class TradingEngine:
             return True
         if state != "degraded":
             return False
+        if "failed_operations" not in (connection.get("health") or {}):
+            return False
         failures = (connection.get("health") or {}).get("failed_operations") or []
         critical = {
             ("trading", "clock"),
@@ -2056,8 +2506,9 @@ class TradingEngine:
             return False
         failures = (connection.get("health") or {}).get("failed_operations") or []
         return not any(
-            str(item.get("channel")) == "trading"
-            and str(item.get("operation")) == "submit_order"
+            (str(item.get("channel")), str(item.get("operation"))) in {
+                ("trading", "submit_order"), ("trading", "asset"), ("data", "latest_quotes")
+            }
             for item in failures
         )
 
@@ -2131,7 +2582,7 @@ class TradingEngine:
         bars_by_symbol = snapshot.bars_by_timeframe.get(definition.timeframe, {})
         candidates: list[tuple] = []
         for symbol in definition.symbols:
-            if self._abort_new_orders_for_cycle or not self._accepting_new_orders(
+            if self._abort_new_orders_for_cycle or not self._snapshot_connection_ready(
                 self._alpaca_connection_status()
             ):
                 return
@@ -2142,12 +2593,14 @@ class TradingEngine:
                 self._definition_required_bars(definition),
             )
             if frame is None or frame.empty:
+                self._record_evaluation(strategy, symbol, definition.timeframe, "missing_bars")
                 await self._log_insufficient_bars(
                     strategy, symbol, definition.timeframe, 0, required_bars
                 )
                 continue
             frame = self._completed_bars(frame, definition.timeframe, now_et)
             if frame.empty:
+                self._record_evaluation(strategy, symbol, definition.timeframe, "missing_bars")
                 await self._log_insufficient_bars(
                     strategy, symbol, definition.timeframe, 0, required_bars
                 )
@@ -2269,12 +2722,15 @@ class TradingEngine:
         ordered = self._allocation_order(definition, candidates)
         budget_cap = None
         if definition.position.allocation == "budget_split":
-            budget_cap = max(0.0, as_float(snapshot.account.get("buying_power"))) / len(ordered)
+            available = as_float(snapshot.account.get("buying_power"))
+            if not definition.is_short:
+                available = min(available, as_float(snapshot.account.get("cash")))
+            budget_cap = max(0.0, available) / len(ordered)
         for rank, (symbol, frame, entry, exit_, has_position, key, latest_key, latest_timestamp) in enumerate(ordered, 1):
-            if self._abort_new_orders_for_cycle or not self._accepting_new_orders(self._alpaca_connection_status()):
+            if self._abort_new_orders_for_cycle or not self._snapshot_connection_ready(self._alpaca_connection_status()):
                 return  # unconsumed: the same bars are evaluated again next cycle
             try:
-                await self._create_entry_signal(
+                outcome = await self._create_entry_signal(
                     strategy, definition, symbol, frame, entry, snapshot.account, snapshot.positions,
                     snapshot.open_orders, snapshot.clock, budget_cap=budget_cap)
             except Exception as exc:
@@ -2283,7 +2739,7 @@ class TradingEngine:
                 await self.log("error", "strategy", f"{strategy.name}/{symbol} 处理失败: {exc}")
                 continue
             self._last_evaluated[key] = latest_key
-            self._record_evaluation(strategy, symbol, definition.timeframe, 'entry_signal', latest_timestamp,
+            self._record_evaluation(strategy, symbol, definition.timeframe, outcome or 'entry_blocked', latest_timestamp,
                                     entry_matched=True, exit_matched=bool(exit_.matched),
                                     has_position=has_position, priority_rank=rank)
 
@@ -2469,7 +2925,14 @@ class TradingEngine:
         self._connection_failure_active = False
         await self.log("info", "connection", "Alpaca 连接已恢复，策略评估自动继续")
 
-    def _enrich_open_orders(self, orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _managed_cash_qty(self, db, settings, positions):
+        if not settings or not settings.cash_sweep_enabled or not getattr(self.alpaca, "paper", False):
+            return 0.0
+        return auxiliary.verified_cash(db, self.user_id, order_state.account_scope(self.alpaca),
+                                       settings.cash_sweep_symbol.upper(), positions)
+
+    def _enrich_open_orders(self, orders: list[dict[str, Any]],
+                            positions: list[dict] | None = None) -> list[dict[str, Any]]:
         order_ids = [str(order.get("id", "")) for order in orders if order.get("id")]
         enriched = [dict(order) for order in orders]
         with SessionLocal() as db:
@@ -2496,6 +2959,8 @@ class TradingEngine:
             order["_estimated_notional"] = notional_by_id.get(
                 str(order.get("id", ""))
             )
+        if positions is not None:
+            self._reserve_unobserved_entries(enriched, positions)
 
         existing_client_ids = {
             str(order.get("client_order_id", ""))
@@ -2525,6 +2990,51 @@ class TradingEngine:
             )
         return enriched
 
+    def _reserve_unobserved_entries(self, orders: list[dict], positions: list[dict]) -> None:
+        """Carry pre-POST quantities across evaluations and restarts until the position catches up."""
+        by_id = {str(row.get("id")): row for row in orders}
+        scope = order_state.account_scope(self.alpaca)
+        with SessionLocal() as db:
+            rows = db.execute(select(OrderRecord, Signal).join(
+                Signal, Signal.id == OrderRecord.signal_id).where(
+                OrderRecord.user_id == self.user_id, Signal.user_id == self.user_id,
+                OrderRecord.account_scope == scope,
+                OrderRecord.purpose == execution_scope.ROLE_ENTRY,
+                Signal.payload["exposure_pending"].as_boolean().is_(True),
+            ).order_by(OrderRecord.submitted_at, OrderRecord.id)).all()
+            expected = {}
+            for record, signal in rows:
+                data = signal.payload or {}
+                direction = -1 if signal.action == "short" else 1
+                symbol = record.symbol
+                before = direction * as_float(data.get("broker_qty_before_submit"))
+                position = direction * self._position_qty(positions, symbol)
+                base = max(before, expected.get(symbol, before))
+                row = by_id.get(record.id)
+                filled = max(record.filled_qty, as_float((row or {}).get("filled_qty")))
+                expected[symbol] = base + filled
+                reflected = min(filled, max(0.0, position - base))
+                terminal = record.status in TERMINAL_ORDER_STATUSES and record.status != "replaced"
+                if terminal and (reflected >= filled - 1e-6 or (filled > 0 and not db.scalar(
+                        select(StrategyPosition.id).where(StrategyPosition.user_id == self.user_id,
+                            StrategyPosition.symbol == symbol, StrategyPosition.strategy_id == signal.strategy_id,
+                            StrategyPosition.qty != 0)))):
+                    signal.payload = {**data, "exposure_pending": False}
+                    continue
+                if row is None:
+                    row = {"id": record.id, "client_order_id": record.client_order_id, "symbol": symbol,
+                           "side": record.side, "qty": record.qty, "status": "reserved", "filled_qty": filled,
+                           "_entry": True, "_estimated_notional": record.notional or data.get("notional")}
+                    orders.append(row)
+                # Preserve actual order/fill fields for the safety audit. Only
+                # risk valuation uses the amount not reflected in this snapshot.
+                total = as_float(record.qty) or as_float(data.get("qty"))
+                outstanding = max(0, (filled if terminal else total) - reflected)
+                if total > 0:
+                    row["_reserved_notional"] = as_float(record.notional or data.get("notional")) * outstanding / total
+            if db.dirty:
+                db.commit()
+
     def _has_pending_reconciliation(self, strategy_id: str, symbol: str) -> bool:
         """Return whether any unresolved order intent blocks another signal.
 
@@ -2542,7 +3052,8 @@ class TradingEngine:
         return any(str(item).upper() == target
                    or (is_option_symbol(item) and underlying_of(item) == target) for item in symbols)
 
-    def _entry_state(self, strategy_id: str, symbol: str, definition: RuleDefinition) -> tuple[int, datetime | None]:
+    def _entry_state(self, strategy_id: str, symbol: str, definition: RuleDefinition,
+                     *, include_fill: bool = False):
         """Entries in the open position and the signal bar of the latest filled entry.
 
         Options are tracked per contract; the underlying aggregates its contracts.
@@ -2558,20 +3069,22 @@ class TradingEngine:
         else:
             rows = [row for row in rows if row.symbol.upper() == target]
         entries = sum(int(row.entry_count or 0) for row in rows if abs(row.qty or 0) > 1e-9)
-        anchors = [row.last_entry_bar for row in rows if row.last_entry_bar is not None]
-        anchor = max(anchors) if anchors else None
-        if anchor is not None and anchor.tzinfo is None:
-            anchor = anchor.replace(tzinfo=timezone.utc)
+        latest = max((row for row in rows if row.last_entry_bar is not None),
+                     key=lambda row: order_state.parse_time(row.last_entry_bar), default=None)
+        anchor = order_state.parse_time(latest.last_entry_bar) if latest else None
+        if include_fill:
+            return entries, anchor, (order_state.parse_time(latest.last_entry_fill_at) if latest else None)
         return entries, anchor
 
     def _entry_block(self, strategy_id: str, symbol: str, definition: RuleDefinition,
                      frame: pd.DataFrame, has_position: bool) -> str:
         """Shared pyramiding, max_additions and bar-counted cooldown rule (see entry_decision)."""
-        entries, anchor = self._entry_state(strategy_id, symbol, definition)
+        entries, anchor, filled = self._entry_state(strategy_id, symbol, definition, include_fill=True)
         if has_position and entries <= 0:
             entries = 1
         return entry_eligibility(definition, has_position=has_position, entries=entries,
-                                 bars_since=bars_since_entry(frame.index, anchor))
+                                 bars_since=bars_since_fill(frame.index, filled) if filled else
+                                 bars_since_entry(frame.index, anchor))
 
     @staticmethod
     def _entry_time_in_force(payload: dict[str, Any]) -> str:
@@ -2623,7 +3136,11 @@ class TradingEngine:
         open_orders: list[dict[str, Any]],
         clock: dict[str, Any],
         budget_cap: float | None = None,
-    ) -> None:
+    ) -> str | None:
+        blocked = self._entry_freeze(symbol, open_orders, positions)
+        if blocked:
+            await self._log_throttled(strategy, symbol, f"{strategy.name}/{symbol}：{blocked}")
+            return "protection_blocked"
         if definition.order.trailing_stop and not getattr(self.alpaca, 'supports_trailing_stop', True):
             await self.log('warning', 'risk', f'{strategy.name}: 当前券商接入不支持移动止损，未创建买单')
             return
@@ -2685,6 +3202,7 @@ class TradingEngine:
                 bar_timestamp, bar_timestamp, definition.timeframe, datetime.now(timezone.utc),
                 max_age, self._frame_session_close(frame, bar_timestamp))
             decision = self.risk.check_entry(
+                managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
                 symbol=symbol,
                 desired_notional=desired_notional,
                 account=account,
@@ -2710,7 +3228,7 @@ class TradingEngine:
                             "bar_timestamp": frame.index[-1].isoformat()})
             if decision.halt_engine:
                 await self.halt_new_risk(decision.reason, kind="circuit_breaker")
-            return
+            return "risk_rejected"
 
         timestamp = frame.index[-1].to_pydatetime()
         action = "short" if short else "buy"
@@ -2740,6 +3258,7 @@ class TradingEngine:
                 "original_qty": qty,
                 "original_notional": desired_notional,
                 "decision": {**decision_audit, "allowed": True, "reason": ""},
+                "data_feed": frame.attrs.get("data_feed") or getattr(self.alpaca, "feed", None),
                 "order_type": definition.order.type,
                 "time_in_force": definition.order.time_in_force,
                 "limit_price": limit_price,
@@ -2766,6 +3285,9 @@ class TradingEngine:
             },
             recover_existing=False,
         )
+        with SessionLocal() as db:
+            saved = db.get(Signal, signal.id)
+            return "entry_signal" if saved.status == "submitted" else saved.status
 
     async def _create_exit_signal(
         self,
@@ -2904,7 +3426,8 @@ class TradingEngine:
                 price=price,
                 reason=reason,
                 status="pending_submission",
-                payload=payload,
+                payload={**payload, "paper": bool(getattr(self.alpaca, "paper", True)),
+                         "broker": getattr(self.alpaca, "broker_name", "alpaca")},
             )
             db.add(signal)
             try:
@@ -3073,10 +3596,8 @@ class TradingEngine:
                 )
                 db.add(record)
                 db.flush()
-            else:
-                record.status = str(order.get("status", record.status))
-                record.raw = order
-            record.filled_avg_price = as_float(order.get("filled_avg_price")) or None
+            record.purpose = execution_scope.ROLE_ENTRY if signal.action in ENTRY_ACTIONS else execution_scope.ROLE_EXIT
+            order_state.observe(record, order)
             self._apply_fill_delta(db, record, order)
             self._register_order_legs(db, record, order)
             remote_status = str(order.get("status", "accepted")).lower()
@@ -3241,10 +3762,8 @@ class TradingEngine:
                 )
                 db.add(record)
                 db.flush()
-            else:
-                record.status = str(order.get("status", record.status))
-                record.raw = order
-            record.filled_avg_price = as_float(order.get("filled_avg_price")) or None
+            record.purpose = execution_scope.ROLE_PROTECTIVE
+            order_state.observe(record, order)
             self._apply_fill_delta(db, record, order)
             intent.update(
                 {
@@ -3329,6 +3848,7 @@ class TradingEngine:
                     signal.symbol,
                     qty,
                     client_order_id,
+                    strategy_id=signal.strategy_id,
                 )
                 order = await asyncio.to_thread(
                     self.alpaca.submit_trailing_stop,
@@ -3622,6 +4142,7 @@ class TradingEngine:
                 select(EngineState).where(EngineState.user_id == self.user_id)
             )
             decision = self.risk.check_entry(
+                managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
                 symbol=signal.symbol,
                 desired_notional=desired_notional,
                 account=account,
@@ -3648,6 +4169,7 @@ class TradingEngine:
                 "qty": qty,
                 "notional": desired_notional,
                 "risk_reference_price": reference_price,
+                "quote_time": quote_timestamp.isoformat(),
                 "stop_price": stop_price,
                 "take_price": take_price,
                 "risk_settings_snapshot": self._risk_settings_snapshot(
@@ -3845,6 +4367,7 @@ class TradingEngine:
             risk_settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
             state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
             decision = self.risk.check_entry(
+                managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
                 symbol=signal.symbol, desired_notional=desired_notional, account=account, positions=positions,
                 asset=asset, clock=clock, bar_timestamp=quote_time, max_data_age_seconds=max_age,
                 settings=risk_settings, state=state, strategy_max_symbol_pct=definition.risk.max_symbol_pct,
@@ -3855,7 +4378,7 @@ class TradingEngine:
         return (
             "allow" if decision.allowed else "reject", decision.reason, decision.halt_engine,
             {"qty": qty, "notional": desired_notional, "risk_reference_price": premium, "limit_price": limit_price,
-             "option_bid": bid, "option_ask": ask,
+             "option_bid": bid, "option_ask": ask, "quote_time": quote_time.isoformat(),
              "risk_settings_snapshot": self._risk_settings_snapshot(risk_settings)},
         )
 
@@ -4021,7 +4544,7 @@ class TradingEngine:
         bar_et = bar_timestamp.astimezone(ET)
         now_et = now.astimezone(ET)
         if bar_et.date() == now_et.date():
-            return (now - bar_timestamp).total_seconds() <= max_age_seconds
+            return 0 <= (now - bar_timestamp).total_seconds() <= max_age_seconds
         if now_et.date() < bar_et.date():
             return False
         if not (
@@ -4029,16 +4552,17 @@ class TradingEngine:
             and (now_et.hour, now_et.minute) < (10, 0)
         ):
             return False
+        from .sessions import previous_close
+        previous = previous_close(now_et.date())
+        if previous is None or previous.date() != bar_et.date():
+            return False
         if timeframe == "1Day":
             return True
         bar_end = bar_et + timedelta(seconds=TIMEFRAME_SECONDS[timeframe])
-        session_close_at = session_close_at or datetime.combine(
-            bar_et.date(), datetime_time(16, 0), tzinfo=ET
-        )
-        # The final regular-session bar can only be acted on at the next open.
-        # Exact latest-bar equality handles weekends/holidays without guessing a
-        # calendar gap, and rejects once any newer completed session bar exists.
-        return bar_end >= session_close_at
+        session_close_at = session_close_at or previous
+        return (bar_et < session_close_at <= bar_end and
+                now_et <= now_et.replace(hour=9, minute=30, second=0, microsecond=0)
+                + timedelta(seconds=TIMEFRAME_SECONDS[timeframe] + 30))
 
     def _revalidated_exit_qty(
         self,
@@ -4080,6 +4604,90 @@ class TradingEngine:
             ))
         if long_owned is not None:
             return f"{symbol} 有策略持有多头，不能同时做空"
+        return ""
+
+    def _remember_cycle_entry(self, signal: Signal, order: dict, open_orders: list[dict]) -> None:
+        if self._order_status_str(order) in {"expired", "canceled", "cancelled", "rejected"} and not as_float(order.get("filled_qty")):
+            return
+        reservation = {**order, "symbol": signal.symbol, "_entry": True, "_cycle_entry": True,
+                       "side": ORDER_SIDE_FOR_ACTION[signal.action],
+                       "_estimated_notional": signal.payload.get("notional")}
+        self._cycle_entries[signal.id] = reservation
+        open_orders.append(reservation)
+
+    async def _final_entry_check(self, signal, payload, definition, account, positions, orders, settings) -> str:
+        if not account or positions is None or not settings:
+            return "缺少账户风控快照"
+        if not self._accepting_new_orders(self._alpaca_connection_status()):
+            return "交易依赖尚未恢复"
+        current_orders = [order for order in orders
+                          if order.get("client_order_id") != payload.get("client_order_id")
+                          and order.get("id") != f"pending:{signal.id}"]
+        reserved_clients = {order.get("client_order_id") for order in current_orders}
+        current_orders.extend(order for key, order in self._cycle_entries.items()
+                              if key != signal.id and order.get("client_order_id") not in reserved_clients)
+        check_symbol = underlying_of(signal.symbol) if definition.is_option else signal.symbol
+        reason = self._entry_freeze(check_symbol, current_orders, positions)
+        if reason:
+            return reason
+        if self._audit_long_only_invariants(positions, current_orders):
+            return "委托或持仓尚未反映最新成交，暂停新增风险"
+        estimates = self.risk.pending_buy_exposure(current_orders, as_float(payload.get("risk_reference_price")))
+        notional = as_float(payload.get("notional"))
+        if notional <= 0 or not math.isfinite(notional):
+            return "委托申请金额无效"
+        if sum(estimates.values()) + notional > as_float(account.get("buying_power")) + 0.01:
+            return "扣除未结委托后购买力不足"
+        reader = getattr(self.alpaca, "get_account_fresh", None)
+        if reader is None:
+            return ""
+        try:
+            latest_account = await asyncio.to_thread(reader)
+            latest_positions = await self._fresh_positions()
+            latest_orders = await self._fresh_open_orders()
+            clock = await asyncio.to_thread(self.alpaca.get_clock)
+        except Exception as exc:
+            raise AlpacaTransientError("提交前账户快照无法确认") from exc
+        if self._audit_long_only_invariants(latest_positions, latest_orders):
+            return "提交前仓位与活动订单不一致"
+        latest_orders = [row for row in self._enrich_open_orders(latest_orders, latest_positions)
+                         if row.get("client_order_id") != payload.get("client_order_id")
+                         and row.get("id") != f"pending:{signal.id}"]
+        if account.get("id") and latest_account.get("id") != account.get("id"):
+            return "提交前券商账户已变化"
+        from .portfolio import account_checks
+        if account_checks(latest_account, latest_positions):
+            self.account_snapshot_issue = "提交前账户净值与持仓无法核实，暂停新增风险"
+            return self.account_snapshot_issue
+        payload["broker_qty_before_submit"] = self._position_qty(latest_positions, signal.symbol)
+        reason = self._entry_freeze(check_symbol, latest_orders, latest_positions)
+        if reason:
+            return reason
+        quote_time = self._payload_datetime(payload.get("quote_time"))
+        if not quote_time or not -2 <= (datetime.now(timezone.utc) - quote_time).total_seconds() <= settings.stale_data_seconds:
+            return "提交前行情过期"
+        with SessionLocal() as db:
+            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+            risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+            if (state is None or state.status != "running" or not risk
+                    or self._risk_settings_snapshot(risk) != self._risk_settings_snapshot(settings)):
+                return "引擎或风控状态已变化"
+            refreshed = self.risk.check_entry(
+                managed_cash_qty=self._managed_cash_qty(db, risk, latest_positions),
+                symbol=signal.symbol, desired_notional=notional, account=latest_account, positions=latest_positions,
+                asset={"tradable": True}, clock=clock, bar_timestamp=quote_time,
+                max_data_age_seconds=risk.stale_data_seconds, settings=risk, state=state,
+                strategy_max_symbol_pct=definition.risk.max_symbol_pct,
+                strategy_max_positions=definition.risk.max_positions,
+                open_orders=latest_orders, reference_price=as_float(payload.get("risk_reference_price")))
+            db.commit()
+        if not refreshed.allowed:
+            if refreshed.halt_engine:
+                self._abort_new_orders_for_cycle = True
+                await self._halt_locked(refreshed.reason, "circuit_breaker")
+            return refreshed.reason
+        if not self._control_allows(signal.strategy_id, payload.get("strategy_version")):
+            return "引擎或策略已停用"
         return ""
 
     async def _submit_pending_signal(
@@ -4143,12 +4751,7 @@ class TradingEngine:
                     saved = self._save_submitted_order(signal.id, existing_order)
                     self._remove_pending_reservation(open_orders, signal.id)
                     if saved.action in ENTRY_ACTIONS:
-                        open_orders.append(
-                            {
-                                **existing_order,
-                                "_estimated_notional": saved.payload.get("notional"),
-                            }
-                        )
+                        self._remember_cycle_entry(saved, existing_order, open_orders)
                     await self.log(
                         "info",
                         "order",
@@ -4156,6 +4759,11 @@ class TradingEngine:
                         {"client_order_id": client_order_id},
                     )
                     return True
+
+        if payload.get("submission_started_at"):
+            self._update_signal_state(signal.id, "pending_reconciliation",
+                                      extra={"resolution": "prior_submission_unconfirmed"})
+            return False
 
         # Recovery must precede local pause/disable checks: the POST may already
         # have succeeded before the process stopped.  Pausing blocks only a new
@@ -4247,34 +4855,12 @@ class TradingEngine:
                     f"{signal.symbol} 待平仓订单已取消：策略已无可平仓持仓",
                 )
                 return True
+            original_qty = as_float(payload.get("original_qty") or payload.get("qty"), exit_qty)
+            exit_qty = min(original_qty, exit_qty)
             payload["qty"] = exit_qty
             signal = self._update_signal_state(
-                signal.id, "pending_submission", extra={"qty": exit_qty}
+                signal.id, "pending_submission", extra={"qty": exit_qty, "original_qty": original_qty}
             ) or signal
-
-        if signal.action in ("sell", "cover") and payload.get("cancel_strategy_orders", True):
-            try:
-                await self._cancel_strategy_symbol_orders(
-                    signal.strategy_id, signal.symbol, open_orders
-                )
-            except StrategyOrderCancellationError as exc:
-                saved = self._update_signal_state(
-                    signal.id,
-                    "pending_submission",
-                    error=exc,
-                    extra={"cancel_failed_order_ids": exc.order_ids},
-                )
-                if saved is not None:
-                    await self.log(
-                        "warning",
-                        "order",
-                        f"{signal.symbol} 自有订单未全部取消，本轮不会提交市价平仓",
-                        {
-                            "client_order_id": client_order_id,
-                            "failed_order_ids": exc.order_ids,
-                        },
-                    )
-                return True
 
         try:
             async with self._order_submission_lock:
@@ -4288,6 +4874,11 @@ class TradingEngine:
                         )
                     )
                     current_strategy = db.get(Strategy, signal.strategy_id)
+                    current_signal = db.get(Signal, signal.id)
+                    if (not current_signal or current_signal.user_id != self.user_id
+                            or current_signal.status != "pending_submission"
+                            or (current_signal.payload or {}).get("submission_started_at")):
+                        return False
                     current_risk_settings = db.scalar(
                         select(RiskSettings).where(
                             RiskSettings.user_id == self.user_id
@@ -4307,6 +4898,50 @@ class TradingEngine:
                     )
                 ):
                     return False
+                if signal.action in ENTRY_ACTIONS:
+                    reason = await self._final_entry_check(
+                        signal, payload, RuleDefinition.model_validate(current_strategy.definition),
+                        account, positions, open_orders, current_risk_settings)
+                    if reason:
+                        self._update_signal_state(signal.id, "rejected",
+                                                  extra={"error": reason, "resolution": "final_entry_check"})
+                        self._remove_pending_reservation(open_orders, signal.id)
+                        await self.log("warning", "risk", f"{strategy_name}/{signal.symbol}：{reason}",
+                                       {"signal_id": signal.id, "symbol": signal.symbol})
+                        return True
+                if signal.action in ("sell", "cover"):
+                    if payload.get("cancel_strategy_orders", True):
+                        verified = await self._fresh_positions()
+                        actual = self._position_qty(verified, signal.symbol)
+                        longs, shorts = self._ledger_by_symbol(signal.symbol)
+                        if (signal.symbol in self._uncertain_symbols
+                                or longs.get(signal.symbol, 0) > max(0, actual) + 1e-6
+                                or (signal.action == "cover" and abs(shorts.get(signal.symbol, 0) + actual) > 1e-6)):
+                            raise AlpacaTransientError("撤销保护前持仓归属尚未核实，暂缓平仓")
+                        try:
+                            await self._cancel_strategy_symbol_orders(signal.strategy_id, signal.symbol, open_orders)
+                        except StrategyOrderCancellationError as exc:
+                            self._update_signal_state(
+                                signal.id, "pending_submission", error=exc,
+                                extra={"cancel_failed_order_ids": exc.order_ids})
+                            await self.log("warning", "order", f"{signal.symbol} 自有订单未全部取消，本轮不会提交市价平仓",
+                                           {"client_order_id": client_order_id, "failed_order_ids": exc.order_ids})
+                            return True
+                    remaining = self._revalidated_exit_qty(signal, positions)
+                    qty = min(remaining, as_float(payload["qty"]), as_float(signal.payload.get("original_qty"), remaining))
+                    if qty <= 1e-9:
+                        self._update_signal_state(signal.id, "cancelled",
+                                                  extra={"resolution": "position_closed_during_cancel", "qty": 0})
+                        return True
+                    payload["qty"] = qty
+                    self._update_signal_state(signal.id, "pending_submission", extra={"qty": qty})
+                def mark_submission() -> None:
+                    markers = {"submission_started_at": datetime.now(timezone.utc).isoformat()}
+                    if signal.action in ENTRY_ACTIONS:
+                        markers.update(exposure_pending=True, broker_qty_before_submit=payload.get(
+                            "broker_qty_before_submit", self._position_qty(positions or [], signal.symbol)))
+                    self._update_signal_state(signal.id, "pending_submission", extra=markers)
+
                 if signal.action == "short":
                     current_definition = RuleDefinition.model_validate(current_strategy.definition)
                     validation_reason = self._validation_entry_reason(current_strategy.id, current_definition,
@@ -4318,6 +4953,7 @@ class TradingEngine:
                         return True
                     await self._verify_short_entry_capacity(
                         signal.symbol, as_float(payload.get("qty")), client_order_id)
+                    mark_submission()
                     order = await asyncio.to_thread(
                         self.alpaca.submit_entry_order,
                         symbol=signal.symbol,
@@ -4333,7 +4969,8 @@ class TradingEngine:
                     )
                 elif signal.action == "cover":
                     await self._verify_cover_capacity(
-                        signal.symbol, as_float(payload.get("qty")), client_order_id)
+                        signal.symbol, as_float(payload.get("qty")), client_order_id, strategy_id=signal.strategy_id)
+                    mark_submission()
                     order = await asyncio.to_thread(
                         self.alpaca.submit_exit_order,
                         signal.symbol,
@@ -4362,11 +4999,15 @@ class TradingEngine:
                             as_float(payload.get("notional")) if payload.get("instrument") == "option"
                             else as_float(payload.get("qty")) * as_float(signal.price)
                         )
-                        await self._execute_cash_sweep_liquidation_if_needed(
-                            current_risk_settings,
-                            signal.symbol,
-                            estimated_cost,
-                        )
+                        available = await self._execute_cash_sweep_liquidation_if_needed(
+                            current_risk_settings, signal.symbol,
+                            max(estimated_cost, as_float(payload.get("notional"))), signal.id)
+                        if not available or not self._control_allows(signal.strategy_id, strategy.version):
+                            self._update_signal_state(signal.id, "pending_submission",
+                                error=RuntimeError("等待现金管理赎回和余额确认，尚未提交买单"))
+                            return False
+                    if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
+                        mark_submission()
                     order = await asyncio.to_thread(
                         self.alpaca.submit_entry_order,
                         symbol=signal.symbol,
@@ -4388,7 +5029,10 @@ class TradingEngine:
                         signal.symbol,
                         as_float(payload.get("qty")),
                         client_order_id,
+                        strategy_id=signal.strategy_id,
                     )
+                    if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
+                        mark_submission()
                     order = await asyncio.to_thread(
                         self.alpaca.submit_exit_order,
                         signal.symbol,
@@ -4426,7 +5070,7 @@ class TradingEngine:
             # Other transient errors therefore mean the circuit rejected the call
             # before submission; keep the outbox item replayable.
             saved = self._update_signal_state(
-                signal.id, "pending_submission", error=exc
+                signal.id, "pending_submission", error=exc, extra={"submission_started_at": None}
             )
             if saved is not None:
                 self._reserve_pending_buy(open_orders, saved, "pending_submission")
@@ -4468,10 +5112,7 @@ class TradingEngine:
 
         self._remove_pending_reservation(open_orders, signal.id)
         if saved.action in ENTRY_ACTIONS:
-            open_orders.append(
-                {**order, "_estimated_notional": saved.payload.get("notional"),
-                 **({"_entry": True} if saved.action == "short" else {})}
-            )
+            self._remember_cycle_entry(saved, order, open_orders)
         environment_label = "模拟" if getattr(self.alpaca, 'paper', True) else "真实"
         action_label = environment_label + {"buy": "买单", "short": "做空卖单", "cover": "平空买单"}.get(saved.action, "平仓")
         await self.log(
@@ -4594,6 +5235,8 @@ class TradingEngine:
             orders = self._flatten_orders(
                 await asyncio.to_thread(self.alpaca.get_orders, "all")
             )
+            async with self._order_submission_lock:
+                await self._recover_auxiliary(orders)
             all_orders_observed_at = datetime.now(timezone.utc).isoformat()
             with SessionLocal() as db:
                 pending_snapshot = db.scalars(
@@ -4677,6 +5320,8 @@ class TradingEngine:
                                 client_order_id=client_order_id,
                                 strategy_id=pending_signal.strategy_id,
                                 signal_id=pending_signal.id,
+                                purpose=execution_scope.ROLE_ENTRY if pending_signal.action in ENTRY_ACTIONS
+                                else execution_scope.ROLE_EXIT,
                                 symbol=str(
                                     order.get("symbol") or pending_signal.symbol
                                 ).upper(),
@@ -4712,6 +5357,7 @@ class TradingEngine:
                             )
                             pending_by_client_id.pop(client_order_id, None)
 
+                    parent = None
                     if record is None or record.strategy_id is None:
                         parent_id = str(order.get("parent_order_id") or "")
                         parent = db.scalar(
@@ -4748,7 +5394,8 @@ class TradingEngine:
                     if record is None:
                         client_order_id = str(order.get("client_order_id") or "")
                         parent_id = str(order.get("parent_order_id") or "")
-                        if not client_order_id.startswith("qp-") and not parent_id:
+                        if (not client_order_id.startswith("qp-") or
+                                (self._new_external_execution(order) and not self._has_local_client_intent(db, client_order_id))):
                             record = OrderRecord(
                                 user_id=self.user_id,
                                 id=order_id,
@@ -4763,10 +5410,7 @@ class TradingEngine:
                                 qty=as_float(order.get("qty")) or None,
                                 notional=None,
                                 status=str(order.get("status", "unknown")),
-                                # First sight of a historical external order is a
-                                # baseline. Current risk is established by the
-                                # position/open-order invariant audit below.
-                                filled_qty=as_float(order.get("filled_qty")),
+                                filled_qty=0.0 if self._new_external_execution(order) else as_float(order.get("filled_qty")),
                                 filled_avg_price=(
                                     as_float(order.get("filled_avg_price")) or None
                                 ),
@@ -4776,12 +5420,10 @@ class TradingEngine:
                             db.flush()
                     if record:
                         previous_filled_qty = record.filled_qty
-                        record.status = str(order.get("status", record.status))
-                        record.filled_avg_price = as_float(order.get("filled_avg_price")) or None
-                        record.raw = order
+                        order_state.observe(record, order, parent=parent.id if parent else None)
                         self._apply_fill_delta(db, record, order)
                         self._register_order_legs(db, record, order)
-                        is_sweep = bool(record.client_order_id and str(record.client_order_id).startswith("qp-sweep-"))
+                        is_sweep = record.purpose == execution_scope.ROLE_CASH_EXIT
                         if (
                             record.strategy_id is None
                             and not is_sweep
@@ -4861,16 +5503,19 @@ class TradingEngine:
                 violations, snapshots = await self._audit_reconciliation_snapshot(orders, all_orders_observed_at)
                 already_held = {row.symbol for row in self._hold_incidents()}
                 for symbol, reason in violations.items():
-                    if symbol in already_held:
+                    kind = snapshots[symbol].get("kind")
+                    lag = kind in {"entry_fill_lag", "snapshot_uncertain"}
+                    if symbol in already_held and (lag or reason == OWNED_EXCEEDS_REASON):
                         continue
-                    lag = snapshots[symbol].get('kind') == 'entry_fill_lag'
+                    hold_reason = OWNERSHIP_LAG_REASON if kind == "entry_fill_lag" else reason
                     if self._activate_execution_incident(
-                        symbol, OWNERSHIP_LAG_REASON if lag else reason,
+                        symbol, hold_reason,
+                        trigger_order_id=snapshots[symbol].get("external_order_id"),
                         details={'source': 'long_only_invariant', **snapshots[symbol]},
                         destructive=not lag,
                     ):
                         if lag:
-                            await self.log('warning', 'risk', f'{symbol} {OWNERSHIP_LAG_REASON}，系统将自动复核')
+                            await self.log('warning', 'risk', f'{symbol} {hold_reason}，系统将自动复核')
                         else:
                             newly_quarantined.add(symbol)
                 await self._resolve_ownership_lag_holds()
@@ -4900,8 +5545,18 @@ class TradingEngine:
                     f"{symbol} 不确定订单经多次对账确认未找到，已解除交易阻塞",
                     {"client_order_id": client_order_id},
                 )
+            self.last_reconciled_at = datetime.now(timezone.utc)
+            self.last_reconciliation_error = None
         except Exception as exc:  # pragma: no cover - network dependent
+            self.last_reconciliation_error = type(exc).__name__
             await self.log("warning", "connection", f"订单对账失败: {exc}")
+
+    def _new_external_execution(self, order: dict) -> bool:
+        if self._order_side(order) != "sell" or not as_float(order.get("filled_qty")):
+            return False
+        stamp = self._payload_datetime(order.get("filled_at") or order.get("updated_at"))
+        since = self.last_reconciled_at or datetime.now(timezone.utc) - timedelta(minutes=5)
+        return bool(stamp and stamp >= since - timedelta(seconds=RECONCILE_INTERVAL_SECONDS))
 
     @asynccontextmanager
     async def connection_reconfiguration(
@@ -4917,7 +5572,7 @@ class TradingEngine:
                         ExecutionIncident.status == "active",
                     )
                 )
-                if active_incident is not None or user_has_unresolved_execution(
+                if active_incident is not None or self._unsettled_action(db) or user_has_unresolved_execution(
                     db, self.user_id
                 ):
                     raise ConnectionReconfigurationBlockedError()
@@ -4971,7 +5626,7 @@ class TradingEngine:
                         str(order.get('symbol', '')).upper() == inc.symbol
                         and not self._order_is_terminal(order) for order in open_orders
                     )
-                    if inc.symbol in violations or has_open_order or pending:
+                    if inc.symbol in violations or has_open_order or pending or self._unsettled_action(db):
                         raise ExecutionQuarantineError()
                 now = datetime.now(timezone.utc)
                 for inc in incidents:
@@ -4979,12 +5634,22 @@ class TradingEngine:
                     inc.resolved_at = now
                     inc.details = {**(inc.details or {}), 'resolution': 'manual_fresh_snapshot_safe',
                                    'verified_at': now.isoformat(), 'verified_by_user_id': self.user_id,
-                                   'actual_qty': self._position_qty(positions, inc.symbol)}
+                                   'recovery_actual_qty': self._position_qty(positions, inc.symbol)}
                     cleared.append(inc.symbol)
                 db.commit()
         for sym in cleared:
             await self.log("info", "risk", f"{sym} 执行安全隔离已由用户手动解除")
         return cleared
+
+    def _unsettled_action(self, db) -> bool:
+        if auxiliary.pending(db, self.user_id) or db.scalar(select(Signal.id).where(
+                Signal.user_id == self.user_id, (Signal.status == "pending_reconciliation")
+                | (Signal.payload["trailing_stop_intent"]["status"].as_string() == "pending_reconciliation"))):
+            return True
+        return any(action.kind == "emergency_liquidate" or (action.details or {}).get("still_open")
+                   or (action.details or {}).get("unconfirmed") or (action.details or {}).get("errors")
+                   for action in db.scalars(select(RiskAction).where(
+                       RiskAction.user_id == self.user_id, RiskAction.status == "pending_reconciliation")))
 
     async def resume(self, reason: str = "用户开启") -> None:
         if not self.alpaca.configured:
@@ -4997,7 +5662,19 @@ class TradingEngine:
                         ExecutionIncident.status == "active",
                     )
                 )
-                if active_incident is not None:
+                if active_incident is not None or self._unsettled_action(db):
+                    raise ExecutionQuarantineError()
+            try:
+                open_orders = await self._fresh_open_orders()
+                positions = await self._fresh_positions()
+                if self._audit_long_only_invariants(positions, open_orders) or self._uncertain_symbols:
+                    raise ExecutionQuarantineError()
+                self._protection_snapshot = self.protection_status(open_orders, positions)
+            except Exception as exc:
+                raise ExecutionQuarantineError() from exc
+            with SessionLocal() as db:
+                if self._unsettled_action(db) or db.scalar(select(ExecutionIncident.id).where(
+                        ExecutionIncident.user_id == self.user_id, ExecutionIncident.status == "active")):
                     raise ExecutionQuarantineError()
                 state = db.scalar(
                     select(EngineState).where(EngineState.user_id == self.user_id)
@@ -5043,32 +5720,25 @@ class TradingEngine:
                 db.commit()
 
     # ----- scoped halts (checklist 01) ------------------------------------
-    def _known_order_roles(self) -> tuple[dict[str, str], dict[str, str], dict[str, bool]]:
-        """Roles and owning strategies of every order QuantPilot recorded."""
+    def _known_order_roles(self, orders: list[dict] | None = None) -> tuple[dict[str, str], dict[str, str], dict[str, bool]]:
+        """Only load the current order groups when a snapshot is available."""
         roles: dict[str, str] = {}
         owners: dict[str, str] = {}
         with SessionLocal() as db:
-            records = db.scalars(select(OrderRecord).where(OrderRecord.user_id == self.user_id)).all()
-            signals = {row.id: row.action for row in db.scalars(
-                select(Signal).where(Signal.user_id == self.user_id)).all()}
+            statement = select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id,
+                (OrderRecord.account_scope == order_state.account_scope(self.alpaca))
+                | OrderRecord.account_scope.is_(None))
+            if orders is not None:
+                keys = {str(row[field]) for row in orders for field in ("id", "parent_order_id") if row.get(field)}
+                statement = statement.where(OrderRecord.id.in_(keys))
+            records = db.scalars(statement).all()
+            signal_ids = {item.signal_id for item in records if item.signal_id}
+            signals = dict(db.execute(select(Signal.id, Signal.action).where(
+                Signal.user_id == self.user_id, Signal.id.in_(signal_ids))).all()) if signal_ids else {}
             strategies = db.scalars(select(Strategy).where(Strategy.owner_user_id == self.user_id)).all()
         for record in records:
-            raw = record.raw or {}
-            client_id = str(record.client_order_id or "")
-            if raw.get("parent_order_id") or client_id.startswith(("leg-", "qp-t-", "qp-p-")):
-                role = execution_scope.ROLE_PROTECTIVE
-            elif client_id.startswith("qp-sweep-buy"):
-                role = execution_scope.ROLE_CASH_ENTRY
-            elif client_id.startswith("qp-sweep-sell"):
-                role = execution_scope.ROLE_CASH_EXIT
-            elif record.signal_id and signals.get(record.signal_id) in ENTRY_ACTIONS:
-                role = execution_scope.ROLE_ENTRY
-            elif record.signal_id and record.strategy_id:
-                role = execution_scope.ROLE_EXIT
-            elif record.strategy_id:
-                role = execution_scope.order_role({"client_order_id": client_id})
-            else:
-                continue
+            role = order_state.role_for_record(record, signals.get(record.signal_id))
             roles[str(record.id)] = role
             if record.strategy_id:
                 owners[str(record.id)] = record.strategy_id
@@ -5083,13 +5753,45 @@ class TradingEngine:
             rows = db.scalars(select(StrategyPosition).where(StrategyPosition.user_id == self.user_id)).all()
         return {(row.strategy_id, row.symbol.upper()): float(row.qty or 0) for row in rows if abs(row.qty or 0) > 1e-9}
 
+    async def _confirmed_terminals(self, requested: set[str], current: list[dict],
+                                   expected: dict[str, dict]) -> tuple[list[dict], set[str]]:
+        """After cancellation, settle each target by id. Absence is not a terminal state."""
+        if not requested:
+            return [], set()
+        observations = {str(order.get("id")): order for order in current}
+        lookup = getattr(self.alpaca, "get_order_by_id", None)
+        if not lookup and hasattr(self.alpaca, "get_orders"):
+            try:
+                history = self._flatten_orders(await asyncio.to_thread(self.alpaca.get_orders, "all"))
+                observations.update({str(row.get("id")): row for row in history})
+            except Exception:
+                pass
+        confirmed, unknown = [], set()
+        for key in sorted(requested):
+            observed = observations.get(key)
+            if not order_state.terminal_observation(observed, key, expected.get(key)) and lookup:
+                try:
+                    observed = await asyncio.to_thread(lookup, key)
+                except Exception:
+                    observed = None
+            if not order_state.terminal_observation(observed, key, expected.get(key)):
+                unknown.add(key)
+            else:
+                confirmed.append(observed)
+        if confirmed:
+            external = self._sync_audit_fills(confirmed)
+            for symbol, key in external.items():
+                self._activate_execution_incident(symbol, "撤单期间检测到外部卖出成交", trigger_order_id=key,
+                                                  details={"source": "cancel_verification"})
+        return confirmed, unknown
+
     async def _scoped_cancel(self, scope: str, strategy_id: str | None = None,
-                             only_ids: set[str] | None = None) -> dict[str, Any]:
+                             only_ids: set[str] | None = None, *, action_id: int | None = None) -> dict[str, Any]:
         """Cancel the orders of ``scope`` and verify the result against fresh broker state.
 
         Caller holds ``_order_submission_lock``.  Cancellation is idempotent:
         only orders still open at the broker are targeted, and a lost cancel
-        response is settled by re-reading the open orders.  No order is ever
+        response is settled by checking the exact order.  No order is ever
         submitted here.
         """
         roles, owners, configured = self._known_order_roles()
@@ -5100,13 +5802,23 @@ class TradingEngine:
             # Rechecks retry the original targets only; later orders are never touched.
             plan["keep"] += [item for item in plan["cancel"] if item["order_id"] not in only_ids]
             plan["cancel"] = [item for item in plan["cancel"] if item["order_id"] in only_ids]
-        requested = [item["order_id"] for item in plan["cancel"]]
+        expected = {item["order_id"]: item for item in plan["cancel"]}
+        requested = set(expected) if only_ids is None else set(only_ids)
+        if action_id is not None:
+            # Make the original target set durable before the first broker mutation.
+            with SessionLocal() as db:
+                action = db.get(RiskAction, action_id)
+                if not action or action.user_id != self.user_id:
+                    raise ExecutionQuarantineError()
+                requested.update((action.details or {}).get("targets") or [])
+                action.details = {**action.details, "targets": sorted(requested), "cancel_requested": plan["cancel"]}
+                db.commit()
         errors: dict[str, str] = {}
         if scope == "account" and only_ids is None:
             try:
                 await asyncio.to_thread(self.alpaca.cancel_all_orders)
             except Exception as exc:
-                errors["*"] = str(exc)[:200]
+                errors["*"] = type(exc).__name__
         for _attempt in range(2):
             targets = [order for order in current if execution_scope.is_open(order)
                        and str(order.get("id") or "") in requested]
@@ -5121,14 +5833,20 @@ class TradingEngine:
                     try:
                         await asyncio.to_thread(self.alpaca.cancel_order, order_id)
                     except Exception as exc:
-                        errors[order_id] = str(exc)[:200]
+                        errors[order_id] = type(exc).__name__
             current = self._flatten_orders(await self._fresh_open_orders())
+        terminals, unknown = await self._confirmed_terminals(requested, current, expected)
+        if not unknown:
+            errors.clear()
+        else:
+            errors.update({key: "尚未核实撤单终态" for key in unknown})
+        final = [execution_scope.summarize(row, execution_scope.order_role(row, roles)) for row in terminals]
+        cancelled = {"canceled", "cancelled"}
         still_open = [execution_scope.summarize(order, execution_scope.order_role(order, roles))
                       for order in current if execution_scope.is_open(order)
                       and str(order.get("id") or "") in requested]
         positions = await self._fresh_positions()
         position_qty = {str(item.get("symbol", "")).upper(): as_float(item.get("qty")) for item in positions}
-        current = await self._with_held_sibling_legs(current)
         coverage = execution_scope.protection_coverage(
             self._ledger_snapshot(), current, roles, owners, configured, positions=position_qty)
         problems = [row for row in coverage if row["status"] in execution_scope.COVERAGE_PROBLEMS]
@@ -5137,7 +5855,9 @@ class TradingEngine:
         return {
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "cancel_requested": plan["cancel"],
-            "cancelled": [item for item in plan["cancel"] if item["order_id"] not in {o["order_id"] for o in still_open}],
+            "cancelled": [item for item in final if item["status"] in cancelled],
+            "other_terminal": [item for item in final if item["status"] not in cancelled],
+            "unconfirmed": sorted(unknown),
             "still_open": still_open,
             "kept": kept,
             "protection": coverage,
@@ -5146,32 +5866,106 @@ class TradingEngine:
         }
 
     async def _with_held_sibling_legs(self, orders: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Add bracket legs the open-orders list omits.
-
-        After a bracket entry fills, Alpaca lists the live take-profit leg but
-        not its ``held`` stop sibling. The parent order (by its client id) still
-        returns both legs, so protection is counted from the complete pair.
-        """
-        flattened = self._flatten_orders(orders)
-        known = {str(order.get("id") or "") for order in flattened}
-        parents = {str(order.get("parent_order_id") or "") for order in flattened if order.get("parent_order_id")}
-        lookup = getattr(self.alpaca, "get_order_by_client_id", None)
-        if lookup is None:
-            return flattened
+        """Resolve omitted legs by persisted child identity and fresh parent details."""
+        flat = self._flatten_orders(orders)
+        if not flat:
+            return []
+        known = {str(order["id"]) for order in flat if order.get("id")}
         with SessionLocal() as db:
-            client_ids = {record.id: record.client_order_id for record in db.scalars(select(OrderRecord).where(
-                OrderRecord.user_id == self.user_id, OrderRecord.id.in_(parents - known))).all()}
-        for parent_id, client_order_id in client_ids.items():
-            try:
-                parent = await asyncio.to_thread(lookup, client_order_id)
-            except Exception:
+            records = db.scalars(select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id, OrderRecord.id.in_(known))).all()
+            parent_ids = {record.id: order_state.parent_id(record) for record in records}
+            groups = defaultdict(list)
+            for order in flat:
+                order_id = str(order.get("id") or "")
+                parent = order.get("parent_order_id") or parent_ids.get(order_id)
+                if parent:
+                    order["parent_order_id"] = str(parent)
+                    groups[str(parent)].append(order)
+                elif (order_id and str(order.get("order_class") or "").lower().split(".")[-1] == "oco"
+                      and not order.get("legs")):
+                    groups[order_id].append(order)
+            if not groups:
+                return flat
+            clients = dict(db.execute(select(OrderRecord.id, OrderRecord.client_order_id).where(
+                OrderRecord.user_id == self.user_id, OrderRecord.id.in_(list(groups)),
+                OrderRecord.strategy_id.is_not(None))).all())
+        read_id = getattr(self.alpaca, "get_order_by_id", None)
+        read_client = getattr(self.alpaca, "get_order_by_client_id", None)
+        observed_parents = {str(row["id"]): row for row in flat if row.get("id") and row.get("legs")}
+        for parent_id, children in groups.items():
+            observed = observed_parents.get(parent_id)
+            if (observed and self._order_side(observed) == self._order_side(children[0])
+                    and str(observed.get("order_class", "")).lower().split(".")[-1] == "oco"):
+                # OCO has a take-profit parent plus a single stop child.
+                children = [observed, *children]
+            if len(children) >= 2:
+                original = max(as_float(child.get("qty")) for child in children)
+                remaining = original - sum(as_float(child.get("filled_qty")) for child in children)
+                if (len(children) != 2 or len({child.get("symbol") for child in children}) != 1
+                        or len({self._order_side(child) for child in children}) != 1
+                        or any(execution_scope.is_open(child) and execution_scope.remaining_qty(child) > remaining + 1e-6
+                               for child in children)):
+                    for child in children:
+                        child["_group_unknown"] = True
                 continue
-            for leg in self._flatten_orders([parent] if parent else []):
-                if str(leg.get("id") or "") not in known and str(leg.get("id") or "") != parent_id \
-                        and execution_scope.is_open(leg):
-                    flattened.append(leg)
-                    known.add(str(leg.get("id") or ""))
-        return flattened
+            if parent_id not in clients:
+                for child in children:
+                    child["_group_unknown"] = True
+                continue
+            try:
+                parent = None
+                if read_id is not None:
+                    parent = await asyncio.to_thread(read_id, parent_id)
+                elif read_client is not None:
+                    parent = await asyncio.to_thread(read_client, clients[parent_id])
+            except Exception:
+                parent = None
+            if (not parent or str(parent.get("id")) != parent_id
+                    or str(parent.get("symbol", "")).upper() != str(children[0].get("symbol", "")).upper()
+                    or not parent.get("legs")
+                    or not all(str(child.get("id")) in {parent_id, *(str(leg.get("id")) for leg in parent["legs"])}
+                               for child in children)):
+                for child in children:
+                    child["_group_unknown"] = True
+                continue
+            for leg in self._flatten_orders([parent]):
+                leg_id = str(leg.get("id") or "")
+                if not leg_id or (leg_id == parent_id and self._order_side(parent) != self._order_side(children[0])):
+                    continue
+                if leg_id in known or execution_scope.is_open(leg) or as_float(leg.get("filled_qty")):
+                    flat.append(leg)
+                    known.add(leg_id)
+            if (str(parent.get("order_class") or "").lower().split(".")[-1] == "bracket"
+                    and len({str(item.get("id")) for item in parent["legs"]}) < 2):
+                for child in children:
+                    child["_group_unknown"] = True
+            if (self._order_side(parent) != self._order_side(children[0])
+                    and self._order_status_str(parent) != "filled"):
+                for child in flat:
+                    if child.get("parent_order_id") == parent_id:
+                        flag = "_group_unknown" if self._order_is_terminal(parent) else "_unfilled_parent"
+                        child[flag] = True
+        return self._flatten_orders(flat)
+
+    def _prepare_halt(self, db, kind: str, reason: str) -> RiskAction:
+        """Include unresolved local entries even when the first broker read times out."""
+        account = order_state.account_scope(self.alpaca)
+        working = db.scalars(select(OrderRecord).where(
+            OrderRecord.user_id == self.user_id,
+            (OrderRecord.account_scope == account) | OrderRecord.account_scope.is_(None),
+            OrderRecord.status.not_in(TERMINAL_ORDER_STATUSES))).all()
+        actions = dict(db.execute(select(Signal.id, Signal.action).where(
+            Signal.user_id == self.user_id, Signal.id.in_([row.signal_id for row in working if row.signal_id]))).all())
+        targets = [row.id for row in working if execution_scope.cancel_on_halt(
+            order_state.role_for_record(row, actions.get(row.signal_id)))]
+        action = RiskAction(user_id=self.user_id, kind=kind, reason=reason, scope="entries",
+                            status="pending_reconciliation",
+                            details={"observed_at": datetime.now(timezone.utc).isoformat(),
+                                     "targets": targets, "account_scope": account,
+                                     "errors": {"snapshot": "等待券商核对"}})
+        db.add(action)
+        return action
 
     def _save_risk_action(self, kind: str, scope: str, reason: str, details: dict[str, Any],
                           action_id: int | None = None) -> int:
@@ -5183,12 +5977,14 @@ class TradingEngine:
             if row is None:
                 row = RiskAction(user_id=self.user_id, kind=kind, scope=scope, reason=reason)
                 db.add(row)
-                details = {**details, "targets": [item["order_id"] for item in details.get("cancel_requested") or []],
+                details = {**details, "initial_snapshot": dict(details),
+                           "targets": [item["order_id"] for item in details.get("cancel_requested") or []],
                            "initial_cancelled": details.get("cancelled") or []}
             else:
                 previous = row.details or {}
-                details = {**details, "targets": previous.get("targets", []),
-                           "initial_cancelled": previous.get("initial_cancelled", [])}
+                details = {**details, "initial_snapshot": previous.get("initial_snapshot") or dict(details),
+                           "targets": previous.get("targets", []),
+                           "initial_cancelled": previous.get("initial_cancelled", details.get("cancelled") or [])}
                 history = list(previous.get("checks", []))[-9:]
                 details["checks"] = history
             details.setdefault("checks", [])
@@ -5196,7 +5992,12 @@ class TradingEngine:
                 "observed_at": details.get("observed_at"), "status": status,
                 "still_open": len(details.get("still_open") or []),
                 "protection_problems": len(details.get("protection_problems") or [])}]
-            row.details = details
+            if row.status and (row.status != status or (row.details or {}).get("protection") != details.get("protection")):
+                db.add(EventLog(user_id=self.user_id, category="risk", level="info",
+                                message=f"处置 #{row.id} 重新核对：{status}",
+                                details={"action_id": row.id, "protection": details.get("protection"),
+                                         "observed_at": details.get("observed_at")}))
+            row.details = {**details, "account_scope": order_state.account_scope(self.alpaca)}
             row.status = status
             db.commit()
             return row.id
@@ -5206,20 +6007,25 @@ class TradingEngine:
 
         Exits, stop-loss/take-profit/trailing legs and manual orders stay active.
         """
-        action_id = None
         async with self._order_submission_lock:
-            with SessionLocal() as db:
-                state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-                state.status = "paused"
-                state.reason = reason
-                db.commit()
-            if self.alpaca.configured:
-                try:
-                    details = await self._scoped_cancel("entries")
-                except Exception as exc:
-                    details = {"observed_at": datetime.now(timezone.utc).isoformat(),
-                               "errors": {"snapshot": str(exc)[:200]}}
-                action_id = self._save_risk_action(kind, "entries", reason, details)
+            return await self._halt_locked(reason, kind)
+
+    async def _halt_locked(self, reason: str, kind: str) -> int | None:
+        action_id = None
+        with SessionLocal() as db:
+            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+            state.status = "paused"
+            state.reason = reason
+            action = self._prepare_halt(db, kind, reason) if self.alpaca.configured else None
+            db.commit()
+            action_id = action.id if action else None
+        if action_id is not None:
+            try:
+                details = await self._scoped_cancel("entries", action_id=action_id)
+            except Exception as exc:
+                details = {"observed_at": datetime.now(timezone.utc).isoformat(),
+                           "errors": {"snapshot": type(exc).__name__}}
+            self._save_risk_action(kind, "entries", reason, details, action_id)
         await self.log("warning", "risk", f"已停止新增风险：{reason}（只撤销策略未成交入场单，保护单与手工单保留）",
                        {"risk_action_id": action_id})
         await websocket_manager.broadcast(self.user_id, "engine", {"status": "paused", "reason": reason})
@@ -5232,9 +6038,15 @@ class TradingEngine:
             return self._save_risk_action("strategy_entries", "strategy", reason,
                                           {**details, "strategy_id": strategy_id})
 
-    async def cancel_all_orders(self, reason: str = "用户账户级紧急撤单") -> dict[str, Any]:
+    def _check_control_context(self, expected: str | None) -> None:
+        if expected is not None and (not expected or not secrets.compare_digest(self.control_context, expected)):
+            raise ValueError("账户连接已变化，请刷新后重新确认处置范围")
+
+    async def cancel_all_orders(self, reason: str = "用户账户级紧急撤单",
+                                *, expected: str | None = None) -> dict[str, Any]:
         """Explicit user emergency: cancel every open order, manual and protective included."""
         async with self._order_submission_lock:
+            self._check_control_context(expected)
             details = await self._scoped_cancel("account")
             action_id = self._save_risk_action("account_cancel", "account", reason, details)
         await self.log("critical", "risk", f"{reason}：已请求撤销账户全部开放订单（含手工单与保护单）",
@@ -5273,12 +6085,18 @@ class TradingEngine:
                 RiskAction.status == "pending_reconciliation",
             ).order_by(RiskAction.id)).all()
             items = [(row.id, row.kind, row.scope, row.reason, (row.details or {}).get("strategy_id"),
-                      set((row.details or {}).get("targets") or [])) for row in pending]
+                      set((row.details or {}).get("targets") or []), (row.details or {}).get("account_scope"))
+                     for row in pending]
         if not items:
             return
         async with self._order_submission_lock:
-            for action_id, kind, scope, reason, strategy_id, targets in items:
+            for action_id, kind, scope, reason, strategy_id, targets, account in items:
+                if account and account != order_state.account_scope(self.alpaca):
+                    continue
                 try:
+                    if kind == "emergency_liquidate":
+                        await self._settle_liquidation(action_id)
+                        continue
                     details = await self._scoped_cancel(
                         scope if scope in {"strategy", "account"} else "entries", strategy_id,
                         only_ids=targets)
@@ -5287,11 +6105,13 @@ class TradingEngine:
                     continue
                 self._save_risk_action(kind, scope, reason, {**details, **({"strategy_id": strategy_id} if strategy_id else {})}, action_id)
 
-    async def emergency_liquidate(self, reason: str = "用户紧急平仓") -> list[Any]:
+    async def emergency_liquidate(self, reason: str = "用户紧急平仓",
+                                  *, expected: str | None = None) -> list[Any]:
         # Keep the account-operation gate from the pause boundary through the
         # cancel-and-close request so resume or credential replacement cannot
         # redirect any part of the emergency action to another account.
         async with self._order_submission_lock:
+            self._check_control_context(expected)
             with SessionLocal() as db:
                 state = db.scalar(
                     select(EngineState).where(EngineState.user_id == self.user_id)
@@ -5299,19 +6119,87 @@ class TradingEngine:
                 state.status = "paused"
                 state.reason = reason
                 db.commit()
-            result = await asyncio.to_thread(self.alpaca.close_all_positions)
             with SessionLocal() as db:
-                db.query(StrategyPosition).filter(
-                    StrategyPosition.user_id == self.user_id
-                ).update({StrategyPosition.qty: 0.0, StrategyPosition.entry_count: 0})
-                db.add(RiskAction(user_id=self.user_id, kind="emergency_liquidate", scope="account",
-                                  reason=reason, status="completed",
-                                  details={"observed_at": datetime.now(timezone.utc).isoformat(),
-                                           "note": "已请求撤销全部订单并平掉全部持仓"}))
+                if db.scalar(select(RiskAction.id).where(
+                        RiskAction.user_id == self.user_id, RiskAction.kind == "emergency_liquidate",
+                        RiskAction.status == "pending_reconciliation")):
+                    raise ExecutionQuarantineError()
+                action = RiskAction(user_id=self.user_id, kind="emergency_liquidate", scope="account",
+                                    reason=reason, status="pending_reconciliation",
+                                    details={"observed_at": datetime.now(timezone.utc).isoformat(),
+                                             "account_scope": order_state.account_scope(self.alpaca),
+                                             "note": "紧急平仓请求待核实，禁止重复提交"})
+                db.add(action)
                 db.commit()
+                action_id = action.id
+            result = await asyncio.to_thread(self.alpaca.close_all_positions)
+            requests = []
+            for item in result or []:
+                body = item.get("body", item) if isinstance(item, dict) else None
+                if isinstance(body, dict) and body.get("id"):
+                    requests.append({k: str(body.get(k) or "") for k in ("id", "symbol", "side", "qty")})
+            with SessionLocal() as db:
+                action = db.get(RiskAction, action_id)
+                action.details = {**action.details, "requests": requests,
+                                  "note": "已发出紧急平仓请求，等待成交、持仓及委托核实"}
+                db.commit()
+            await self._settle_liquidation(action_id)
         await self.log("critical", "risk", "已向当前券商账户发送全部平仓指令")
         await websocket_manager.broadcast(self.user_id, "engine", {"status": "liquidating"})
         return result
+
+    async def _settle_liquidation(self, action_id: int) -> None:
+        """An accepted close request is not proof of execution. Never re-post it here."""
+        with SessionLocal() as db:
+            action = db.get(RiskAction, action_id)
+            if (not action or action.user_id != self.user_id or action.status != "pending_reconciliation"
+                    or (action.details or {}).get("account_scope") != order_state.account_scope(self.alpaca)):
+                return
+            requests = (action.details or {}).get("requests")
+        if requests is None:
+            return
+        try:
+            positions = await self._fresh_positions()
+            if any(abs(as_float(row["qty"])) > 1e-9 for row in positions):
+                return
+            if any(execution_scope.is_open(row) for row in await self._fresh_open_orders()):
+                return
+            closed = defaultdict(float)
+            for request in requests:
+                order = await asyncio.to_thread(self.alpaca.get_order_by_id, request["id"])
+                if (not order_state.terminal_observation(order, request["id"], request)
+                        or self._order_status_str(order) != "filled"):
+                    return
+                symbol = str(order["symbol"]).upper()
+                closed[symbol] += float(order["filled_qty"]) * (1 if self._order_side(order) == "sell" else -1)
+            ledger = self._ledger_snapshot()
+            required = defaultdict(float)
+            for (_, symbol), qty in ledger.items():
+                required[symbol] += qty
+            for symbol, qty in required.items():
+                if abs(qty) <= 1e-9 or closed[symbol] * qty < qty * qty - 1e-9:
+                    return
+                lookup = getattr(self.alpaca, "get_position_qty", None)
+                if lookup and not abs(float(await asyncio.to_thread(lookup, symbol))) <= 1e-9:
+                    return
+            if any(abs(as_float(row["qty"])) > 1e-9 for row in await self._fresh_positions()):
+                return
+        except Exception as exc:
+            await self.log("warning", "risk", "紧急平仓结果仍待核对",
+                           {"action_id": action_id, "error": type(exc).__name__})
+            return
+        with SessionLocal() as db:
+            action = db.get(RiskAction, action_id)
+            rows = db.scalars(select(StrategyPosition).where(
+                StrategyPosition.user_id == self.user_id, StrategyPosition.qty != 0)).all()
+            if ledger != {(row.strategy_id, row.symbol.upper()): row.qty for row in rows}:
+                return
+            for row in rows:
+                row.qty, row.entry_count = 0, 0
+            action.status = "completed"
+            action.details = {**action.details, "verified_at": datetime.now(timezone.utc).isoformat(),
+                              "closed_qty": dict(closed), "note": "已核实平仓成交、空仓及无开放委托"}
+            db.commit()
 
     async def log(self, level: str, category: str, message: str, details: dict | None = None) -> None:
         with SessionLocal() as db:
@@ -5337,53 +6225,102 @@ class TradingEngine:
         )
         return True
 
+    async def _cash_snapshot(self) -> tuple[dict, float]:
+        reader = getattr(self.alpaca, "get_account_fresh", None) or self.alpaca.get_account
+        account = await asyncio.to_thread(reader)
+        cash = as_float(account.get("cash"), math.nan)
+        if not math.isfinite(cash) or account.get("trading_blocked"):
+            raise AlpacaTransientError("现金余额不可核实或账户被限制")
+        return account, cash
+
+    async def _sweep_quote(self, symbol: str, side: str, settings: RiskSettings) -> float:
+        quotes = await asyncio.to_thread(self.alpaca.get_latest_quotes, [symbol])
+        quote = quotes.get(symbol) or {}
+        price = as_float(quote.get(f"{side}_price") or quote.get("bp" if side == "bid" else "ap"))
+        stamp = self._payload_datetime(quote.get("timestamp") or quote.get("t"))
+        if (not stamp or not math.isfinite(price) or price <= 0
+                or not -2 <= (datetime.now(timezone.utc) - stamp).total_seconds() <= settings.stale_data_seconds):
+            raise AlpacaTransientError("现金管理最新报价无效或过期")
+        return price
+
+    def _sweep_working(self, db, symbol: str) -> bool:
+        return bool(auxiliary.pending(db, self.user_id) or db.scalar(select(OrderRecord.id).where(
+            OrderRecord.user_id == self.user_id, OrderRecord.symbol == symbol,
+            OrderRecord.purpose.in_([execution_scope.ROLE_CASH_ENTRY, execution_scope.ROLE_CASH_EXIT]),
+            OrderRecord.status.not_in(TERMINAL_ORDER_STATUSES))))
+
     async def _execute_cash_sweep_liquidation_if_needed(
-        self,
-        risk_settings: RiskSettings,
-        target_symbol: str,
-        estimated_cost: float,
-    ) -> None:
-        sweep_symbol = (risk_settings.cash_sweep_symbol or "SGOV").upper()
-        if target_symbol.upper() == sweep_symbol or estimated_cost <= 0:
-            return
+        self, risk_settings: RiskSettings, target_symbol: str, estimated_cost: float, signal_id: str
+    ) -> bool:
+        symbol = risk_settings.cash_sweep_symbol.upper()
+        if target_symbol.upper() == symbol:
+            return True
+        if (not risk_settings.cash_sweep_enabled or not math.isfinite(estimated_cost) or estimated_cost <= 0
+                or not getattr(self.alpaca, "paper", False)
+                or getattr(self.alpaca, "broker_name", "alpaca") != "alpaca"):
+            return False
+        account = order_state.account_scope(self.alpaca)
+        key = auxiliary.client_key("qp-sweep-sell-", account, self.user_id, signal_id)
         try:
+            snapshot, cash = await self._cash_snapshot()
             positions = await self._fresh_positions()
-            sweep_qty = self._position_qty(positions, sweep_symbol)
-            if sweep_qty <= 0:
-                return
-            sweep_pos = next(
-                (p for p in positions if str(p.get("symbol", "")).upper() == sweep_symbol),
-                None,
-            )
-            sweep_price = as_float((sweep_pos or {}).get("current_price")) or 100.0
-            buffer_pct = getattr(risk_settings, "cash_sweep_buffer_pct", 2.0)
-            required_dollar = estimated_cost * (1.0 + max(0.0, buffer_pct) / 100.0)
-            needed_qty = int(math.ceil(required_dollar / max(sweep_price, 0.01)))
-            sell_qty = min(sweep_qty, float(needed_qty))
-            if sell_qty > 0:
-                client_order_id = f"qp-sweep-sell-{uuid.uuid4().hex[:16]}"
-                await self._verify_long_only_sell_capacity(
-                    sweep_symbol, sell_qty, client_order_id
-                )
-                await asyncio.to_thread(
-                    self.alpaca.submit_exit_order,
-                    sweep_symbol,
-                    sell_qty,
-                    client_order_id,
-                )
-                await self.log(
-                    "info",
-                    "order",
-                    f"[现金管理] 买入 {target_symbol} 自动市价卖出 {sell_qty} 股 {sweep_symbol} 释放资金",
-                    {"target_symbol": target_symbol, "sweep_symbol": sweep_symbol, "qty": sell_qty},
-                )
+            from .portfolio import account_checks
+            if account_checks(snapshot, positions):
+                self.account_snapshot_issue = "赎回前现金与持仓快照不一致，暂停新增风险"
+                return False
+            cash -= sum(abs(as_float(row.get("market_value"))) for row in positions if as_float(row.get("qty")) < 0)
+            cost = estimated_cost - cash
+            with SessionLocal() as db:
+                owned = self._managed_cash_qty(db, risk_settings, positions)
+                prior = db.get(AuxiliaryIntent, key)
+                if self._sweep_working(db, symbol):
+                    return False
+                if prior:
+                    order = db.get(OrderRecord, prior.order_id) if prior.order_id else None
+                    if not order or order.status != "filled" or order.filled_qty < prior.qty:
+                        return False
+                    return cost <= 0 and self._control_allows()
+            if cost <= 0:
+                return self._control_allows()
+            if owned <= 0:
+                return False
+            bid = await self._sweep_quote(symbol, "bid", risk_settings)
+            qty = math.ceil(cost * (1 + risk_settings.cash_sweep_buffer_pct / 100) / bid)
+            if (qty > owned or qty > self._position_qty(positions, symbol)
+                    or not (await asyncio.to_thread(self.alpaca.get_clock)).get("is_open")):
+                return False
+            await self._verify_long_only_sell_capacity(symbol, qty, key)
+            if not self._control_allows():
+                return False
+            with SessionLocal() as db:
+                current = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+                if (not current or not current.cash_sweep_enabled or current.cash_sweep_symbol != symbol
+                        or self._sweep_working(db, symbol) or self._managed_cash_qty(db, current, positions) < qty):
+                    return False
+                intent = auxiliary.reserve(
+                    db, client_id=key, user_id=self.user_id, account=account, symbol=symbol, qty=qty,
+                    purpose=execution_scope.ROLE_CASH_EXIT,
+                    details={"target_symbol": target_symbol, "signal_id": signal_id, "shortfall": cost})
+            order = await self._post_auxiliary(intent, self.alpaca.submit_exit_order, symbol, qty, key)
+            if not order:
+                return False
+            await self.log("info", "order", f"[现金管理] 买入 {target_symbol} 自动市价卖出 {qty} 股 {symbol} 释放资金",
+                           {"target_symbol": target_symbol, "sweep_symbol": symbol, "qty": qty,
+                            "order_id": order["id"], "status": self._order_status_str(order)})
+            return False
         except Exception as exc:
-            await self.log("warning", "risk", f"[现金管理] 自动赎回 {sweep_symbol} 失败: {exc}")
+            await self.log("warning", "risk", f"[现金管理] 自动赎回 {symbol} 未确认，暂停关联买单",
+                           {"signal_id": signal_id, "error": type(exc).__name__})
+            return False
 
     def last_cash_rotation_at(self) -> datetime | None:
         """Last strategy buy or SGOV redemption; reinvestment waits after either."""
         with SessionLocal() as db:
             values = [
+                db.scalar(select(func.max(AuxiliaryIntent.created_at)).where(
+                    AuxiliaryIntent.user_id == self.user_id,
+                    AuxiliaryIntent.purpose.in_([execution_scope.ROLE_CASH_ENTRY, execution_scope.ROLE_CASH_EXIT]),
+                )),
                 db.scalar(select(func.max(EventLog.created_at)).where(
                     EventLog.user_id == self.user_id,
                     EventLog.message.like('[现金管理] 买入 %自动市价卖出%'),
@@ -5417,74 +6354,110 @@ class TradingEngine:
         return {'state': state, 'reason': reason, 'until': until, 'last_rotation_at': last,
                 'min_trade_usd': float(getattr(risk_settings, 'cash_sweep_min_trade_usd', 0) or 0)}
 
+    def recent_cash_orders(self, db, limit: int = 12) -> list[dict]:
+        scope = order_state.account_scope(self.alpaca)
+        purposes = [execution_scope.ROLE_CASH_ENTRY, execution_scope.ROLE_CASH_EXIT]
+        records = db.scalars(select(OrderRecord).where(
+            OrderRecord.user_id == self.user_id, OrderRecord.account_scope == scope,
+            OrderRecord.purpose.in_(purposes)).order_by(OrderRecord.submitted_at.desc()).limit(limit)).all()
+        items = [{"reference": record.id[:12], "created_at": record.submitted_at, "symbol": record.symbol,
+                  "side": record.side, "qty": record.qty, "status": record.status,
+                  "filled_qty": record.filled_qty, "reason": order_state.order_data(record).get("reject_reason")}
+                 for record in records]
+        for intent in db.scalars(select(AuxiliaryIntent).where(
+                AuxiliaryIntent.user_id == self.user_id, AuxiliaryIntent.account_scope == scope,
+                AuxiliaryIntent.order_id.is_(None), AuxiliaryIntent.purpose.in_(purposes)
+        ).order_by(AuxiliaryIntent.created_at.desc()).limit(limit)):
+            items.append({"reference": intent.client_order_id[-12:], "created_at": intent.created_at,
+                          "symbol": intent.symbol, "side": "buy" if intent.purpose == purposes[0] else "sell",
+                          "qty": intent.qty, "status": intent.status, "reason": (intent.details or {}).get("last_error")})
+        return sorted(items, key=lambda row: order_state.parse_time(row["created_at"]), reverse=True)[:limit]
+
     def cash_sweep_block_reason(self, risk_settings: RiskSettings) -> str:
         status = self.cash_sweep_status(risk_settings)
         return '' if status['state'] == 'ready' else status['reason']
 
-    async def _execute_cash_sweep_investment(
-        self,
-        risk_settings: RiskSettings,
-    ) -> None:
-        if not getattr(self.alpaca,'supports_cash_sweep',True) or not getattr(risk_settings, "cash_sweep_enabled", False):
+    async def _execute_cash_sweep_investment(self, risk_settings: RiskSettings) -> None:
+        if (not getattr(self.alpaca, "supports_cash_sweep", True)
+                or not getattr(self.alpaca, "paper", False)
+                or getattr(self.alpaca, "broker_name", "alpaca") != "alpaca"
+                or self.cash_sweep_block_reason(risk_settings) or self.last_reconciliation_error
+                or self.account_snapshot_issue):
             return
-        if self.cash_sweep_block_reason(risk_settings):
-            return
-        sweep_symbol = (risk_settings.cash_sweep_symbol or "SGOV").upper()
+        symbol = risk_settings.cash_sweep_symbol.upper()
+        scope = order_state.account_scope(self.alpaca)
         try:
-            clock = await asyncio.to_thread(self.alpaca.get_clock)
-            if not bool(clock.get("is_open")):
+            if not (await asyncio.to_thread(self.alpaca.get_clock)).get("is_open"):
                 return
-            account = await asyncio.to_thread(self.alpaca.get_account)
-            cash = as_float(account.get("cash") or account.get("buying_power"))
-            # Short-sale proceeds sit in cash but are collateral, not idle money.
-            reader = getattr(self.alpaca, "get_positions", None)
-            positions = await asyncio.to_thread(reader) if reader is not None else []
-            cash -= sum(abs(as_float(position.get("market_value"))) for position in positions
-                        if as_float(position.get("qty")) < 0)
-            # Keep at least  buffer or min trade threshold
-            if cash < 150.0:
-                return
-            open_orders = await self._fresh_open_orders()
-            # Do not submit SGOV buy order if there are active buy orders
-            has_pending_buys = any(
-                self._order_side(o) == "buy" and not self._order_is_terminal(o)
-                for o in open_orders
-            )
-            if has_pending_buys:
-                return
-            quotes = await asyncio.to_thread(self.alpaca.get_latest_quotes, [sweep_symbol])
-            quote = quotes.get(sweep_symbol) or {}
-            ask_price = as_float(quote.get("ask_price") or quote.get("price")) or 100.0
-            invest_cash = cash - 50.0 # leave  buffer
-            if invest_cash < float(getattr(risk_settings, 'cash_sweep_min_trade_usd', 0) or 0):
-                return
-            buy_qty = int(invest_cash // max(ask_price, 0.01))
-            if buy_qty >= 1:
-                client_order_id = f"qp-sweep-buy-{uuid.uuid4().hex[:16]}"
-                async with self._order_submission_lock:
-                    with SessionLocal() as db:
-                        state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-                        current_risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
-                        pending = db.scalar(select(Signal.id).where(Signal.user_id == self.user_id, Signal.status.in_(UNRESOLVED_ORDER_STATUSES)))
-                        if (state is None or state.status != 'running' or current_risk is None
-                            or not current_risk.cash_sweep_enabled or pending is not None
-                            or self.cash_sweep_block_reason(current_risk)
-                            or self._active_incident_symbols()):
+            async with self._order_submission_lock:
+                if not self._control_allows() or self._uncertain_symbols:
+                    return
+                with SessionLocal() as db:
+                    state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+                    if self._unsettled_action(db) or (self._task is not None and
+                            self.reconciliation_gate(state, datetime.now(timezone.utc))):
+                        return
+                snapshot, cash = await self._cash_snapshot()
+                positions = await self._fresh_positions()
+                from .portfolio import account_checks
+                if account_checks(snapshot, positions):
+                    self.account_snapshot_issue = "现金管理账户净值与持仓无法核实，暂停新增风险"
+                    return
+                cash -= sum(abs(as_float(row.get("market_value"))) for row in positions if as_float(row.get("qty")) < 0)
+                if cash <= 50 or not math.isfinite(cash):
+                    return
+                orders = await self._fresh_open_orders()
+                if any(self._order_side(order) == "buy" and not self._order_is_terminal(order) for order in orders):
+                    return
+                if self._audit_long_only_invariants(positions, orders):
+                    return
+                if any(row["status"] in execution_scope.COVERAGE_PROBLEMS for row in self.protection_status(orders, positions)):
+                    return
+                price = await self._sweep_quote(symbol, "ask", risk_settings)
+                equity = as_float(snapshot.get("equity"))
+                power = as_float(snapshot.get("buying_power"))
+                current_value = abs(self._position_qty(positions, symbol)) * price
+                if (not math.isfinite(power) or not math.isfinite(equity) or power <= 0 or equity <= 0
+                        or any(not math.isfinite(as_float(row.get("market_value"), math.nan)) for row in positions)):
+                    return
+                gross = sum(abs(as_float(row.get("market_value"))) for row in positions)
+                free = min(cash - 50, power, equity * risk_settings.max_symbol_pct / 100 - current_value,
+                           equity * risk_settings.max_total_exposure_pct / 100 - gross)
+                qty = math.floor(free / (price * (1 + risk_settings.cash_sweep_buffer_pct / 100)))
+                if qty < 1 or qty * price < risk_settings.cash_sweep_min_trade_usd:
+                    return
+                with SessionLocal() as db:
+                    state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+                    current = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+                    pending = db.scalar(select(Signal.id).where(Signal.user_id == self.user_id,
+                                                                Signal.status.in_(UNRESOLVED_ORDER_STATUSES)))
+                    if (not current or self.cash_sweep_block_reason(current) or current.cash_sweep_symbol != symbol
+                            or self._risk_settings_snapshot(current) != self._risk_settings_snapshot(risk_settings)
+                            or current.cash_sweep_buffer_pct != risk_settings.cash_sweep_buffer_pct
+                            or qty * price < current.cash_sweep_min_trade_usd or self._sweep_working(db, symbol)
+                            or pending or not self._control_allows() or scope != order_state.account_scope(self.alpaca)):
+                        return
+                    risk = self.risk.check_session_limits(snapshot, current, state)
+                    db.commit()
+                    if risk.allowed:
+                        key = auxiliary.client_key("qp-sweep-buy-", scope, self.user_id, symbol,
+                                                   datetime.now(ET).date().isoformat(), cash, self._position_qty(positions, symbol))
+                        if db.get(AuxiliaryIntent, key):
                             return
-                    await asyncio.to_thread(
-                        self.alpaca.submit_entry_order,
-                        symbol=sweep_symbol,
-                        qty=buy_qty,
-                        notional=None,
-                        order_type="market",
-                        time_in_force="day",
-                        client_order_id=client_order_id,
-                    )
-                await self.log(
-                    "info",
-                    "order",
-                    f"[现金管理] 闲置资金自动买入 {buy_qty} 股 {sweep_symbol}",
-                    {"sweep_symbol": sweep_symbol, "qty": buy_qty, "cash": cash},
-                )
+                        intent = auxiliary.reserve(db, client_id=key, user_id=self.user_id, account=scope,
+                                                   symbol=symbol, purpose=execution_scope.ROLE_CASH_ENTRY,
+                                                   qty=qty, details={"cash": cash, "price": price})
+                if not risk.allowed:
+                    if risk.halt_engine:
+                        await self._halt_locked(risk.reason, "circuit_breaker")
+                    return
+                order = await self._post_auxiliary(intent, self.alpaca.submit_entry_order,
+                                                   symbol=symbol, qty=qty, notional=None, order_type="market",
+                                                   time_in_force="day", client_order_id=key)
+                if order:
+                    await self.log("info", "order", f"[现金管理] 已请求买入 {qty} 股 {symbol}",
+                                   {"sweep_symbol": symbol, "qty": qty, "order_id": order["id"],
+                                    "status": self._order_status_str(order)})
         except Exception as exc:
-            await self.log("warning", "risk", f"[现金管理] 自动买入 {sweep_symbol} 失败: {exc}")
+            await self.log("warning", "risk", f"[现金管理] 暂缓自动买入 {symbol}，数据或订单未确认",
+                           {"error": type(exc).__name__})

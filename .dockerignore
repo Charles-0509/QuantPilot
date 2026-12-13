@@ -1,5 +1,13 @@
 .git
 .env
+.env.*
+docs/research/
+docs/strategies/
+.codex/
+*.tar.gz
+**/*.db
+**/*.db-*
+**/*.sqlite*
 .venv
 data
 frontend/node_modules

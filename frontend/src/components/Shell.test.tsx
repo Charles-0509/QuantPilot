@@ -35,6 +35,7 @@ describe('Shell connection status', () => {
     vi.stubGlobal('WebSocket', MockWebSocket)
     api.mockReset()
     api.mockImplementation((path: string) => {
+      if (path === '/api/health') return Promise.resolve({ status: 'ok' })
       if (path === '/api/connection') return Promise.resolve({
         configured: true,
         connected: false,

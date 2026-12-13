@@ -46,7 +46,8 @@ class Broker:
         return [{"symbol": "SPY", "qty": str(self.position)}]
 
     def get_latest_quotes(self, symbols):
-        return {"SPY": {"bid_price": self.bid}}
+        return {"SPY": {"bid_price": self.bid, "ask_price": self.bid + .01,
+                        "timestamp": datetime.now(timezone.utc).isoformat()}}
 
     def get_order_by_client_id(self, client_order_id):
         return self.by_client.get(client_order_id)
@@ -55,7 +56,8 @@ class Broker:
         order = {"id": f"oco-{len(self.submitted)}", "client_order_id": client_order_id, "symbol": symbol,
                  "side": "sell", "type": "limit", "order_class": "oco", "qty": str(qty), "filled_qty": "0",
                  "status": "new", "limit_price": str(take),
-                 "legs": [{"id": f"oco-{len(self.submitted)}-sl", "client_order_id": "x", "symbol": symbol,
+                 "legs": [{"id": f"oco-{len(self.submitted)}-sl",
+                           "client_order_id": f"leg-{len(self.submitted)}", "symbol": symbol,
                            "side": "sell", "type": "stop", "qty": str(qty), "filled_qty": "0", "status": "held",
                            "stop_price": str(stop)}]}
         self.submitted.append((symbol, qty, stop, take, client_order_id))

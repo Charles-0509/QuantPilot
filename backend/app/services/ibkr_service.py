@@ -299,6 +299,11 @@ class IBKRService:
         except (ValueError, TypeError):
             return default
 
+    def get_account_fresh(self):
+        with self._lock:
+            self._cache.pop("summary", None)
+            return self.get_account()
+
     def get_account(self):
         account = self._verify_account()
         summary = self._cached(
@@ -688,6 +693,9 @@ class IBKRService:
             for o in self._orders(True)
             if o["status"] not in {"filled", "canceled", "rejected", "expired", "replaced"}
         ]
+
+    def get_order_by_id(self, order_id):
+        return next((order for order in self._orders(True) if order["id"] == order_id), None)
 
     def get_order_by_client_id(self, client_order_id):
         reference = self._reference(client_order_id)

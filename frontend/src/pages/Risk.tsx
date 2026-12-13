@@ -2,18 +2,29 @@ import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Bomb, Coins, Save, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { api, formatTime } from '../api'
-import type { CashSweepStatus, RiskSettings } from '../types'
+import type { CashSweepStatus, EngineStatus, PortfolioSnapshot, RiskSettings } from '../types'
 import { Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
-import RiskActions from '../components/RiskActions'
+import RiskActions, { ProtectionPanel } from '../components/RiskActions'
+import { SnapshotNotice } from '../components/PortfolioPanels'
 
 export default function Risk() {
   const client = useQueryClient()
+  const engine = useQuery({ queryKey: ['engine'], queryFn: () => api<EngineStatus>('/api/engine'), refetchInterval: 5000 })
+  const portfolio = useQuery({ queryKey: ['portfolio'], queryFn: () => api<PortfolioSnapshot>('/api/portfolio'), retry: false, refetchInterval: 10000 })
+  const active = !engine.error && engine.data?.control_context && engine.data.broker && engine.data.paper != null ? engine.data : null
+  const accountLabel = active ? `${active.broker?.toUpperCase()} ${active.paper ? '模拟账户' : '真实账户'}` : '账户环境待核实'
+  const supportsSweep = active?.broker === 'alpaca' && active.paper
   const query = useQuery({ queryKey: ['risk-settings'], queryFn: () => api<RiskSettings>('/api/risk-settings') })
   const sweepStatus = useQuery({ queryKey: ['cash-sweep-status'], queryFn: () => api<CashSweepStatus>('/api/cash-sweep/status'), refetchInterval: 30000 })
   const [form, setForm] = useState<RiskSettings | null>(null)
   useEffect(() => { if (query.data) setForm(query.data) }, [query.data])
   const save = useMutation({ mutationFn: () => api<RiskSettings>('/api/risk-settings', { method: 'PUT', body: JSON.stringify(form) }), onSuccess: () => { client.invalidateQueries({ queryKey: ['risk-settings'] }); client.invalidateQueries({ queryKey: ['cash-sweep-status'] }) } })
-  const emergency = useMutation({ mutationFn: () => api<any>('/api/engine/emergency-liquidate', { method: 'POST', body: JSON.stringify({ reason: '用户从风险中心触发紧急平仓' }) }) })
+  const emergency = useMutation({
+    mutationFn: (context: string) => api('/api/engine/emergency-liquidate', {
+      method: 'POST', body: JSON.stringify({ reason: '用户从风险中心触发紧急平仓', confirm_account_scope: true, control_context: context }),
+    }),
+    onSettled: () => ['portfolio', 'engine', 'risk-actions'].forEach(key => client.invalidateQueries({ queryKey: [key] })),
+  })
   if (query.error) return <ErrorPanel message={(query.error as Error).message} />
   if (query.isLoading || !form) return <Loading label="正在加载风险闸门" />
 
@@ -25,9 +36,13 @@ export default function Risk() {
       <RiskGauge title="总持仓暴露上限" value={form.max_total_exposure_pct} icon={<ShieldAlert size={18} />} />
       <RiskGauge title="日内回撤熔断" value={form.max_intraday_drawdown_pct} icon={<AlertTriangle size={18} />} />
     </div>
+    {portfolio.error ? <ErrorPanel message={portfolio.error.message} /> : <>
+      <SnapshotNotice snapshot={portfolio.data} />
+      <ProtectionPanel snapshot={portfolio.data} />
+    </>}
     <div className="dashboard-grid">
       <Card>
-        <div className="form-section"><div className="form-section-title"><div><h3>全局风险参数</h3><p>所有百分比均以当前 Alpaca Paper 账户净值计算。</p></div></div>
+        <div className="form-section"><div className="form-section-title"><div><h3>全局风险参数</h3><p>{accountLabel} · 仓位百分比按当前账户净值计算。</p></div></div>
           <div className="form-grid">
             <RiskField label="单只股票最大仓位 %" keyName="max_symbol_pct" form={form} setForm={setForm} />
             <RiskField label="总持仓最大暴露 %" keyName="max_total_exposure_pct" form={form} setForm={setForm} />
@@ -42,8 +57,8 @@ export default function Risk() {
         <div className="form-section">
           <div className="form-section-title">
             <div>
-              <h3><Coins size={18} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6, color: '#f59e0b' }} />SGOV 现金管理 / 自动扫单与赎回</h3>
-              <p>闲置资金买入超短债吃息，有其他股票买入信号时自动卖出 SGOV 腾出资金。</p>
+              <h3><Coins size={18} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6, color: '#f59e0b' }} />现金管理 · {form.cash_sweep_symbol}</h3>
+              <p>{supportsSweep ? '仅使用已核实的可用现金和现金管理份额。手工持仓不用于自动赎回。' : '仅支持 Alpaca 模拟账户。'}</p>
             </div>
           </div>
           <div className="card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -51,11 +66,12 @@ export default function Risk() {
               <input
                 type="checkbox"
                 checked={form.cash_sweep_enabled}
+                disabled={!supportsSweep && !form.cash_sweep_enabled}
                 onChange={(e) => setForm({ ...form, cash_sweep_enabled: e.target.checked })}
                 style={{ width: 18, height: 18 }}
               />
               <span style={{ fontWeight: 600, color: form.cash_sweep_enabled ? '#42e6a4' : '#94a3b8' }}>
-                {form.cash_sweep_enabled ? '已启用 SGOV 自动现金管理' : '已关闭 SGOV 自动现金管理'}
+                {form.cash_sweep_enabled ? '启用自动现金管理' : '关闭自动现金管理'}
               </span>
             </label>
             <div className="form-grid">
@@ -95,17 +111,27 @@ export default function Risk() {
               ：{sweepStatus.data.reason}{sweepStatus.data.until ? `，至 ${formatTime(sweepStatus.data.until)}` : ''}；最近一次资金轮动 {formatTime(sweepStatus.data.last_rotation_at)}
             </div>}
             <div className="warning-callout" style={{ borderColor: 'rgba(245,158,11,.2)', color: '#cbd5e1' }}>
-              闲置现金达到最小金额、且距离最近一次策略买入或赎回超过冷却时间，才会买入 {form.cash_sweep_symbol || 'SGOV'}。策略买入需要资金时仍会先卖出（目标金额 × {1 + (form.cash_sweep_buffer_pct || 2) / 100}）的 {form.cash_sweep_symbol || 'SGOV'}；“暂停”只停止自动买入，不阻止为策略买单释放资金。取消上方勾选则完全停止现金管理。
+              冷却结束后，系统按可用现金和风控上限计算买入量。策略买单资金不足时，按现金缺口加 {form.cash_sweep_buffer_pct}% 缓冲估算赎回股数，等待成交和余额确认。暂停期间仅允许赎回。关闭后不再发起买卖，原持仓保留。
             </div>
+            {sweepStatus.error && <ErrorPanel message={sweepStatus.error.message} />}
+            {!!sweepStatus.data?.recent_orders?.length && <details>
+              <summary>现金管理最近委托及结果</summary>
+              {sweepStatus.data.recent_orders.map(row => <p key={row.reference} className="field-hint">
+                {formatTime(row.created_at)} · {row.symbol} {row.side === 'buy' ? '买入' : '赎回'} {row.filled_qty ?? '—'} / {row.qty} 股 · {row.status}
+                {row.reason && ` · ${row.reason}`} · {row.reference}
+              </p>)}
+            </details>}
           </div>
         </div>
       </Card>
       <Card style={{ gridColumn: '1 / -1' }}>
-        <div className="card-header"><div><h2>紧急控制区</h2><p>只影响 Alpaca 模拟盘，不涉及实盘资金</p></div><Bomb size={18} color="#ff647c" /></div>
+        <div className="card-header"><div><h2>紧急控制区</h2><p>{accountLabel}{active?.paper === false && ' · 会直接影响真实资金'}</p></div><Bomb size={18} color="#ff647c" /></div>
         <div className="card-pad">
           <div className="warning-callout">紧急平仓属于账户级处置：会先暂停交易引擎、取消全部未成交订单（包括手工订单和保护单），然后提交全部持仓的平仓请求。该操作需要浏览器二次确认。自动熔断不会执行这一步。</div>
-          <Button variant="danger" style={{ width: '100%', marginTop: 18 }} disabled={emergency.isPending} onClick={() => { if (window.confirm('确认取消全部模拟订单并平掉所有模拟持仓？')) emergency.mutate() }}><Bomb size={16} />{emergency.isPending ? '正在发送指令' : '紧急撤单并全部平仓'}</Button>
-          {emergency.data && <div className="warning-callout" style={{ marginTop: 14, borderColor: 'rgba(66,230,164,.25)', color: '#42e6a4' }}>紧急平仓指令已经发送到 Alpaca 模拟盘。</div>}
+          <Button variant="danger" style={{ width: '100%', marginTop: 18 }} disabled={!active || emergency.isPending}
+            onClick={() => { if (active?.control_context && window.confirm(`确认撤销 ${accountLabel} 的全部委托并平掉所有持仓，包括手工持仓？`)) emergency.mutate(active.control_context) }}>
+            <Bomb size={16} />{emergency.isPending ? '正在发送指令' : '紧急撤单并全部平仓'}</Button>
+          {emergency.isSuccess && emergency.variables === active?.control_context && <div className="warning-callout">已发送平仓请求，成交与剩余持仓请查看处置记录。</div>}
         </div>
       </Card>
     </div>

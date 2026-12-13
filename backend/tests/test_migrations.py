@@ -50,8 +50,47 @@ def test_auth_migration_handles_fresh_and_existing_sqlite(tmp_path: Path) -> Non
     )
     with upgraded.connect() as connection:
         assert connection.scalar(text("SELECT value FROM preserved_records")) == "keep-me"
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0015_decision_and_research"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0016_order_safety"
     upgraded.dispose()
+
+
+def test_0015_orders_preserve_owners_nested_legs_and_real_fill_times(tmp_path):
+    import json
+
+    path = tmp_path / "old-orders.db"
+    legacy = create_engine(f"sqlite:///{path}")
+    with legacy.begin() as conn:
+        conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
+        conn.execute(text("INSERT INTO alembic_version VALUES ('0015_decision_and_research')"))
+        conn.execute(text("CREATE TABLE auth_users (id INTEGER PRIMARY KEY)"))
+        conn.execute(text("CREATE TABLE orders (id TEXT PRIMARY KEY, user_id INTEGER, strategy_id TEXT, "
+                          "symbol TEXT, client_order_id TEXT UNIQUE, filled_qty FLOAT, raw JSON)"))
+        orders = [
+            ("entry", 1, 2, {"order": {"legs": [{"id": "stop"}, {"id": "other"}],
+                                       "filled_at": "2026-05-01T15:34:11-04:00"}}),
+            ("stop", 1, 1, {"event": "partial_fill", "timestamp": "2026-05-02T14:30:00Z",
+                            "order": {"replaces": "old"}}),
+            ("other", 2, 1, {"parent_order_id": "entry"}),
+            ("take", 1, 1, {"parent_order_id": "entry", "filled_at": "not-a-timestamp"}),
+        ]
+        for order_id, user_id, filled, raw in orders:
+            conn.execute(text("INSERT INTO orders VALUES (:id,:user,'s','AAA',:id,:filled,:raw)"),
+                         {"id": order_id, "user": user_id, "filled": filled, "raw": json.dumps(raw)})
+    legacy.dispose()
+    alembic(path, "head")
+    alembic(path, "head")
+    with legacy.connect() as conn:
+        rows = {item["id"]: item for item in conn.execute(text("SELECT * FROM orders")).mappings()}
+        assert len(rows) == 4 and rows["entry"]["execution_at"].startswith("2026-05-01 19:34:11")
+        assert rows["stop"]["execution_at"].startswith("2026-05-02 14:30:00")
+        assert rows["stop"]["replaces_id"] == "old" and rows["stop"]["filled_qty"] == 1
+        for key in ["stop", "take"]:
+            assert rows[key]["parent_order_id"] == "entry" and rows[key]["purpose"] == "protective"
+        assert rows["other"]["parent_order_id"] is None
+        assert rows["take"]["execution_at"] is None
+        assert conn.scalar(text("PRAGMA quick_check")) == "ok"
+        assert conn.scalar(text("SELECT count(*) FROM auxiliary_intents")) == 0
+    legacy.dispose()
 
 
 def test_multi_user_migration_assigns_existing_records_to_admin(tmp_path: Path) -> None:
@@ -94,7 +133,7 @@ def test_multi_user_migration_assigns_existing_records_to_admin(tmp_path: Path) 
         assert connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='template'")) is None
         for table in ("backtest_runs", "signals", "orders", "event_logs", "risk_settings", "engine_state", "connection_config", "watchlist"):
             assert connection.scalar(text(f"SELECT user_id FROM {table} LIMIT 1")) == 1
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0015_decision_and_research"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0016_order_safety"
         assert "filled_qty" in {column["name"] for column in inspect(upgraded).get_columns("orders")}
         assert "strategy_positions" in inspect(upgraded).get_table_names()
     upgraded.dispose()

@@ -1,4 +1,4 @@
-export type Bar = { timestamp: string; open: number; high: number; low: number; close: number; volume: number; feed?: string }
+export type Bar = { timestamp: string; open: number; high: number; low: number; close: number; volume: number; feed?: string; fetched_at?: string; stale?: boolean }
 
 export const MA_LINES = [
   { period: 20, color: '#4f8cff' },

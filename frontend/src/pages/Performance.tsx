@@ -23,7 +23,7 @@ function minutes(value: number | null) {
 export default function Performance() {
   const query = useQuery({
     queryKey: ['performance'],
-    queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformance[] }>('/api/performance/strategies'),
+    queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformance[]; paper?: boolean; broker?: string }>('/api/performance/strategies'),
     refetchInterval: 60000,
   })
   const [selected, setSelected] = useState<string | null>(null)
@@ -31,23 +31,24 @@ export default function Performance() {
   if (query.error) return <ErrorPanel message={(query.error as Error).message} />
   const rows = query.data!.strategies
   const current = rows.find((row) => row.strategy_id === selected) || rows[0]
-  const total = rows.reduce((sum, row) => sum + row.total_pnl, 0)
+  const total = rows.some(row => row.total_pnl == null) ? null : rows.reduce((sum, row) => sum + (row.total_pnl ?? 0), 0)
 
   return <>
-    <PageHeader eyebrow="LIVE PAPER ATTRIBUTION" title="策略绩效" description="用每个策略自己的模拟盘成交计算盈亏，不含手动持仓、现金管理和其他策略。已扣除券商回报的佣金（Alpaca 股票交易佣金为 0）。" />
+    <PageHeader eyebrow={query.data?.paper === false ? "LIVE ACCOUNT ATTRIBUTION" : "PAPER ATTRIBUTION"} title="策略绩效"
+      description="按当前账户的策略成交计算盈亏，扣除已回报的佣金。保护单优先匹配原开仓批次，普通离场按先进先出计算。手动持仓和现金管理单独核对。" />
     {query.data!.prices_status !== 'ok' && <div className="warning-callout" style={{ marginBottom: 16 }}>当前持仓价格暂不可用，未实现盈亏可能缺失；已平仓盈亏不受影响。</div>}
     {query.data!.closes_status === 'partial' && <div className="warning-callout" style={{ marginBottom: 16 }}>历史收盘价暂时读取失败，盯市净值可能不完整；已平仓盈亏不受影响。</div>}
     {query.data!.closes_status === 'options_unavailable' && <p className="field-hint" style={{ marginBottom: 12 }}>期权历史价格需要在 Alpaca 签署 OPRA 协议，当前账户读取不到；期权持仓期间的盯市净值按开仓价估值并标记为不完整。</p>}
     <Card>
       <div className="card-header"><div><h2>策略排行榜</h2><p>按总盈亏排序；点击一行查看明细 · 更新于 {formatTime(query.data!.as_of)}</p></div>
-        <Badge tone={total >= 0 ? 'success' : 'danger'}>合计 {money(total)}</Badge></div>
+        <Badge tone={total == null ? 'warning' : total >= 0 ? 'success' : 'danger'}>{total == null ? '合计待估值' : `合计 ${money(total)}`}</Badge></div>
       {rows.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>策略</th><th>总盈亏</th><th>已实现</th><th>未实现</th><th>交易</th><th>胜率</th><th>盈亏比</th><th title="按每日收盘价盯市的策略净值最大回撤，含未实现盈亏">盯市最大回撤</th><th title="只看已平仓交易的累计盈亏，不含持仓浮亏">已实现盈亏回撤</th><th>状态</th></tr></thead>
         <tbody>{rows.map((row) => <tr key={row.strategy_id} onClick={() => setSelected(row.strategy_id)} style={{ cursor: 'pointer', background: row.strategy_id === current?.strategy_id ? 'rgba(61,246,222,.06)' : undefined }}>
           <td><strong>{row.name}</strong><div className="field-hint">{row.symbols.join(' · ')}</div></td>
-          <td className={pnlClass(row.total_pnl)}>{money(row.total_pnl)}</td>
+          <td className={pnlClass(row.total_pnl)}>{row.total_pnl == null ? '待估值' : money(row.total_pnl)}</td>
           <td className={pnlClass(row.realized_pnl)}>{money(row.realized_pnl)}</td>
-          <td className={pnlClass(row.unrealized_pnl)}>{row.open_lots.length ? money(row.unrealized_pnl) : '—'}</td>
+          <td className={pnlClass(row.unrealized_pnl)}>{row.open_lots.length && row.unrealized_pnl != null ? money(row.unrealized_pnl) : '—'}</td>
           <td>{row.trades}</td>
           <td>{row.win_rate == null ? '—' : `${row.win_rate.toFixed(0)}%`}</td>
           <td>{row.profit_factor == null ? (row.trades && !row.losses ? '无亏损' : '—') : row.profit_factor.toFixed(2)}</td>
@@ -68,7 +69,9 @@ function StrategyDetail({ row }: { row: StrategyPerformance }) {
           <Link className="button button-ghost" to={`/strategies/${row.strategy_id}`}>编辑策略</Link></div>
         <div className="card-pad stack">
           {row.diagnosis.map((note) => <p key={note}>• {note}</p>)}
-          {row.ownership_cleared_qty > 0 && <p className="field-hint">另有 {row.ownership_cleared_qty} 股在安全隔离时被清除策略归属，没有对应卖出成交，未计入盈亏。</p>}
+          {row.ownership_cleared_qty > 0 && <p className="field-hint">历史开仓有 {row.ownership_cleared_qty} 个单位无法匹配离场或现有归属，总盈亏待核。</p>}
+          {!!row.unmatched_sell_qty && <p className="field-hint">有 {row.unmatched_sell_qty} 个离场单位无法匹配开仓批次。</p>}
+          {!!row.unpriced_owned_qty && <p className="field-hint">有 {row.unpriced_owned_qty} 个持仓单位缺少可核实的开仓成本。</p>}
           <div className="table-scroll"><table className="data-table"><thead><tr><th>离场方式</th><th>次数</th><th>合计盈亏</th></tr></thead>
             <tbody>{Object.entries(row.exit_breakdown).map(([label, item]) => <tr key={label}><td>{label}</td><td>{item.count}</td><td className={pnlClass(item.pnl)}>{money(item.pnl)}</td></tr>)}</tbody></table></div>
           <p className="field-hint">平均盈利 {row.avg_win == null ? '—' : money(row.avg_win)} · 平均亏损 {row.avg_loss == null ? '—' : money(row.avg_loss)} · 平均持仓 {minutes(row.avg_holding_minutes)}</p>
@@ -78,7 +81,7 @@ function StrategyDetail({ row }: { row: StrategyPerformance }) {
         <div className="card-header"><div><h2>策略盯市净值</h2><p>资本基准 = 历史最大占用资金{row.capital_base ? `（${money(row.capital_base)}）` : ''}；每日收盘价估值，含未实现盈亏与佣金</p></div>
           {row.mtm_max_drawdown_pct != null && <Badge tone="danger">最大回撤 {row.mtm_max_drawdown_pct.toFixed(2)}%</Badge>}</div>
         {row.valuation_complete === false && <div className="warning-callout" style={{ margin: '0 16px 12px' }}>
-          估值不完整：{row.valuation_missing?.length ? `${row.valuation_missing.join('、')} 缺少收盘价，按开仓价估值；` : ''}部分交易日缺少当日收盘价，沿用最近一次收盘价。
+          估值不完整。{row.valuation_missing?.length ? `${row.valuation_missing.join('、')} 部分交易日缺价，沿用最近收盘价或开仓价。` : '暂时无法核对当前持仓价格。'}
         </div>}
         {row.mtm_curve?.length ? <EquityChart equity={row.mtm_curve.map((point) => ({ timestamp: point.date, equity: point.equity }))} /> : <Empty title="尚无可估值的持仓或交易" />}
         <p className="field-hint" style={{ padding: '0 16px 14px' }}>已实现盈亏最大回撤：{row.trades ? money(row.realized_max_drawdown ?? row.max_drawdown) : '—'}（只看已平仓交易，持仓浮亏不计入）{row.fees ? ` · 佣金合计 ${money(row.fees)}` : ''}</p>

@@ -110,6 +110,11 @@ class OrderRecord(Base):
     client_order_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     strategy_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     signal_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    parent_order_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    replaces_id: Mapped[str | None] = mapped_column(String(64))
+    purpose: Mapped[str | None] = mapped_column(String(24))
+    account_scope: Mapped[str | None] = mapped_column(String(80))
+    execution_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     symbol: Mapped[str] = mapped_column(String(16), index=True)
     side: Mapped[str] = mapped_column(String(8))
     order_type: Mapped[str] = mapped_column(String(24))
@@ -120,6 +125,26 @@ class OrderRecord(Base):
     filled_avg_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     raw: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class AuxiliaryIntent(Base):
+    """Durable reservation for a protection or cash-management order."""
+
+    __tablename__ = "auxiliary_intents"
+
+    client_order_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    account_scope: Mapped[str] = mapped_column(String(80))
+    strategy_id: Mapped[str | None] = mapped_column(String(36))
+    signal_id: Mapped[str | None] = mapped_column(String(36))
+    symbol: Mapped[str] = mapped_column(String(24))
+    purpose: Mapped[str] = mapped_column(String(24))
+    qty: Mapped[float] = mapped_column(Float)
+    order_id: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(32), default="pending_reconciliation", index=True)
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
@@ -144,6 +169,7 @@ class StrategyPosition(Base):
     entry_count: Mapped[int] = mapped_column(Integer, default=0)
     # Signal bar of the latest filled entry; anchors the bar-counted cooldown.
     last_entry_bar: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_entry_fill_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 

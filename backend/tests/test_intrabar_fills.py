@@ -56,7 +56,7 @@ def test_limit_fill_then_same_bar_take_profit_is_not_assumed() -> None:
 
 def test_minute_paths_resolve_the_order_and_replay_identically() -> None:
     frame = scenario()
-    high_first = {"AAA": minutes([(105, 110, 105, 108), (108, 108, 99, 100), (100, 100.5, 99.5, 100)])}
+    high_first = {"AAA": minutes([(105, 110, 101, 102), (102, 102, 99, 100), (100, 100.5, 99.5, 100)])}
     low_first = {"AAA": minutes([(105, 105, 99, 100), (100, 110, 100, 108), (108, 108, 100, 100)])}
     a, _, model_a = run_stock_backtest(limit_rule(), {"AAA": frame}, minute_frames=high_first, slippage_bps=0)
     b, _, _ = run_stock_backtest(limit_rule(), {"AAA": frame}, minute_frames=low_first, slippage_bps=0)
@@ -72,7 +72,15 @@ def test_minute_paths_resolve_the_order_and_replay_identically() -> None:
                                          minute_frames=low_first, fill_model=model_a)
     replayed = replay_experiment(artifact)
     assert replayed.trades == b.trades
-    assert metadata["fill_model"]["version"] == "bar-fill-v3"
+    assert metadata["fill_model"]["version"] == "bar-fill-v4"
+
+
+def test_incomplete_or_ambiguous_minute_cannot_prove_execution_order():
+    for path in [[(105, 110, 99, 100)], [(105, 106, 99, 100)], [(100, 110, 99, 100)]]:
+        result, _, model = run_stock_backtest(limit_rule(), {"AAA": scenario()},
+                                              minute_frames={"AAA": minutes(path)}, slippage_bps=0)
+        assert model["resolved_bars"] == 0
+        assert result.metrics["intrabar_scenarios"]["optimistic"]["final_equity"] == 100500
 
 
 def test_unresolved_ambiguity_reports_both_scenarios() -> None:

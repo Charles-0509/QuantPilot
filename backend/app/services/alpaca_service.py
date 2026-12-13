@@ -41,6 +41,7 @@ from alpaca.trading.enums import AssetStatus, ContractType
 from alpaca.trading.requests import (
     GetCalendarRequest,
     GetOptionContractsRequest,
+    GetOrderByIdRequest,
     GetOrdersRequest,
     LimitOrderRequest,
     MarketOrderRequest,
@@ -935,19 +936,30 @@ class AlpacaService:
         )
 
     def get_position_qty(self, symbol: str) -> float:
-        """Quantity from the single-symbol endpoint; a confirmed 404 means no position.
-
-        Used to double-check a list read before any destructive safety action.
-        """
+        """Only a broker-confirmed missing position is zero."""
         with self._trading_lock:
             self.require_connection()
             try:
                 position = serialize_model(self.trading.get_open_position(symbol.upper()))
             except Exception as exc:
-                if self._http_status(exc) == 404:
+                if self._http_status(exc) == 404 and "position does not exist" in str(exc).lower():
                     return 0.0
                 raise
-        return float(position.get("qty") or 0)
+        if not isinstance(position, dict) or position.get("symbol") != symbol.upper():
+            raise AlpacaTransientError("单标的持仓引用不符")
+        qty = float(position["qty"])
+        if not math.isfinite(qty):
+            raise AlpacaTransientError("持仓数量无效")
+        return qty
+
+    def get_order_by_id(self, order_id: str) -> dict[str, Any]:
+        """A missing order is not evidence that a cancel succeeded."""
+        with self._trading_lock:
+            self.require_connection()
+            return serialize_model(self._resilient_locked(
+                "trading", "order_by_id",
+                lambda: self.trading.get_order_by_id(order_id, filter=GetOrderByIdRequest(nested=True)),
+            ))
 
     def get_orders(self, status: str = "all") -> list[dict[str, Any]]:
         query_status = QueryOrderStatus.ALL if status == "all" else QueryOrderStatus.OPEN

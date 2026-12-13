@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 from app.models import EngineState, RiskSettings
 
 from .entry_decision import EntryBook, EntryLimits, check_entry_limits
+from .instruments import is_option_symbol, OPTION_MULTIPLIER
 
 
 ET = ZoneInfo("America/New_York")
@@ -28,6 +30,20 @@ class RiskDecision:
 
 
 class RiskManager:
+    def check_session_limits(self, account: dict[str, Any], settings: RiskSettings,
+                             state: EngineState) -> RiskDecision:
+        equity = as_float(account.get("equity"))
+        if not math.isfinite(equity) or equity <= 0 or account.get("trading_blocked"):
+            return RiskDecision(False, "账户净值无效或账户禁止交易")
+        self.update_equity_state(account=account, state=state)
+        loss = (1 - equity / state.day_start_equity) * 100
+        drawdown = (1 - equity / state.daily_high_equity) * 100
+        if loss + 1e-9 >= (settings.max_daily_loss_pct or 3.0):
+            return RiskDecision(False, f"单日亏损达到 {loss:.2f}%", True)
+        if drawdown + 1e-9 >= (settings.max_intraday_drawdown_pct or 5.0):
+            return RiskDecision(False, f"日内回撤达到 {drawdown:.2f}%", True)
+        return RiskDecision(True)
+
     def update_equity_state(
         self,
         *,
@@ -47,12 +63,12 @@ class RiskManager:
         if observed_at.tzinfo is None:
             observed_at = observed_at.replace(tzinfo=timezone.utc)
         equity = as_float(account.get("equity"))
-        if equity <= 0:
+        if equity <= 0 or not math.isfinite(equity):
             return
         session_date = observed_at.astimezone(ET).date().isoformat()
         if state.session_date != session_date:
             previous_close = as_float(account.get("last_equity"))
-            day_start = previous_close if previous_close > 0 else equity
+            day_start = previous_close if math.isfinite(previous_close) and previous_close > 0 else equity
             state.session_date = session_date
             state.day_start_equity = day_start
             state.daily_high_equity = max(day_start, equity)
@@ -78,6 +94,7 @@ class RiskManager:
         open_orders: list[dict[str, Any]] | None = None,
         reference_price: float = 0,
         data_fresh: bool | None = None,
+        managed_cash_qty: float = 0,
     ) -> RiskDecision:
         if not bool(clock.get("is_open")):
             return RiskDecision(False, "当前不在美股常规交易时段")
@@ -97,19 +114,16 @@ class RiskManager:
 
         equity = as_float(account.get("equity"))
         buying_power = as_float(account.get("buying_power"))
-        if equity <= 0:
+        if not math.isfinite(equity) or equity <= 0:
             return RiskDecision(False, "账户净值无效")
+        if not math.isfinite(buying_power) or buying_power <= 0:
+            return RiskDecision(False, "可用购买力不足")
+        if not math.isfinite(desired_notional) or desired_notional <= 0:
+            return RiskDecision(False, "委托申请金额无效")
 
-        self.update_equity_state(account=account, state=state, now=now)
-
-        daily_loss_pct = (state.day_start_equity - equity) / state.day_start_equity * 100
-        drawdown_pct = (state.daily_high_equity - equity) / state.daily_high_equity * 100
-        max_daily_loss_pct = settings.max_daily_loss_pct or 3.0
-        max_intraday_drawdown_pct = settings.max_intraday_drawdown_pct or 5.0
-        if daily_loss_pct >= max_daily_loss_pct:
-            return RiskDecision(False, f"单日亏损达到 {daily_loss_pct:.2f}%", True)
-        if drawdown_pct >= max_intraday_drawdown_pct:
-            return RiskDecision(False, f"日内回撤达到 {drawdown_pct:.2f}%", True)
+        session_risk = self.check_session_limits(account, settings, state)
+        if not session_risk.allowed:
+            return session_risk
 
         position_map = {str(position.get("symbol")): position for position in positions}
         current_symbol_value = abs(as_float(position_map.get(symbol, {}).get("market_value")))
@@ -120,25 +134,28 @@ class RiskManager:
             else None
         )
 
-        def counted(sym: str) -> bool:
-            return sweep_symbol is None or sym.upper() != sweep_symbol
+        values = {}
+        for sym, row in position_map.items():
+            value = abs(as_float(row.get("market_value"), math.nan))
+            qty = as_float(row.get("qty"))
+            if not math.isfinite(value) or not math.isfinite(qty):
+                return RiskDecision(False, "持仓估值缺失，无法核实敞口")
+            if sym == sweep_symbol and 0 < managed_cash_qty <= qty:
+                value *= (qty - managed_cash_qty) / qty
+            values[sym] = value
+        if any(not math.isfinite(value) for value in pending_by_symbol.values()):
+            return RiskDecision(False, "挂单估值缺失，无法核实敞口")
 
         book = EntryBook(
             equity=equity,
             buying_power=buying_power,
             symbol_value=current_symbol_value,
             pending_symbol_value=pending_by_symbol.get(symbol, 0.0),
-            total_exposure=sum(
-                abs(as_float(position.get("market_value")))
-                for position in positions
-                if counted(str(position.get("symbol")))
-            ),
-            pending_total_exposure=sum(
-                value for pending_symbol, value in pending_by_symbol.items() if counted(pending_symbol)
-            ),
+            total_exposure=sum(values.values()),
+            pending_total_exposure=sum(pending_by_symbol.values()),
             active_symbols=frozenset(
-                {sym for sym in position_map if counted(sym)}
-                | {sym for sym, value in pending_by_symbol.items() if value > 0 and counted(sym)}
+                {sym for sym, value in values.items() if value > 0}
+                | {sym for sym, value in pending_by_symbol.items() if value > 0}
             ),
         )
         limits = self.entry_limits(settings, strategy_max_symbol_pct, strategy_max_positions)
@@ -173,14 +190,22 @@ class RiskManager:
             # Buys that cover a short (bracket legs, qp-c- exits) reduce it instead.
             short_entry = "sell" in side and (bool(order.get("_entry")) or client_order_id.startswith("qp-x-"))
             cover = "buy" in side and (client_order_id.startswith("qp-c-") or bool(order.get("parent_order_id")))
-            if ("buy" not in side and not short_entry) or cover or status in {"filled", "canceled", "cancelled", "expired", "rejected"}:
+            if ("buy" not in side and not short_entry) or cover:
+                continue
+            if not order.get("_cycle_entry") and status in {"filled", "canceled", "cancelled", "expired", "rejected"}:
                 continue
             symbol = str(order.get("symbol", "")).upper()
             if not symbol:
                 continue
+            if "_reserved_notional" in order:
+                value = as_float(order["_reserved_notional"], math.inf)
+                exposure[symbol] = exposure.get(symbol, 0) + (value if value >= 0 else math.inf)
+                continue
             notional = as_float(order.get("_estimated_notional") or order.get("notional"))
             total_qty = as_float(order.get("qty"))
             filled_qty = as_float(order.get("filled_qty"))
+            if order.get("_cycle_entry"):
+                filled_qty = 0.0
             if notional > 0 and total_qty > 0:
                 notional *= max(0.0, total_qty - filled_qty) / total_qty
             if notional <= 0:
@@ -190,6 +215,8 @@ class RiskManager:
                     or as_float(order.get("stop_price"))
                     or reference_price
                 )
-                notional = qty * price
+                notional = qty * price * (OPTION_MULTIPLIER if is_option_symbol(symbol) else 1)
+            if not math.isfinite(notional) or notional <= 0 and total_qty > filled_qty:
+                notional = math.inf
             exposure[symbol] = exposure.get(symbol, 0.0) + max(0.0, notional)
         return exposure

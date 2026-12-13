@@ -7,11 +7,13 @@ import type { DashboardData } from '../types'
 import { Badge, Card, Empty, ErrorPanel, Loading, PageHeader, StatCard } from '../components/UI'
 import { OrdersTable, PositionsTable, SnapshotNotice, portfolioReady } from '../components/PortfolioPanels'
 import ExecutionIncidents from '../components/ExecutionIncidents'
+import { ProtectionPanel } from '../components/RiskActions'
 
 export default function Dashboard() {
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
+    retry: false,
     refetchInterval: 10000,
   })
   if (query.isLoading) return <Loading label="正在同步券商账户" />
@@ -27,6 +29,8 @@ export default function Dashboard() {
   const dayChange = account?.day_change_pct ?? undefined
   const connectionDetail = connectionView.state === 'unconfigured'
     ? '应用和策略模板已经可以浏览；配置券商模拟账户后即可获取行情、回测并自动交易。'
+    : data.connection.operation_issues?.length
+      ? data.connection.operation_issues.map(item => `${item.operation} · ${formatTime(item.at)}`).join('，')
     : data.connection.retry_at
       ? `系统会自动恢复连接，下次重试：${formatTime(data.connection.retry_at)}。`
       : '系统会在后台自动重试，恢复后无需重新启动交易引擎。'
@@ -55,6 +59,8 @@ export default function Dashboard() {
         <StatCard label="当前持仓" value={ready ? `${portfolio!.positions?.length || 0} 只` : '—'} detail={ready ? `未成交订单 ${portfolio!.orders?.length || 0} 笔 · 仓位 ${(account?.exposure_pct ?? 0).toFixed(1)}%` : '开放订单状态未知'} icon={<WalletCards size={18} />} />
         <StatCard label="交易引擎" value={engineView.label} detail={`${data.engine.enabled_strategies ?? 0} 个策略已启用 · ${engineReason || '等待操作'}`} icon={<Power size={18} />} />
       </div>
+      {ready && portfolio?.risk_limits && <p className="field-hint">全局单标的上限 {portfolio.risk_limits.max_symbol_pct}% · 风控计入敞口 {account?.risk_exposure_pct?.toFixed(2) ?? '—'}% / {portfolio.risk_limits.max_total_exposure_pct}% · 现金管理{portfolio.risk_limits.cash_sweep_enabled ? '已开启' : '已关闭'}</p>}
+      <ProtectionPanel snapshot={portfolio} />
       <ExecutionIncidents incidents={data.engine.execution_incidents} />
       <div className="dashboard-grid">
         <div className="stack">
@@ -74,9 +80,14 @@ export default function Dashboard() {
             {data.fills?.length ? <div className="table-scroll" style={{ paddingTop: 12 }}>
               <table className="data-table"><thead><tr><th>成交时间</th><th>代码</th><th>方向</th><th>数量</th><th>成交价</th><th>类型</th><th>策略</th></tr></thead>
                 <tbody>{data.fills.map((fill, index) => <tr key={`${fill.filled_at}-${fill.symbol}-${index}`}>
-                  <td>{formatTime(fill.filled_at)}</td><td className="symbol-cell">{fill.symbol}</td>
+                  <td>{formatTime(fill.filled_at)}{fill.time_confirmed === false && <div className="field-hint">成交时间待核</div>}</td><td className="symbol-cell">{fill.symbol}{fill.order_id && <div className="field-hint" title={fill.order_id}>#{fill.order_id.slice(0, 8)}</div>}</td>
                   <td><Badge tone={fill.side === 'buy' ? 'success' : 'danger'}>{fill.side === 'buy' ? '买入' : '卖出'}</Badge></td>
-                  <td>{fill.qty}</td><td>{fill.price == null ? '—' : money(fill.price)}</td><td>{fill.label}</td><td>{fill.strategy_name}</td>
+                  <td>{fill.qty}{fill.requested_qty != null && fill.qty < fill.requested_qty && <>
+                    {' / '}{fill.requested_qty}<div className="field-hint">
+                      {['canceled', 'cancelled'].includes(fill.status || '') ? '部分成交后撤单' :
+                        fill.status === 'expired' ? '部分成交后到期' : '部分成交'}</div></>}</td>
+                  <td>{fill.price == null ? '—' : money(fill.price)}</td><td>{fill.label}</td>
+                  <td>{fill.strategy_name}{fill.account_confirmed === false && <div className="field-hint">历史账户待核</div>}</td>
                 </tr>)}</tbody>
               </table></div> : <Empty title="暂无策略成交" />}
           </Card>
@@ -96,7 +107,7 @@ export default function Dashboard() {
           <div className="card-header"><div><h2>系统事件流</h2><p>连接、风控、订单和引擎事件</p></div><span className="system-pulse"><span /> LIVE</span></div>
           {data.events.length ? <div className="timeline">{data.events.map((event, index) => <div className="timeline-item" key={`${event.created_at}-${index}`}>
             <div className={`timeline-node ${event.level}`} />
-            <div className="timeline-content"><strong>{event.message}</strong><p>{event.category.toUpperCase()} · {formatTime(event.created_at)}</p></div>
+            <div className="timeline-content"><strong>{event.message}</strong><p>{event.category.toUpperCase()} · {formatTime(event.created_at)}{event.id && ` · #${event.id}`}</p></div>
           </div>)}</div> : <Empty title="事件流等待中" detail={`最后心跳：${formatTime(data.engine.last_heartbeat)}`} />}
         </Card>
       </div>

@@ -63,6 +63,9 @@ class Broker:
     def get_orders(self, status: str = "all") -> list[dict]:
         return self.get_open_orders_fresh()
 
+    def get_order_by_id(self, order_id: str):
+        return next((row for row in TradingEngine._flatten_orders(self.orders) if row["id"] == order_id), None)
+
     def get_positions_fresh(self) -> list[dict]:
         return [dict(item) for item in self.positions]
 
@@ -161,6 +164,7 @@ def test_lost_cancel_and_restart_settle_without_new_orders(tmp_path, monkeypatch
     broker.positions.append({"symbol": "QQQ", "qty": "2"})
     with sessions() as db:
         db.add(StrategyPosition(user_id=1, strategy_id="s1", symbol="QQQ", qty=2, entry_count=1))
+        db.get(OrderRecord, "pending-1").filled_qty = 2
         db.commit()
     broker.lose_cancels = 2  # both attempts lose their response and leave the order open
     action_id = asyncio.run(make_engine(tmp_path, broker).halt_new_risk("日内回撤达到 5.20%"))
@@ -182,10 +186,9 @@ def test_lost_cancel_and_restart_settle_without_new_orders(tmp_path, monkeypatch
     asyncio.run(restarted.recheck_risk_actions())  # repeated processing is a no-op
     with sessions() as db:
         action = db.get(RiskAction, action_id)
-        db.add(OrderRecord(id="pending-1-sl", user_id=1, client_order_id="leg-pending-1-sl", strategy_id="s1",
-                           signal_id="sig-pending", symbol="QQQ", side="sell", order_type="stop", qty=2,
-                           status="new", filled_qty=0, raw={"parent_order_id": "pending-1"}))
-        db.commit()
+        leg = db.get(OrderRecord, "pending-1-sl")
+        assert leg is not None and leg.strategy_id == "s1" and leg.qty == 2
+        assert leg.parent_order_id == "pending-1" and leg.status == "new"
     assert action.status == "completed"
     assert action.details["still_open"] == []
     statuses = {row["symbol"]: row["status"] for row in action.details["protection"]}
@@ -204,6 +207,27 @@ def test_recheck_never_touches_entries_created_after_the_action(tmp_path, monkey
     broker.orders.append(bracket("later-1", "qp-b-later", "IWM", 1, 0, "new"))
     asyncio.run(engine.recheck_risk_actions())
     assert "later-1" not in broker.cancel_calls
+
+
+def test_halt_survives_unavailable_initial_snapshot_and_only_retries_its_own_targets(tmp_path, monkeypatch):
+    sessions = setup(tmp_path, monkeypatch)
+    broker = Broker()
+    original = broker.get_open_orders_fresh
+    broker.get_open_orders_fresh = lambda: (_ for _ in ()).throw(TimeoutError())
+    action_id = asyncio.run(make_engine(tmp_path, broker).halt_new_risk("connection interrupted"))
+    with sessions() as db:
+        action = db.get(RiskAction, action_id)
+        assert action.status == "pending_reconciliation"
+        assert action.details["targets"] == ["pending-1"]
+        assert db.scalar(select(EngineState.status)) == "paused"
+    broker.get_open_orders_fresh = original
+    broker.orders.append(bracket("later", "qp-b-later", "BBB", 1, 0, "new"))
+    restarted = make_engine(tmp_path, broker)
+    asyncio.run(restarted.recheck_risk_actions())
+    assert broker.cancel_calls == ["pending-1"]
+    with sessions() as db:
+        assert db.get(RiskAction, action_id).status == "completed"
+        assert db.get(OrderRecord, "pending-1").status == "canceled"
 
 
 def test_user_pause_keeps_protection_and_account_cancel_is_explicit(tmp_path, monkeypatch) -> None:
@@ -229,12 +253,56 @@ def test_halt_plan_scopes() -> None:
         {"id": "e", "client_order_id": "qp-sweep-buy-1", "status": "accepted", "qty": "1"},
         {"id": "f", "client_order_id": "qp-b-2", "status": "filled", "qty": "1"},
     ]
-    roles = {"p": "entry"}
+    roles = {"p": "entry", "a": "entry", "e": "cash_entry"}
     entries = execution_scope.halt_plan(orders, roles)
     assert [item["order_id"] for item in entries["cancel"]] == ["a", "e"]
     assert {item["order_id"]: item["role"] for item in entries["keep"]} == {"b": "exit", "c": "protective", "d": "manual"}
     account = execution_scope.halt_plan(orders, roles, scope="account")
     assert len(account["cancel"]) == 5
+
+
+def test_missing_cancel_response_cannot_settle_from_absence_or_touch_a_lookalike(tmp_path, monkeypatch):
+    sessions = setup(tmp_path, monkeypatch)
+    broker = Broker()
+    broker.orders[0]["client_order_id"] = "qp-b-manual"
+    broker.get_order_by_id = lambda key: None
+    engine = make_engine(tmp_path, broker)
+    action_id = asyncio.run(engine.halt_new_risk("pause"))
+    with sessions() as db:
+        action = db.get(RiskAction, action_id)
+        assert action.status == "pending_reconciliation" and not action.details["cancelled"]
+    assert broker.cancel_calls == ["pending-1"]
+    asyncio.run(engine.recheck_risk_actions())
+    with sessions() as db:
+        assert db.get(RiskAction, action_id).status == "pending_reconciliation"
+    broker.get_order_by_id = lambda key: Broker.get_order_by_id(broker, key)
+    asyncio.run(engine.recheck_risk_actions())
+    with sessions() as db:
+        action = db.get(RiskAction, action_id)
+        assert action.status == "completed"
+        assert [row["order_id"] for row in action.details["cancelled"]] == ["pending-1"]
+    assert broker.cancel_calls == ["pending-1"]
+
+
+def test_entry_fills_during_halt_and_is_never_reported_as_cancelled(tmp_path, monkeypatch):
+    sessions = setup(tmp_path, monkeypatch)
+    broker = Broker()
+
+    def fill(order_id):
+        assert order_id == "pending-1"
+        broker.orders[2].update(status="filled", filled_qty="5", legs=[])
+        broker.positions.append({"symbol": "QQQ", "qty": "5"})
+        raise TimeoutError()
+    broker.cancel_order = fill
+    engine = make_engine(tmp_path, broker)
+    action_id = asyncio.run(engine.halt_new_risk("pause"))
+    with sessions() as db:
+        action = db.get(RiskAction, action_id)
+        assert not action.details["cancelled"]
+        assert action.details["other_terminal"][0]["status"] == "filled"
+        assert action.status == "pending_reconciliation"
+        assert action.details["protection_problems"][0]["symbol"] == "QQQ"
+        assert engine._owned_qty("s1", "QQQ") == 5
 
 
 def test_backtest_breaker_keeps_protection_like_the_engine() -> None:
@@ -282,6 +350,12 @@ def test_halt_drill_verdict_matches_a_real_breaker_result(tmp_path, monkeypatch)
     flat = engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh())
     verdict = drill.verify(run, flat, details)
     assert verdict["passed"], verdict
+    assert not drill.verify(run, flat, {**details, "cancelled": []})["passed"]
+    assert not drill.verify(run, flat, {**details, "protection": []})["passed"]
+    assert not drill.verify(run, flat, {**details, "unconfirmed": ["pending-1"]})["passed"]
+    assert not drill.verify(run, flat, {**details, "protection": [
+        {**details["protection"][0], "broker_qty": 0}]})["passed"]
+    assert not drill.verify({**run, "protected_legs": ["held-1-tp"]}, flat, details)["passed"]
     # A breaker that also cancelled the protection must fail the drill.
     broker.cancel_order("held-1")
     failed = drill.verify(run, engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh()), details)

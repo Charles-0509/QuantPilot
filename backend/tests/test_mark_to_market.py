@@ -68,3 +68,16 @@ def test_missing_closes_are_flagged_incomplete(tmp_path) -> None:
         row = strategy_performance(db, 1, {}, {**gaps, **other})[0]
     day4 = next(point for point in row["mtm_curve"] if point["date"] == "2026-03-04")
     assert not day4["complete"] and not row["valuation_complete"]
+
+
+def test_missing_session_with_no_alternate_feed_and_first_day_drawdown(tmp_path):
+    sessions = setup(tmp_path, commission=1)
+    closes = {"AAA": pd.Series([70.0, 85.0, 90.0, 105.0], index=[
+        date(2026, 3, day) for day in (2, 4, 5, 6)])}
+    with sessions() as db:
+        row = strategy_performance(db, 1, {}, closes)[0]
+    assert row["mtm_curve"][0]["equity"] == 69999
+    assert row["mtm_max_drawdown_pct"] == -30.001
+    assert not row["valuation_complete"] and "AAA" in row["valuation_missing"]
+    assert row["mtm_curve"][1]["date"] == "2026-03-03" and not row["mtm_curve"][1]["complete"]
+    assert row["mtm_curve"][-1]["equity"] == 104998

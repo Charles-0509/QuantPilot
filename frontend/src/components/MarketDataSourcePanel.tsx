@@ -13,7 +13,10 @@ export default function MarketDataSourcePanel({ broker, configuredSource }: { br
   const info = useMarketDataInfo()
   const save = useMutation({
     mutationFn: (source: 'alpaca' | 'ibkr') => api<MarketDataInfo>('/api/brokers/market-data', { method: 'PUT', body: JSON.stringify({ source }) }),
-    onSuccess: () => ['market-data-info', 'broker-config', 'connection', 'bars'].forEach((key) => client.invalidateQueries({ queryKey: [key] })),
+    onSuccess: () => {
+      for (const key of ['bars', 'watch-quotes', 'market-detail', 'performance']) client.removeQueries({ queryKey: [key] })
+      for (const key of ['market-data-info', 'broker-config', 'connection']) client.invalidateQueries({ queryKey: [key] })
+    },
   })
   return <Card style={{ marginBottom: 16 }}>
     <div className="card-header"><div><h2><Server size={16} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />行情来源</h2>

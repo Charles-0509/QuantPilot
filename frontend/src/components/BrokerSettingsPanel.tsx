@@ -43,6 +43,9 @@ export default function BrokerSettingsPanel() {
     setTarget((current) => ({ ...current, ...patch, trading_mode: 'paper' }))
   }
   const refresh = () => {
+    for (const key of ['dashboard', 'portfolio', 'bars', 'watch-quotes', 'market-detail', 'performance', 'risk-actions', 'signals', 'engine']) {
+      client.removeQueries({ queryKey: [key] })
+    }
     for (const key of ['broker-config', 'connection-config', 'connection', 'dashboard', 'engine', 'risk-settings', 'orders', 'positions', 'bars', 'quotes', 'signals']) client.invalidateQueries({ queryKey: [key] })
   }
   const save = useMutation({

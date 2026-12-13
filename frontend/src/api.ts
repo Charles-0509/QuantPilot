@@ -88,6 +88,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const csrf = readCookie('quantpilot_csrf')
   const response = await fetch(path, {
     ...init,
+    signal: init?.signal ?? (method === 'GET' ? AbortSignal.timeout(path.startsWith('/api/market/') || path.startsWith('/api/performance/') ? 60000 : 15000) : undefined),
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
@@ -106,7 +107,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     if (response.status === 401 && !path.startsWith('/api/auth/')) {
       window.dispatchEvent(new CustomEvent('quantpilot:unauthorized'))
     }
-    throw new ApiError(message, response.status)
+    const requestId = response.headers?.get?.('X-Request-ID')
+    throw new ApiError(requestId ? `${message} · 请求 #${requestId}` : message, response.status)
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>

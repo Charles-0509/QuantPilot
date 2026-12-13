@@ -100,6 +100,27 @@ def ledger_engine(tmp_path, monkeypatch):
     return sessions, make
 
 
+def test_late_limit_fill_anchors_cooldown_to_its_fill_bar_across_restart(tmp_path, monkeypatch):
+    sessions, make = ledger_engine(tmp_path, monkeypatch)
+    definition = rule(timeframe="5Min", position={"mode": "fixed_qty", "value": 1, "allow_pyramiding": True,
+                                                  "max_additions": 5}, risk={"cooldown_bars": 3})
+    signal_at = datetime(2026, 11, 20, 20, 50, tzinfo=timezone.utc)
+    fill_at = datetime(2026, 11, 23, 14, 31, tzinfo=timezone.utc)
+    with sessions() as db:
+        signal = Signal(id="late", user_id=1, unique_key="late", strategy_id="s", symbol="AAA",
+                        bar_timestamp=signal_at, action="buy", price=100, status="submitted")
+        record = OrderRecord(id="limit", user_id=1, strategy_id="s", signal_id="late", client_order_id="late",
+                             symbol="AAA", side="buy", order_type="limit", qty=2, filled_qty=0, status="filled")
+        db.add_all([record, signal])
+        db.flush()
+        make()._apply_fill_delta(db, record, {"filled_qty": 1, "_execution_timestamp": fill_at.isoformat()})
+        make()._apply_fill_delta(db, record, {"filled_qty": 2, "filled_at": "2026-11-23T14:39:00Z"})
+        db.commit()
+    bars = five_minute_bars()
+    assert make()._entry_block("s", "AAA", definition, bars.loc[:"2026-11-23 14:40"], True) == "cooldown"
+    assert make()._entry_block("s", "AAA", definition, bars.loc[:"2026-11-23 14:45"], True) == ""
+
+
 def fill(engine, sessions, order_id: str, signal_id: str, filled: float, *, side="buy", bar="2026-11-23T14:30Z") -> None:
     with sessions() as db:
         if db.get(Signal, signal_id) is None:

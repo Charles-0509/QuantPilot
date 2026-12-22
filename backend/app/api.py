@@ -89,6 +89,7 @@ from .schemas import (
 from .services.alpaca_service import AlpacaService
 from .services.option_backtest import OPTION_DATA_START, RecordingOptionHistory, run_option_backtest
 from .services.backtest_artifacts import pack_experiment, run_stock_backtest
+from .services.backtest_bars import extract_artifact_bars
 from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.rules import required_history
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
@@ -1352,6 +1353,28 @@ def export_backtest_artifact(run_id: str, db: DbSession, user_id: CurrentUserId)
         raise HTTPException(status_code=404, detail='此回测没有实验快照（旧记录不支持补造）')
     return Response(content=artifact.content, media_type='application/gzip',
                     headers={'Content-Disposition': f'attachment; filename="backtest-{run_id}.json.gz"'})
+
+
+@router.get('/backtests/{run_id}/bars')
+def get_backtest_bars(
+    run_id: str,
+    symbol: Annotated[str, Query(min_length=1, max_length=32)],
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> list[dict[str, Any]]:
+    run = db.scalar(select(BacktestRun).where(
+        BacktestRun.id == run_id, BacktestRun.user_id == user_id))
+    if run is None:
+        raise HTTPException(status_code=404, detail='回测记录不存在')
+    artifact = db.scalar(select(BacktestArtifact).where(BacktestArtifact.run_id == run.id))
+    if artifact is None:
+        raise HTTPException(status_code=404, detail='此回测没有实验快照（旧记录不支持补造）')
+    try:
+        return extract_artifact_bars(artifact.content, symbol)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f'实验快照中不包含标的 {symbol.strip().upper()} 的 K 线数据') from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 

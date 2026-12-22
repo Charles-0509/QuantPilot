@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, ChevronDown, Clock3, FlaskConical, History, Play, RotateCcw } from 'lucide-react'
 import { api, ApiError, formatTime, money, number } from '../api'
-import type { BacktestRun, BacktestSummary, Strategy } from '../types'
+import type { BacktestDecision, BacktestRun, BacktestSummary, Strategy } from '../types'
 import EquityChart from '../components/EquityChart'
+import BacktestPriceChart from '../components/BacktestPriceChart'
+import { isOptionSymbol, type ChartFocus } from '../components/backtestChartUtils'
 import { Badge, Button, Callout, Card, Empty, ErrorPanel, Field, Loading, PageHeader, SubTabs, useUrlTab } from '../components/UI'
 import { shanghaiDateOffset } from '../time'
 import { DecisionsTable, FeedComparisonCard, IntrabarScenarios, PaperComparisonPanel } from '../components/BacktestInsights'
@@ -71,6 +73,10 @@ export default function Backtests() {
   const [commission, setCommission] = useState(0)
   const [activeRunId, setActiveRunId] = useState('')
   const [tradePage, setTradePage] = useState(0)
+  const [activeChartSymbol, setActiveChartSymbol] = useState('')
+  const [selectedFocus, setSelectedFocus] = useState<ChartFocus | null>(null)
+  const [showSignalMarkers, setShowSignalMarkers] = useState(false)
+  const priceChartSectionRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!strategyId && available[0]) setStrategyId(available[0].id)
@@ -138,6 +144,7 @@ export default function Backtests() {
   const result = detail.data
   useEffect(() => {
     setTradePage(0)
+    setSelectedFocus(null)
     if (result && ['completed', 'failed'].includes(result.status)) {
       queryClient.invalidateQueries({ queryKey: ['backtests'] })
     }
@@ -155,6 +162,76 @@ export default function Backtests() {
   const resultStrategy = result ? available.find((strategy) => strategy.id === result.strategy_id) : undefined
   const savedResultSymbols = parameterSymbols(result?.parameters)
   const resultSymbols = savedResultSymbols.length ? savedResultSymbols : resultStrategy?.definition.symbols || []
+  const savedDefinition = (result?.parameters?.strategy_definition || undefined) as Record<string, unknown> | undefined
+  const isOptionRun = savedDefinition?.instrument === 'option' || resultStrategy?.definition.instrument === 'option'
+  const resultTimeframe = String(savedDefinition?.timeframe || resultStrategy?.definition.timeframe || '1Day')
+  const hasSnapshot = Boolean(result?.parameters?.dataset_sha256)
+  const chartSymbols = useMemo(() => {
+    const ordered: string[] = []
+    const push = (sym: string) => {
+      const normalized = sym.trim().toUpperCase()
+      if (!normalized || isOptionSymbol(normalized) || ordered.includes(normalized)) return
+      ordered.push(normalized)
+    }
+    resultSymbols.forEach(push)
+    trades.forEach((trade) => push(String(trade.symbol || '')))
+    ;(result?.decisions || []).forEach((decision) => push(decision.symbol))
+    return ordered
+  }, [resultSymbols, trades, result?.decisions])
+
+  useEffect(() => {
+    if (!chartSymbols.length) {
+      setActiveChartSymbol('')
+      return
+    }
+    setActiveChartSymbol((current) => (current && chartSymbols.includes(current) ? current : chartSymbols[0]))
+  }, [result?.id, chartSymbols])
+
+  const effectiveChartSymbol = activeChartSymbol && chartSymbols.includes(activeChartSymbol)
+    ? activeChartSymbol
+    : chartSymbols[0] || ''
+
+  const focusTrade = (trade: Record<string, string | number>, rowKey: string) => {
+    const sym = String(trade.symbol || '').trim().toUpperCase()
+    if (!sym || isOptionSymbol(sym)) return
+    setActiveChartSymbol(sym)
+    setSelectedFocus({
+      kind: 'trade',
+      id: rowKey,
+      symbol: sym,
+      entryTime: String(trade.entry_time || ''),
+      exitTime: String(trade.exit_time || ''),
+      entryPrice: Number(trade.entry_price),
+      exitPrice: Number(trade.exit_price),
+      side: trade.side ? String(trade.side) : undefined,
+      pnl: trade.pnl != null ? Number(trade.pnl) : undefined,
+      reason: trade.reason ? String(trade.reason) : undefined,
+    })
+    priceChartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
+
+  const focusDecision = (decision: BacktestDecision, rowKey: string) => {
+    const sym = decision.symbol.trim().toUpperCase()
+    if (!sym || isOptionSymbol(sym)) return
+    setActiveChartSymbol(sym)
+    if (decision.status !== 'filled') {
+      setShowSignalMarkers(true)
+    }
+    setSelectedFocus({
+      kind: 'decision',
+      id: rowKey,
+      symbol: sym,
+      signalTime: decision.signal_time,
+      fillTime: decision.fill_time,
+      signalPrice: decision.signal_price,
+      fillPrice: decision.fill_price,
+      action: decision.action,
+      status: decision.status,
+      reason: decision.reason,
+    })
+    priceChartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }
+
   const strategyNames = useMemo(() => new Map(available.map((item) => [item.id, item.name])), [available])
 
   if (strategies.isLoading) return <Loading label="正在载入策略" />
@@ -342,22 +419,72 @@ export default function Backtests() {
               </div>}
 
               {resultTab === 'trades' && <div className="stack">
+                <div ref={priceChartSectionRef} className="backtest-chart-anchor">
+                  <BacktestPriceChart
+                    runId={result.id}
+                    symbols={chartSymbols}
+                    activeSymbol={effectiveChartSymbol}
+                    onSelectSymbol={(sym) => setActiveChartSymbol(sym)}
+                    hasSnapshot={hasSnapshot}
+                    isOptionRun={isOptionRun}
+                    timeframe={resultTimeframe}
+                    trades={trades}
+                    decisions={result.decisions}
+                    selectedFocus={selectedFocus}
+                    onClearFocus={() => setSelectedFocus(null)}
+                    showSignalMarkers={showSignalMarkers}
+                    onToggleSignalMarkers={() => setShowSignalMarkers((prev) => !prev)}
+                  />
+                </div>
                 <div>
                   <div className="form-section-title" style={{ marginBottom: 12 }}>
-                    <div><h3>交易明细</h3><p>每页最多显示50笔，避免大量交易拖慢浏览器</p></div>
+                    <div><h3>交易明细</h3><p>每页最多显示50笔，避免大量交易拖慢浏览器{!isOptionRun ? ' · 点击任意行同步定位上方 K 线图表' : ''}</p></div>
                     <Badge>{trades.length} 笔</Badge>
                   </div>
                   {trades.length ? <>
                     <div className="table-scroll">
                       <table className="data-table">
                         <thead><tr><th>代码</th><th>入场</th><th>离场</th><th>数量</th><th>开仓价</th><th>平仓价</th><th>盈亏</th><th>原因</th></tr></thead>
-                        <tbody>{visibleTrades.map((trade, index) => <tr key={`${trade.symbol}-${trade.entry_time}-${index}`}><td className="symbol-cell">{trade.symbol}{trade.side === 'short' && <div className="field-hint">做空</div>}{trade.instrument === 'option' && <div className="field-hint">期权 · 标的 {String(trade.underlying)}</div>}</td><td>{formatTime(String(trade.entry_time))}</td><td>{formatTime(String(trade.exit_time))}</td><td>{number(trade.qty, 4)}</td><td>{money(trade.entry_price)}</td><td>{money(trade.exit_price)}</td><td className={Number(trade.pnl) >= 0 ? 'positive' : 'negative'}>{money(trade.pnl)}</td><td>{trade.reason}{trade.intrabar === 'ambiguous' && <div className="field-hint">K线内顺序不明，按保守顺序</div>}{trade.intrabar === 'resolved' && <div className="field-hint">已用 1 分钟线确认</div>}</td></tr>)}</tbody>
+                        <tbody>{visibleTrades.map((trade, index) => {
+                          const globalIndex = tradePage * TRADE_PAGE_SIZE + index
+                          const rowKey = `${trade.symbol}-${trade.entry_time}-${trade.exit_time}-${globalIndex}`
+                          const isSelected = selectedFocus?.kind === 'trade' && selectedFocus.id === rowKey
+                          const clickable = !isOptionRun && trade.instrument !== 'option' && !isOptionSymbol(String(trade.symbol || ''))
+                          return <tr
+                            key={rowKey}
+                            className={clickable ? `clickable-row${isSelected ? ' selected-row' : ''}` : undefined}
+                            tabIndex={clickable ? 0 : undefined}
+                            aria-selected={clickable ? isSelected : undefined}
+                            onClick={clickable ? () => focusTrade(trade, rowKey) : undefined}
+                            onKeyDown={clickable ? (event) => {
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault()
+                                focusTrade(trade, rowKey)
+                              }
+                            } : undefined}
+                          >
+                            <td className="symbol-cell">{trade.symbol}{trade.side === 'short' && <div className="field-hint">做空</div>}{trade.instrument === 'option' && <div className="field-hint">期权 · 标的 {String(trade.underlying)}</div>}</td>
+                            <td>{formatTime(String(trade.entry_time))}</td>
+                            <td>{formatTime(String(trade.exit_time))}</td>
+                            <td>{number(trade.qty, 4)}</td>
+                            <td>{money(trade.entry_price)}</td>
+                            <td>{money(trade.exit_price)}</td>
+                            <td className={Number(trade.pnl) >= 0 ? 'positive' : 'negative'}>{money(trade.pnl)}</td>
+                            <td>{trade.reason}{trade.intrabar === 'ambiguous' && <div className="field-hint">K线内顺序不明，按保守顺序</div>}{trade.intrabar === 'resolved' && <div className="field-hint">已用 1 分钟线确认</div>}</td>
+                          </tr>
+                        })}</tbody>
                       </table>
                     </div>
                     {tradePageCount > 1 && <div className="table-pagination"><Button variant="ghost" disabled={tradePage === 0} onClick={() => setTradePage((page) => page - 1)}>上一页</Button><span>第 {tradePage + 1} / {tradePageCount} 页</span><Button variant="ghost" disabled={tradePage + 1 >= tradePageCount} onClick={() => setTradePage((page) => page + 1)}>下一页</Button></div>}
                   </> : <Empty title="该区间没有产生交易" />}
                 </div>
-                {result.decisions?.length ? <DecisionsTable decisions={result.decisions} /> : null}
+                {result.decisions?.length ? (
+                  <DecisionsTable
+                    decisions={result.decisions}
+                    selectedDecisionKey={selectedFocus?.kind === 'decision' ? selectedFocus.id : null}
+                    onSelectDecision={!isOptionRun ? focusDecision : undefined}
+                  />
+                ) : null}
                 {result.decisions?.length ? <PaperComparisonPanel runId={result.id} /> : null}
               </div>}
             </div>

@@ -12,7 +12,15 @@ const STATUS_LABELS: Record<string, string> = {
 const ACTION_LABELS: Record<string, string> = { buy: '买入', sell: '卖出', short: '开空', cover: '平空' }
 const PAGE = 50
 
-export function DecisionsTable({ decisions }: { decisions: BacktestDecision[] }) {
+export function DecisionsTable({
+  decisions,
+  selectedDecisionKey,
+  onSelectDecision,
+}: {
+  decisions: BacktestDecision[]
+  selectedDecisionKey?: string | null
+  onSelectDecision?: (decision: BacktestDecision, key: string) => void
+}) {
   const [page, setPage] = useState(0)
   const [onlyRejected, setOnlyRejected] = useState(false)
   const rows = onlyRejected ? decisions.filter((item) => item.status !== 'filled') : decisions
@@ -20,19 +28,37 @@ export function DecisionsTable({ decisions }: { decisions: BacktestDecision[] })
   const visible = rows.slice(page * PAGE, (page + 1) * PAGE)
   const rejected = decisions.filter((item) => item.status === 'rejected').length
   return <Card>
-    <div className="card-header"><div><h2>逐笔决策</h2><p>每个信号的申请数量、风控结论和成交；超限的入场整单拒绝，与模拟盘规则相同</p></div>
+    <div className="card-header"><div><h2>逐笔决策</h2><p>每个信号的申请数量、风控结论和成交；超限的入场整单拒绝，与模拟盘规则相同{onSelectDecision ? ' · 点击任意行同步定位上方 K 线图表' : ''}</p></div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Badge tone={rejected ? 'warning' : 'neutral'}>{rejected} 笔被拒</Badge>
         <Button variant="ghost" onClick={() => { setOnlyRejected(!onlyRejected); setPage(0) }}>{onlyRejected ? '显示全部' : '只看未成交'}</Button></div></div>
     {rows.length ? <><div className="table-scroll"><table className="data-table">
       <thead><tr><th>信号K线</th><th>代码</th><th>动作</th><th>申请</th><th>批准</th><th>结论</th><th>成交</th><th>原因</th></tr></thead>
-      <tbody>{visible.map((item, index) => <tr key={`${item.symbol}-${item.signal_time}-${item.action}-${index}`}>
-        <td>{formatTime(item.signal_time)}</td><td className="symbol-cell">{item.symbol}{item.priority_rank ? <div className="field-hint">优先级 #{item.priority_rank}</div> : null}</td>
-        <td>{ACTION_LABELS[item.action] || item.action}</td>
-        <td>{item.requested_notional == null ? '—' : <>{money(item.requested_notional)}<div className="field-hint">{number(item.requested_qty, 4)} 股</div></>}</td>
-        <td>{item.approved_notional == null ? '—' : <>{money(item.approved_notional)}<div className="field-hint">{number(item.approved_qty, 4)} 股</div></>}</td>
-        <td><Badge tone={item.status === 'filled' ? 'success' : item.status === 'rejected' ? 'danger' : 'neutral'}>{STATUS_LABELS[item.status] || item.status}</Badge></td>
-        <td>{item.fill_time ? <>{money(item.fill_price)}<div className="field-hint">{formatTime(item.fill_time)}</div></> : '—'}</td>
-        <td>{item.reason || '—'}</td></tr>)}</tbody></table></div>
+      <tbody>{visible.map((item, index) => {
+        const rowKey = `${item.symbol}-${item.signal_time}-${item.action}-${page * PAGE + index}`
+        const isSelected = Boolean(selectedDecisionKey && selectedDecisionKey === rowKey)
+        const clickable = Boolean(onSelectDecision)
+        return <tr
+          key={rowKey}
+          className={clickable ? `clickable-row${isSelected ? ' selected-row' : ''}` : undefined}
+          tabIndex={clickable ? 0 : undefined}
+          aria-selected={clickable ? isSelected : undefined}
+          onClick={clickable ? () => onSelectDecision?.(item, rowKey) : undefined}
+          onKeyDown={clickable ? (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSelectDecision?.(item, rowKey)
+            }
+          } : undefined}
+        >
+          <td>{formatTime(item.signal_time)}</td><td className="symbol-cell">{item.symbol}{item.priority_rank ? <div className="field-hint">优先级 #{item.priority_rank}</div> : null}</td>
+          <td>{ACTION_LABELS[item.action] || item.action}</td>
+          <td>{item.requested_notional == null ? '—' : <>{money(item.requested_notional)}<div className="field-hint">{number(item.requested_qty, 4)} 股</div></>}</td>
+          <td>{item.approved_notional == null ? '—' : <>{money(item.approved_notional)}<div className="field-hint">{number(item.approved_qty, 4)} 股</div></>}</td>
+          <td><Badge tone={item.status === 'filled' ? 'success' : item.status === 'rejected' ? 'danger' : 'neutral'}>{STATUS_LABELS[item.status] || item.status}</Badge></td>
+          <td>{item.fill_time ? <>{money(item.fill_price)}<div className="field-hint">{formatTime(item.fill_time)}</div></> : '—'}</td>
+          <td>{item.reason || '—'}</td>
+        </tr>
+      })}</tbody></table></div>
       {pages > 1 && <div className="table-pagination"><Button variant="ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button><span>第 {page + 1} / {pages} 页</span><Button variant="ghost" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>下一页</Button></div>}
     </> : <Empty title="没有符合条件的决策" />}
   </Card>

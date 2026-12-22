@@ -49,18 +49,27 @@ jobs:
       - run: npm test -- --run
       - run: npm run build
 
-  container:
+  docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build container image
-        run: |
-          docker build \
-            --build-arg QUANTPILOT_RELEASE="${{ github.sha }}" \
-            --build-arg OCI_IMAGE_REVISION="${{ github.sha }}" \
-            --build-arg OCI_IMAGE_SOURCE="${{ github.server_url }}/${{ github.repository }}" \
-            --build-arg OCI_IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            -t quantpilot:ci .
+      - uses: docker/setup-buildx-action@v3
+      - name: Set build timestamp
+        run: echo "OCI_IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          tags: quantpilot:ci
+          load: true
+          push: false
+          build-args: |
+            QUANTPILOT_RELEASE=${{ github.sha }}
+            OCI_IMAGE_REVISION=${{ github.sha }}
+            OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            OCI_IMAGE_CREATED=${{ env.OCI_IMAGE_CREATED }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
       - name: Verify container metadata
         env:
           EXPECTED_RELEASE: ${{ github.sha }}
@@ -87,3 +96,5 @@ jobs:
           assert labels.get("org.opencontainers.image.source"), labels
           assert labels.get("org.opencontainers.image.created"), labels
           PY
+      - name: Container startup smoke test and packaging parity
+        run: ./scripts/docker_smoke_test.sh quantpilot:ci

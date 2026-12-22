@@ -64,6 +64,15 @@ quan upgrade
 quan status
 ```
 
+**从早期 root 容器版本升级的一次性数据目录权限迁移**：容器现以非 root 用户 `quantpilot`（固定 UID/GID `10001:10001`）运行，需要读写 `/app/data/investor.db`、`/app/data/market-cache` 以及 `0600` 权限的 `/app/data/.credentials.key`。由于旧版 `/usr/local/bin/quan` 会在 `docker compose up -d` 之后才更新自身，已有 root 容器部署在执行 `quan upgrade` 或 `docker compose up -d` **之前**，需先一次性将数据目录归属迁移到 `10001:10001`：
+
+```bash
+# 使用默认安装目录 /opt/quantpilot 时（自定义目录或手动 Compose 请替换为实际 ./data 路径）
+sudo chown -R 10001:10001 /opt/quantpilot/data
+```
+
+完成此次迁移并升级后，后续版本的 `install.sh` 与 `quan upgrade` 会在启动容器前自动保持 `data/` 目录的 `10001:10001` 归属。
+
 `quan upgrade` 会保留 `.env`、`data/`、管理员、用户凭据、策略和交易记录，拉取新镜像并在健康检查成功后更新 `/usr/local/bin/quan`。升级完成后会自动清理旧的 QuantPilot 镜像，不影响其他项目的 Docker 镜像。
 
 生产服务器 `.env`：

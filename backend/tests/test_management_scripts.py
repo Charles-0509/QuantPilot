@@ -368,3 +368,58 @@ def test_installer_rejects_unsupported_system_and_missing_tty(tmp_path: Path) ->
     result = run_script(INSTALLER, env=environment)
     assert result.returncode != 0
     assert "interactive terminal" in result.stderr
+
+
+def test_installer_assigns_non_root_data_ownership(tmp_path: Path) -> None:
+    install_dir = tmp_path / "owned-install"
+    environment, _, _, _ = installer_environment(tmp_path, f"{install_dir}\n19324\n")
+    chown_log = tmp_path / "chown.log"
+    bin_dir = Path(environment["PATH"].split(":", 1)[0])
+    executable(
+        bin_dir / "chown",
+        f'#!/usr/bin/env bash\necho "$*" >> "{chown_log}"\n',
+    )
+    environment["QUANTPILOT_FORCE_CHOWN"] = "1"
+
+    result = run_script(INSTALLER, env=environment)
+
+    assert result.returncode == 0, result.stderr
+    assert f"-R 10001:10001 {install_dir}/data" in chown_log.read_text()
+
+
+def test_quan_upgrade_preserves_non_root_data_ownership_before_compose_up(tmp_path: Path) -> None:
+    environment, docker_log = fake_environment(tmp_path)
+    install_dir = tmp_path / "quantpilot"
+    (install_dir / "data").mkdir(parents=True)
+    (install_dir / "docker-compose.yml").write_text("services: {}\n")
+    config = tmp_path / "quan.conf"
+    installed_quan = tmp_path / "installed" / "quan"
+    installed_quan.parent.mkdir()
+    write_quan_config(config, install_dir, quan_bin=installed_quan)
+    environment["QUAN_CONFIG_FILE"] = str(config)
+    environment["FAKE_HEALTH_JSON"] = '{"status":"ok","paper":true,"version":"1.3.4"}'
+
+    order_log = tmp_path / "order.log"
+    bin_dir = Path(environment["PATH"].split(":", 1)[0])
+    executable(
+        bin_dir / "chown",
+        f'#!/usr/bin/env bash\necho "chown $*" >> "{order_log}"\n',
+    )
+    original_docker = (bin_dir / "docker").read_text()
+    executable(
+        bin_dir / "docker",
+        original_docker.replace(
+            'echo "$*" >> "$FAKE_DOCKER_LOG"',
+            f'echo "$*" >> "$FAKE_DOCKER_LOG"\necho "docker $*" >> "{order_log}"',
+        ),
+    )
+
+    result = run_script(QUAN, "upgrade", env=environment)
+
+    assert result.returncode == 0, result.stderr
+    events = order_log.read_text().splitlines()
+    chown_index = next(
+        i for i, line in enumerate(events) if f"chown -R 10001:10001 {install_dir}/data" in line
+    )
+    up_index = next(i for i, line in enumerate(events) if "up -d --remove-orphans" in line)
+    assert chown_index < up_index, events

@@ -44,3 +44,42 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build container image
+        run: |
+          docker build \
+            --build-arg QUANTPILOT_RELEASE="${{ github.sha }}" \
+            --build-arg OCI_IMAGE_REVISION="${{ github.sha }}" \
+            --build-arg OCI_IMAGE_SOURCE="${{ github.server_url }}/${{ github.repository }}" \
+            --build-arg OCI_IMAGE_CREATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t quantpilot:ci .
+      - name: Verify container metadata
+        env:
+          EXPECTED_RELEASE: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          expected_release = os.environ["EXPECTED_RELEASE"]
+          raw = subprocess.check_output(["docker", "inspect", "quantpilot:ci"], text=True)
+          config = json.loads(raw)[0]["Config"]
+
+          user = (config.get("User") or "").strip()
+          assert user and user not in {"root", "0", "0:0"}, f"Expected non-root user, got {user!r}"
+
+          env_entries = set(config.get("Env") or [])
+          expected_env = f"QUANTPILOT_RELEASE={expected_release}"
+          assert expected_env in env_entries, f"Missing {expected_env!r} in {sorted(env_entries)}"
+
+          labels = config.get("Labels") or {}
+          assert labels.get("org.opencontainers.image.version") == expected_release, labels
+          assert labels.get("org.opencontainers.image.revision") == expected_release, labels
+          assert labels.get("org.opencontainers.image.source"), labels
+          assert labels.get("org.opencontainers.image.created"), labels
+          PY

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck, UserCog, UserPlus } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
@@ -52,13 +52,13 @@ export default function Users() {
   if (me.data?.role !== 'admin') return <ErrorPanel message="仅管理员可以创建和管理 QuantPilot 用户。" />
   if (users.isLoading) return <Loading label="正在读取用户目录" />
 
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
     if (password.length < 12) return setError('初始密码至少需要12位')
     create.mutate()
   }
-  const submitReset = (event: FormEvent) => {
+  const submitReset = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
     if (resetPassword.length < 12) return setError('新密码至少需要12位')

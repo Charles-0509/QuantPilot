@@ -11,11 +11,11 @@ from sqlalchemy import create_engine, inspect, text
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def alembic(db_path: Path, revision: str) -> None:
+def alembic(db_path: Path, revision: str, action: str = "upgrade") -> None:
     environment = os.environ.copy()
     environment["INVESTOR_DB_PATH"] = str(db_path)
     subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", revision],
+        [sys.executable, "-m", "alembic", action, revision],
         cwd=ROOT,
         env=environment,
         check=True,
@@ -50,7 +50,7 @@ def test_auth_migration_handles_fresh_and_existing_sqlite(tmp_path: Path) -> Non
     )
     with upgraded.connect() as connection:
         assert connection.scalar(text("SELECT value FROM preserved_records")) == "keep-me"
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0016_order_safety"
+        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0017_composite_indexes"
     upgraded.dispose()
 
 
@@ -133,7 +133,117 @@ def test_multi_user_migration_assigns_existing_records_to_admin(tmp_path: Path) 
         assert connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='template'")) is None
         for table in ("backtest_runs", "signals", "orders", "event_logs", "risk_settings", "engine_state", "connection_config", "watchlist"):
             assert connection.scalar(text(f"SELECT user_id FROM {table} LIMIT 1")) == 1
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0016_order_safety"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0017_composite_indexes"
         assert "filled_qty" in {column["name"] for column in inspect(upgraded).get_columns("orders")}
         assert "strategy_positions" in inspect(upgraded).get_table_names()
     upgraded.dispose()
+
+
+def _sqlite_indexes(db_path: Path) -> dict[str, dict[str, str]]:
+    engine = create_engine(f"sqlite:///{db_path}")
+    try:
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+            ).fetchall()
+        by_table: dict[str, dict[str, str]] = {}
+        for tbl_name, name, sql in rows:
+            by_table.setdefault(tbl_name, {})[name] = sql
+        return by_table
+    finally:
+        engine.dispose()
+
+
+def test_0017_composite_indexes_upgrade_downgrade_and_init_db_parity(tmp_path: Path) -> None:
+    from app import models  # noqa: F401
+    from app.database import Base
+
+    expected_new_indexes = {
+        "event_logs": {"ix_event_logs_user_created"},
+        "signals": {
+            "ix_signals_user_created_status",
+            "ix_signals_user_strategy_status_symbol",
+        },
+        "orders": {
+            "ix_orders_user_exec_sort",
+            "ix_orders_user_scope_exec",
+            "ix_orders_user_scope_status_sub",
+            "ix_orders_user_symbol",
+        },
+        "auxiliary_intents": {"ix_auxiliary_intents_user_status_created"},
+        "backtest_runs": {"ix_backtest_runs_user_created"},
+        "research_studies": {
+            "ix_research_studies_user_created",
+            "ix_research_studies_user_strategy_created",
+        },
+    }
+    expected_single_indexes = {
+        "event_logs": {"ix_event_logs_user_id", "ix_event_logs_created_at"},
+        "signals": {"ix_signals_user_id", "ix_signals_strategy_id", "ix_signals_symbol"},
+        "orders": {
+            "ix_orders_user_id",
+            "ix_orders_symbol",
+            "ix_orders_status",
+            "ix_orders_execution_at",
+            "ix_orders_parent_order_id",
+        },
+        "auxiliary_intents": {"ix_auxiliary_intents_user_id", "ix_auxiliary_intents_status"},
+        "backtest_runs": {"ix_backtest_runs_user_id", "ix_backtest_runs_strategy_id"},
+        "research_studies": {"ix_research_studies_user_id", "ix_research_studies_strategy_id"},
+    }
+
+    # 1. Start from a real 0016_order_safety database without any of the 11 new indexes.
+    migrated_path = tmp_path / "migrated.db"
+    alembic(migrated_path, "0016_order_safety")
+    engine = create_engine(f"sqlite:///{migrated_path}")
+    with engine.begin() as conn:
+        for names in expected_new_indexes.values():
+            for name in names:
+                conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
+    engine.dispose()
+
+    before = _sqlite_indexes(migrated_path)
+    for table, names in expected_new_indexes.items():
+        assert names.isdisjoint(before.get(table, {}).keys())
+
+    # 2. Upgrade to head -> all 11 composite/expression indexes created; single-column preserved.
+    alembic(migrated_path, "head")
+    after_upgrade = _sqlite_indexes(migrated_path)
+    for table, names in expected_new_indexes.items():
+        assert names <= set(after_upgrade.get(table, {}).keys())
+    for table, names in expected_single_indexes.items():
+        assert names <= set(after_upgrade.get(table, {}).keys())
+
+    # 3. Downgrade to 0016_order_safety -> all 11 removed; single-column preserved.
+    alembic(migrated_path, "0016_order_safety", action="downgrade")
+    after_downgrade = _sqlite_indexes(migrated_path)
+    for table, names in expected_new_indexes.items():
+        assert names.isdisjoint(after_downgrade.get(table, {}).keys())
+    for table, names in expected_single_indexes.items():
+        assert names <= set(after_downgrade.get(table, {}).keys())
+
+    # 4. Re-upgrade to head cleanly.
+    alembic(migrated_path, "head")
+    reupgraded = _sqlite_indexes(migrated_path)
+    for table, names in expected_new_indexes.items():
+        assert names <= set(reupgraded.get(table, {}).keys())
+
+    # 5. Fresh init_db() / Base.metadata.create_all creates the exact same 11 indexes,
+    #    and running 0017 upgrade on an init_db() database stamped at 0016 is idempotent.
+    init_db_path = tmp_path / "init_db.db"
+    init_engine = create_engine(f"sqlite:///{init_db_path}")
+    Base.metadata.create_all(bind=init_engine)
+    init_engine.dispose()
+
+    init_indexes = _sqlite_indexes(init_db_path)
+    for table, names in expected_new_indexes.items():
+        assert names <= set(init_indexes.get(table, {}).keys())
+        for name in names:
+            assert init_indexes[table][name] == reupgraded[table][name]
+
+    alembic(init_db_path, "0016_order_safety", action="stamp")
+    alembic(init_db_path, "head")
+    post_stamp_indexes = _sqlite_indexes(init_db_path)
+    for table, names in expected_new_indexes.items():
+        assert names <= set(post_stamp_indexes.get(table, {}).keys())
+

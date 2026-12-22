@@ -1459,3 +1459,171 @@ async def test_ibkr_attempt_marker_survives_crash_before_local_order_save(tmp_pa
         assert saved.payload['broker'] == 'ibkr'
     assert alpaca.submit_calls == 1
     db_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_signal_and_trailing_retry_backoff_and_due_window_parity(tmp_path, monkeypatch):
+    db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
+    engine = _engine(tmp_path, OutboxAlpaca())
+    signal = await _entry_intent(engine, sessions, qty=10)
+    engine._persist_trailing_intent(signal.id, "strategy-1", "SPY", 10, "percent", 5.0)
+
+    expected_delays = [15, 30, 60, 120, 240, 240]
+    for idx, expected_delay in enumerate(expected_delays, start=1):
+        err = RuntimeError(f"transient-{idx}")
+        updated_signal = engine._update_signal_state(
+            signal.id, "pending_submission", error=err, extra={"step": idx}
+        )
+        updated_intent = engine._update_trailing_intent(
+            signal.id, "pending_submission", error=err, extra={"step": idx}
+        )
+        assert updated_signal is not None and updated_intent is not None
+        expected_next = (now_ref["value"] + timedelta(seconds=expected_delay)).isoformat()
+        assert updated_signal.payload["attempts"] == idx
+        assert updated_intent["attempts"] == idx
+        assert updated_signal.payload["error"] == f"transient-{idx}"
+        assert updated_intent["error"] == f"transient-{idx}"
+        assert updated_signal.payload["last_attempt_at"] == now_ref["value"].isoformat()
+        assert updated_intent["last_attempt_at"] == now_ref["value"].isoformat()
+        assert updated_signal.payload["next_attempt_at"] == expected_next
+        assert updated_intent["next_attempt_at"] == expected_next
+        assert updated_signal.payload["step"] == idx
+        assert updated_intent["step"] == idx
+
+        # Not due before next_attempt_at
+        assert engine._pending_submission_ids() == []
+        assert engine._pending_trailing_signal_ids() == []
+
+        # Due at next_attempt_at
+        now_ref["value"] = now_ref["value"] + timedelta(seconds=expected_delay)
+        assert engine._pending_submission_ids() == [signal.id]
+        assert engine._pending_trailing_signal_ids() == [signal.id]
+
+    # Resolving clears next_attempt_at for both regular signals and trailing intents
+    resolved_signal = engine._update_signal_state(
+        signal.id, "rejected", error=RuntimeError("terminal"), extra={"final": True}
+    )
+    resolved_intent = engine._update_trailing_intent(
+        signal.id, "rejected", error=RuntimeError("terminal"), extra={"final": True}
+    )
+    assert resolved_signal is not None and resolved_intent is not None
+    assert "next_attempt_at" not in resolved_signal.payload
+    assert "next_attempt_at" not in resolved_intent
+    assert resolved_signal.payload["attempts"] == len(expected_delays) + 1
+    assert resolved_intent["attempts"] == len(expected_delays) + 1
+    assert resolved_signal.payload["final"] is True
+    assert resolved_intent["final"] is True
+    assert engine._pending_submission_ids() == []
+    assert engine._pending_trailing_signal_ids() == []
+    db_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_save_submitted_order_and_trailing_order_upsert_idempotently(tmp_path, monkeypatch):
+    from app.services import execution_scope
+
+    db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
+    engine = _engine(tmp_path, OutboxAlpaca())
+    signal = await _entry_intent(engine, sessions, qty=10)
+    engine._update_signal_state(
+        signal.id, "pending_submission", error=RuntimeError("temporary network error")
+    )
+    engine._persist_trailing_intent(signal.id, "strategy-1", "SPY", 10, "percent", 5.0)
+    engine._update_trailing_intent(
+        signal.id, "pending_submission", error=RuntimeError("temporary trail error")
+    )
+
+    with sessions() as db:
+        saved = db.get(Signal, signal.id)
+        entry_cid = saved.payload["client_order_id"]
+        trail_cid = saved.payload["trailing_stop_intent"]["client_order_id"]
+
+    # First and second save for regular entry order should upsert without duplicating OrderRecord
+    engine._save_submitted_order(
+        signal.id,
+        {
+            "id": "ord-entry-1",
+            "client_order_id": entry_cid,
+            "symbol": "SPY",
+            "side": "buy",
+            "type": "market",
+            "qty": "10",
+            "filled_qty": "4",
+            "filled_avg_price": "100",
+            "status": "partially_filled",
+        },
+    )
+    engine._save_submitted_order(
+        signal.id,
+        {
+            "id": "ord-entry-1",
+            "client_order_id": entry_cid,
+            "symbol": "SPY",
+            "side": "buy",
+            "type": "market",
+            "qty": "10",
+            "filled_qty": "10",
+            "filled_avg_price": "100",
+            "status": "filled",
+        },
+    )
+
+    # First and second save for trailing stop order should upsert with protective defaults
+    engine._save_trailing_order(
+        signal.id,
+        {
+            "id": "ord-trail-1",
+            "client_order_id": trail_cid,
+            "symbol": "SPY",
+            "side": "sell",
+            "type": "trailing_stop",
+            "qty": "10",
+            "filled_qty": "0",
+            "status": "new",
+        },
+    )
+    engine._save_trailing_order(
+        signal.id,
+        {
+            "id": "ord-trail-1",
+            "client_order_id": trail_cid,
+            "symbol": "SPY",
+            "side": "sell",
+            "type": "trailing_stop",
+            "qty": "10",
+            "filled_qty": "10",
+            "filled_avg_price": "105",
+            "status": "filled",
+        },
+    )
+
+    with sessions() as db:
+        records = db.scalars(select(OrderRecord).order_by(OrderRecord.id)).all()
+        assert [r.id for r in records] == ["ord-entry-1", "ord-trail-1"]
+        entry_rec, trail_rec = records
+        assert entry_rec.purpose == execution_scope.ROLE_ENTRY
+        assert entry_rec.filled_qty == 10.0
+        assert trail_rec.purpose == execution_scope.ROLE_PROTECTIVE
+        assert trail_rec.side == "sell"
+        assert trail_rec.order_type == "trailing_stop"
+        assert trail_rec.filled_qty == 10.0
+
+        refreshed = db.get(Signal, signal.id)
+        assert refreshed.status == "submitted"
+        assert "next_attempt_at" not in refreshed.payload
+        assert "error" not in refreshed.payload
+        assert refreshed.payload["last_retry_error"] == "temporary network error"
+        trail_intent = refreshed.payload["trailing_stop_intent"]
+        assert trail_intent["status"] == "submitted"
+        assert trail_intent["order_id"] == "ord-trail-1"
+        assert "next_attempt_at" not in trail_intent
+
+        pos = db.scalar(
+            select(StrategyPosition).where(
+                StrategyPosition.strategy_id == "strategy-1",
+                StrategyPosition.symbol == "SPY",
+            )
+        )
+        assert pos is not None and pos.qty == 0.0
+    db_engine.dispose()
+

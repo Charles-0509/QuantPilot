@@ -2303,14 +2303,13 @@ class TradingEngine:
                 )
                 .order_by(Signal.created_at, Signal.id)
             ).all()
-        result: list[str] = []
-        for signal in signals:
-            next_attempt_at = self._payload_datetime(
-                (signal.payload or {}).get("next_attempt_at")
-            )
-            if next_attempt_at is None or next_attempt_at <= now:
-                result.append(signal.id)
-        return result
+        return [
+            signal.id for signal in signals if self._is_retry_due(signal.payload, now)
+        ]
+
+    def _is_retry_due(self, payload: dict[str, Any] | None, now: datetime) -> bool:
+        next_attempt_at = self._payload_datetime((payload or {}).get("next_attempt_at"))
+        return next_attempt_at is None or next_attempt_at <= now
 
     @staticmethod
     def _payload_datetime(value: Any) -> datetime | None:
@@ -3517,6 +3516,79 @@ class TradingEngine:
             }
         )
 
+    @staticmethod
+    def _apply_retry_state(
+        state: dict[str, Any],
+        status: str,
+        *,
+        error: Exception | None = None,
+        extra: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        updated = dict(state)
+        if error is not None:
+            attempt_time = now or datetime.now(timezone.utc)
+            attempts = int(updated.get("attempts") or 0) + 1
+            updated["error"] = str(error)
+            updated["attempts"] = attempts
+            updated["last_attempt_at"] = attempt_time.isoformat()
+            if status in UNRESOLVED_ORDER_STATUSES:
+                delay = min(300, 15 * (2 ** min(attempts - 1, 4)))
+                updated["next_attempt_at"] = (
+                    attempt_time + timedelta(seconds=delay)
+                ).isoformat()
+        if status not in UNRESOLVED_ORDER_STATUSES:
+            updated.pop("next_attempt_at", None)
+        if extra:
+            updated.update(extra)
+        return updated
+
+    def _upsert_signal_order_record(
+        self,
+        db: Any,
+        signal: Signal,
+        order: dict[str, Any],
+        *,
+        order_id: str,
+        client_order_id: str,
+        side: str,
+        order_type: str,
+        qty: float | None,
+        purpose: str,
+        notional: float | None = None,
+    ) -> OrderRecord:
+        record = db.scalar(
+            select(OrderRecord).where(
+                OrderRecord.user_id == self.user_id,
+                (
+                    (OrderRecord.id == order_id)
+                    | (OrderRecord.client_order_id == client_order_id)
+                ),
+            )
+        )
+        if record is None:
+            record = OrderRecord(
+                user_id=self.user_id,
+                id=order_id,
+                client_order_id=client_order_id,
+                strategy_id=signal.strategy_id,
+                signal_id=signal.id,
+                symbol=signal.symbol,
+                side=side,
+                order_type=order_type,
+                qty=qty,
+                notional=notional,
+                status=str(order.get("status", "accepted")),
+                filled_qty=0.0,
+                raw=order,
+            )
+            db.add(record)
+            db.flush()
+        record.purpose = purpose
+        order_state.observe(record, order)
+        self._apply_fill_delta(db, record, order)
+        return record
+
     def _update_signal_state(
         self,
         signal_id: str,
@@ -3529,24 +3601,10 @@ class TradingEngine:
             signal = db.get(Signal, signal_id)
             if signal is None:
                 return None
-            payload = dict(signal.payload or {})
-            if error is not None:
-                payload["error"] = str(error)
-                now = datetime.now(timezone.utc)
-                payload["last_attempt_at"] = now.isoformat()
-                attempts = int(payload.get("attempts") or 0) + 1
-                payload["attempts"] = attempts
-                if status in UNRESOLVED_ORDER_STATUSES:
-                    delay = min(300, 15 * (2 ** min(attempts - 1, 4)))
-                    payload["next_attempt_at"] = (
-                        now + timedelta(seconds=delay)
-                    ).isoformat()
-            if status not in UNRESOLVED_ORDER_STATUSES:
-                payload.pop("next_attempt_at", None)
-            if extra:
-                payload.update(extra)
+            signal.payload = self._apply_retry_state(
+                signal.payload or {}, status, error=error, extra=extra
+            )
             signal.status = status
-            signal.payload = payload
             db.commit()
             db.refresh(signal)
             return signal
@@ -3565,40 +3623,26 @@ class TradingEngine:
             order_id = str(order.get("id") or "")
             if not client_order_id or not order_id:
                 raise RuntimeError("Alpaca 返回的订单标识不完整")
-            record = db.scalar(
-                select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    (
-                        (OrderRecord.id == order_id)
-                        | (OrderRecord.client_order_id == client_order_id)
-                    ),
-                )
+            record = self._upsert_signal_order_record(
+                db,
+                signal,
+                order,
+                order_id=order_id,
+                client_order_id=client_order_id,
+                side=ORDER_SIDE_FOR_ACTION.get(signal.action, signal.action),
+                order_type=str(order.get("type") or payload.get("order_type") or "market"),
+                qty=as_float(order.get("qty") or payload.get("qty")) or None,
+                notional=(
+                    as_float(payload.get("notional")) or None
+                    if signal.action in ENTRY_ACTIONS
+                    else None
+                ),
+                purpose=(
+                    execution_scope.ROLE_ENTRY
+                    if signal.action in ENTRY_ACTIONS
+                    else execution_scope.ROLE_EXIT
+                ),
             )
-            if record is None:
-                record = OrderRecord(
-                    user_id=self.user_id,
-                    id=order_id,
-                    client_order_id=client_order_id,
-                    strategy_id=signal.strategy_id,
-                    signal_id=signal.id,
-                    symbol=signal.symbol,
-                    side=ORDER_SIDE_FOR_ACTION.get(signal.action, signal.action),
-                    order_type=str(order.get("type") or payload.get("order_type") or "market"),
-                    qty=as_float(order.get("qty") or payload.get("qty")) or None,
-                    notional=(
-                        as_float(payload.get("notional")) or None
-                        if signal.action in ENTRY_ACTIONS
-                        else None
-                    ),
-                    status=str(order.get("status", "accepted")),
-                    filled_qty=0.0,
-                    raw=order,
-                )
-                db.add(record)
-                db.flush()
-            record.purpose = execution_scope.ROLE_ENTRY if signal.action in ENTRY_ACTIONS else execution_scope.ROLE_EXIT
-            order_state.observe(record, order)
-            self._apply_fill_delta(db, record, order)
             self._register_order_legs(db, record, order)
             remote_status = str(order.get("status", "accepted")).lower()
             signal.status = (
@@ -3666,13 +3710,9 @@ class TradingEngine:
         result: list[str] = []
         for signal in signals:
             intent = (signal.payload or {}).get("trailing_stop_intent") or {}
-            if intent.get("status") not in {
-                "pending_submission",
-                "pending_reconciliation",
-            }:
-                continue
-            next_attempt_at = self._payload_datetime(intent.get("next_attempt_at"))
-            if next_attempt_at is None or next_attempt_at <= now:
+            if intent.get("status") in UNRESOLVED_ORDER_STATUSES and self._is_retry_due(
+                intent, now
+            ):
                 result.append(signal.id)
         return result
 
@@ -3693,28 +3733,7 @@ class TradingEngine:
             if not intent:
                 return None
             intent["status"] = status
-            if error is not None:
-                now = datetime.now(timezone.utc)
-                attempts = int(intent.get("attempts") or 0) + 1
-                intent.update(
-                    {
-                        "error": str(error),
-                        "attempts": attempts,
-                        "last_attempt_at": now.isoformat(),
-                        "next_attempt_at": (
-                            now
-                            + timedelta(
-                                seconds=min(
-                                    300, 15 * (2 ** min(attempts - 1, 4))
-                                )
-                            )
-                        ).isoformat(),
-                    }
-                )
-            if status not in {"pending_submission", "pending_reconciliation"}:
-                intent.pop("next_attempt_at", None)
-            if extra:
-                intent.update(extra)
+            intent = self._apply_retry_state(intent, status, error=error, extra=extra)
             payload["trailing_stop_intent"] = intent
             signal.payload = payload
             db.commit()
@@ -3735,36 +3754,17 @@ class TradingEngine:
             order_id = str(order.get("id") or "")
             if not client_order_id or not order_id:
                 raise RuntimeError("Alpaca 返回的移动止损订单标识不完整")
-            record = db.scalar(
-                select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    (
-                        (OrderRecord.id == order_id)
-                        | (OrderRecord.client_order_id == client_order_id)
-                    ),
-                )
+            self._upsert_signal_order_record(
+                db,
+                signal,
+                order,
+                order_id=order_id,
+                client_order_id=client_order_id,
+                side="sell",
+                order_type="trailing_stop",
+                qty=as_float(order.get("qty") or intent.get("qty")) or None,
+                purpose=execution_scope.ROLE_PROTECTIVE,
             )
-            if record is None:
-                record = OrderRecord(
-                    user_id=self.user_id,
-                    id=order_id,
-                    client_order_id=client_order_id,
-                    strategy_id=signal.strategy_id,
-                    signal_id=signal.id,
-                    symbol=signal.symbol,
-                    side="sell",
-                    order_type="trailing_stop",
-                    qty=as_float(order.get("qty") or intent.get("qty")) or None,
-                    notional=None,
-                    status=str(order.get("status", "accepted")),
-                    filled_qty=0.0,
-                    raw=order,
-                )
-                db.add(record)
-                db.flush()
-            record.purpose = execution_scope.ROLE_PROTECTIVE
-            order_state.observe(record, order)
-            self._apply_fill_delta(db, record, order)
             intent.update(
                 {
                     "status": "submitted",
@@ -5263,8 +5263,7 @@ class TradingEngine:
                     orders.extend(self._flatten_orders([known_remote]))
                     order_client_ids.add(client_order_id)
                     continue
-                next_attempt_at = self._payload_datetime(payload.get("next_attempt_at"))
-                if next_attempt_at is not None and next_attempt_at > reconciliation_now:
+                if not self._is_retry_due(payload, reconciliation_now):
                     continue
                 if lookup is None:
                     lookup_failures[pending_signal.id] = RuntimeError(
@@ -5436,17 +5435,12 @@ class TradingEngine:
                     payload = pending_signal.payload or {}
                     lookup_error = lookup_failures.get(pending_signal.id)
                     if lookup_error is not None:
-                        attempts = int(payload.get("attempts") or 0) + 1
-                        delay = min(300, 15 * (2 ** min(attempts - 1, 4)))
-                        pending_signal.payload = {
-                            **payload,
-                            "error": str(lookup_error),
-                            "attempts": attempts,
-                            "last_attempt_at": reconciliation_now.isoformat(),
-                            "next_attempt_at": (
-                                reconciliation_now + timedelta(seconds=delay)
-                            ).isoformat(),
-                        }
+                        pending_signal.payload = self._apply_retry_state(
+                            payload,
+                            pending_signal.status,
+                            error=lookup_error,
+                            now=reconciliation_now,
+                        )
                         continue
                     if pending_signal.id not in confirmed_missing:
                         continue

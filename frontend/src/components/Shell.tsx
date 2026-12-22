@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -15,12 +15,15 @@ import {
   Trophy,
   Users,
 } from 'lucide-react'
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api'
+import { formatErrorMessage } from '../errors'
 import { connectionPresentation } from '../status'
 import { useMarketDataInfo } from './MarketDataSourcePanel'
 import type { AuthUser, ConnectionStatus } from '../types'
-import { Badge } from './UI'
+import { Badge, Loading } from './UI'
+import ErrorBoundary from './ErrorBoundary'
+import { useToast } from './Toast'
 
 const navigation = [
   { to: '/', label: '总览', icon: Gauge },
@@ -35,6 +38,8 @@ const navigation = [
 
 export default function Shell() {
   const client = useQueryClient()
+  const location = useLocation()
+  const toast = useToast()
   useEffect(() => {
     let socket: WebSocket | null = null
     let retryTimer: number | undefined
@@ -93,6 +98,14 @@ export default function Shell() {
       client.clear()
       window.location.reload()
     },
+    onError: (err) => {
+      const detail = formatErrorMessage(err, '')
+      toast.error(
+        detail && detail !== '请求失败，请稍后重试'
+          ? `退出登录失败，当前会话仍处于登录状态（${detail}）`
+          : '退出登录失败，当前会话仍处于登录状态',
+      )
+    },
   })
   const connectionView = connectionPresentation(connection.data, Boolean(connection.error))
   const marketData = useMarketDataInfo()
@@ -141,7 +154,13 @@ export default function Shell() {
             <button className="button button-ghost icon-button" aria-label="退出登录" title="退出登录" onClick={() => logout.mutate()} disabled={logout.isPending}><LogOut size={15} /></button>
           </div>
         </div>
-        <div className="page-container"><Outlet /></div>
+        <div className="page-container">
+          <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
+            <Suspense fallback={<Loading label="正在加载控制模块" />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
       </main>
     </div>
   )

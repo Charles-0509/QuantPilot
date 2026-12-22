@@ -97,4 +97,51 @@ describe('Backtests', () => {
     renderPage('/backtests?strategy=strategy-1&symbol=QQQ')
     await waitFor(() => expect(screen.getByLabelText('回测标的')).toHaveValue('QQQ'))
   })
+
+  it('displays retryable ErrorPanel when backtest detail query fails instead of Empty', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    let detailCalls = 0
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/strategies') return Promise.resolve([strategy])
+      if (path === '/api/backtests' && !init) {
+        return Promise.resolve([{
+          id: 'run-err',
+          strategy_id: 'strategy-1',
+          status: 'completed',
+          parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+          metrics: { total_return_pct: 5 },
+          error: null,
+          created_at: '2026-07-10T00:00:00Z',
+          completed_at: '2026-07-10T00:01:00Z',
+        }])
+      }
+      if (path === '/api/backtests/run-err') {
+        detailCalls += 1
+        if (detailCalls === 1) return Promise.reject(new Error('回测详情接口 500'))
+        return Promise.resolve({
+          id: 'run-err',
+          strategy_id: 'strategy-1',
+          status: 'completed',
+          parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+          metrics: { total_return_pct: 5, max_drawdown_pct: -2, win_rate_pct: 60 },
+          equity_curve: [],
+          benchmark_curve: [],
+          trades: [],
+          error: null,
+          created_at: '2026-07-10T00:00:00Z',
+          completed_at: '2026-07-10T00:01:00Z',
+        })
+      }
+      if (path.startsWith('/api/research')) return Promise.resolve([])
+      return Promise.resolve({})
+    })
+
+    renderPage()
+    expect(await screen.findByText('暂时无法加载回测详情')).toBeInTheDocument()
+    expect(screen.getByText('回测详情接口 500')).toBeInTheDocument()
+    expect(screen.queryByText('还没有回测结果')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('完整绩效指标')).toBeInTheDocument()
+  })
 })

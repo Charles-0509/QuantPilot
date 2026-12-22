@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Trading from './Trading'
@@ -62,5 +62,53 @@ describe('Trading operational status', () => {
     renderPage()
     expect(await screen.findByText('部分成交后撤单/到期')).toBeInTheDocument()
     expect(screen.getByText('12')).toBeInTheDocument()
+  })
+
+  it('displays retryable ErrorPanel when strategies or signals queries fail instead of Empty', async () => {
+    let strategyCalls = 0
+    let signalCalls = 0
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'running', reason: '正常' })
+      if (path === '/api/strategies') {
+        strategyCalls += 1
+        if (strategyCalls === 1) return Promise.reject(new Error('策略接口 500'))
+        return Promise.resolve([{
+          id: 'strategy-1',
+          name: '恢复后的策略',
+          enabled: true,
+          is_template: false,
+          definition: { symbols: ['SPY'], timeframe: '15Min' },
+        }])
+      }
+      if (path.startsWith('/api/signals')) {
+        signalCalls += 1
+        if (signalCalls === 1) return Promise.reject(new Error('信号接口 500'))
+        return Promise.resolve([{
+          id: 'sig-1',
+          symbol: 'QQQ',
+          action: 'buy',
+          price: 450,
+          status: 'filled',
+          filled_qty: 5,
+          reason: '突破',
+        }])
+      }
+      if (path.startsWith('/api/portfolio')) return Promise.resolve({ positions: [], open_orders: [] })
+      return Promise.resolve([])
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('暂时无法加载已启用策略')).toBeInTheDocument()
+    expect(screen.getByText('暂时无法加载信号记录')).toBeInTheDocument()
+    expect(screen.queryByText('没有启用策略')).not.toBeInTheDocument()
+    expect(screen.queryByText('尚无信号记录')).not.toBeInTheDocument()
+
+    const retryButtons = screen.getAllByRole('button', { name: '重试' })
+    fireEvent.click(retryButtons[0])
+    fireEvent.click(retryButtons[1])
+
+    expect(await screen.findByText('恢复后的策略')).toBeInTheDocument()
+    expect(await screen.findByText('QQQ')).toBeInTheDocument()
   })
 })

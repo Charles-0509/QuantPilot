@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router-dom'
 import Shell from './components/Shell'
 import AuthGate from './components/AuthGate'
 import { Loading } from './components/UI'
+import NotFound from './pages/NotFound'
 
 const Dashboard = lazy(() => import('./pages/Dashboard'))
 const Market = lazy(() => import('./pages/Market'))
@@ -32,6 +33,7 @@ export default function App() {
             <Route path="risk" element={<Risk />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="users" element={<Users />} />
+            <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>
       </Suspense>

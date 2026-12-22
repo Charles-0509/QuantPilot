@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, ChevronDown, Clock3, FlaskConical, History, Play, RotateCcw } from 'lucide-react'
+import { ArrowDown, Bot, CheckCircle2, ChevronDown, Clock3, FlaskConical, History, Play, Rocket, RotateCcw, Settings2, Square } from 'lucide-react'
 import { api, ApiError, formatTime, money, number } from '../api'
 import type { BacktestDecision, BacktestRun, BacktestSummary, Strategy } from '../types'
 import EquityChart from '../components/EquityChart'
@@ -62,7 +62,8 @@ export default function Backtests() {
   })
   const available = useMemo(() => strategies.data || [], [strategies.data])
   const [strategyId, setStrategyId] = useState(linkedStrategy)
-  const [symbolInput, setSymbolInput] = useState('')
+  const [symbolInput, setSymbolInput] = useState(linkedSymbol.toUpperCase())
+  const [symbolOverrideActive, setSymbolOverrideActive] = useState(Boolean(linkedSymbol))
   const [benchmark, setBenchmark] = useState('SPY')
   const [dataFeed, setDataFeed] = useState<'sip' | 'iex'>('sip')
   const [compareFeed, setCompareFeed] = useState(false)
@@ -82,11 +83,19 @@ export default function Backtests() {
     if (!strategyId && available[0]) setStrategyId(available[0].id)
   }, [available, strategyId])
 
+  useEffect(() => {
+    setSymbolOverrideActive(Boolean(linkedSymbol))
+  }, [linkedSymbol, linkedStrategy])
+
   const selectedStrategy = available.find((strategy) => strategy.id === strategyId)
   useEffect(() => {
-    if (selectedStrategy) setSymbolInput(selectedStrategy.id === linkedStrategy && linkedSymbol
-      ? linkedSymbol.toUpperCase() : selectedStrategy.definition.symbols.join(', '))
-  }, [selectedStrategy?.id, linkedStrategy, linkedSymbol])
+    if (!selectedStrategy) return
+    if (symbolOverrideActive && linkedSymbol && (!linkedStrategy || selectedStrategy.id === linkedStrategy)) {
+      setSymbolInput(linkedSymbol.toUpperCase())
+    } else {
+      setSymbolInput(selectedStrategy.definition.symbols.join(', '))
+    }
+  }, [selectedStrategy?.id, linkedStrategy, linkedSymbol, symbolOverrideActive])
 
   useEffect(() => {
     if (linkedStrategy) setStrategyId(linkedStrategy)
@@ -138,6 +147,15 @@ export default function Backtests() {
         trades: [],
       })
       queryClient.invalidateQueries({ queryKey: ['backtests'] })
+    },
+  })
+
+  const toggleStrategy = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: 'enable' | 'disable' }) =>
+      api<Strategy>(`/api/strategies/${id}/${action}`, { method: 'POST' }),
+    onSuccess: (_updated, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', variables.id] })
     },
   })
 
@@ -280,7 +298,7 @@ export default function Backtests() {
           </div>
           <div className="backtest-core-grid">
             <Field label="选择策略">
-              <select aria-label="选择策略" value={strategyId} onChange={(event) => setStrategyId(event.target.value)}>
+              <select aria-label="选择策略" value={strategyId} onChange={(event) => { setSymbolOverrideActive(false); setStrategyId(event.target.value) }}>
                 {available.map((strategy) => <option value={strategy.id} key={strategy.id}>{strategy.name}{strategy.is_template ? '（模板）' : ''}</option>)}
               </select>
             </Field>
@@ -370,6 +388,51 @@ export default function Backtests() {
       ) : result && !running ? <div className="stack">
         {result.error && <ErrorPanel message={result.error} />}
         {result.status === 'completed' && (
+          <>
+          <Card className="backtest-handoff" aria-label="回测结果下一步操作">
+            <div className="backtest-handoff-inner">
+              <div className="backtest-handoff-title">
+                <div className="backtest-handoff-icon"><Rocket size={17} /></div>
+                <div className="backtest-handoff-heading">
+                  <h2>下一步操作 · {resultStrategy?.name || strategyNames.get(result.strategy_id) || '历史策略'}</h2>
+                  {resultStrategy && (
+                    <Badge tone={resultStrategy.is_template ? 'info' : resultStrategy.enabled ? 'success' : 'neutral'}>
+                      {resultStrategy.is_template ? '内置模板' : resultStrategy.enabled ? '已启用' : '未启用'}
+                    </Badge>
+                  )}
+                </div>
+              </div>
+              <div className="backtest-handoff-actions">
+                <Link to={`/strategies/${result.strategy_id}`}>
+                  <Button variant="ghost"><Settings2 size={14} />编辑策略</Button>
+                </Link>
+                {resultStrategy && !resultStrategy.is_template && (
+                  <Button
+                    variant={resultStrategy.enabled ? 'danger' : 'primary'}
+                    disabled={toggleStrategy.isPending}
+                    onClick={() => toggleStrategy.mutate({ id: resultStrategy.id, action: resultStrategy.enabled ? 'disable' : 'enable' })}
+                  >
+                    {resultStrategy.enabled ? <Square size={13} /> : <Play size={13} />}
+                    {resultStrategy.enabled ? '停止模拟交易' : '启用模拟交易'}
+                  </Button>
+                )}
+                <Link to={`/trading?strategy=${result.strategy_id}`}>
+                  <Button variant="ghost"><Bot size={14} />前往自动交易</Button>
+                </Link>
+                <a
+                  className="button button-ghost handoff-oos-link"
+                  href="#oos-section"
+                  onClick={(event) => {
+                    event.preventDefault()
+                    setActiveTab('research')
+                  }}
+                >
+                  跳到样本外检验<ArrowDown size={14} />
+                </a>
+              </div>
+            </div>
+            {toggleStrategy.error && <div style={{ marginTop: 12 }}><ErrorPanel error={toggleStrategy.error} /></div>}
+          </Card>
           <Card>
             <SubTabs
               variant="inner"
@@ -489,11 +552,21 @@ export default function Backtests() {
               </div>}
             </div>
           </Card>
+          </>
         )}
       </div> : !running && !detail.isLoading && <Card><Empty title="还没有回测结果" detail="选择策略、回测标的与日期区间，然后运行第一次回测。" /></Card>}
     </>}
 
-    {activeTab === 'research' && <ResearchPanel strategies={available} />}
+    {activeTab === 'research' && (
+      <ResearchPanel
+        strategies={available}
+        selectedStrategyId={strategyId}
+        onSelectStrategy={(nextId) => {
+          setSymbolOverrideActive(false)
+          setStrategyId(nextId)
+        }}
+      />
+    )}
 
     {activeTab === 'history' && (
       <BacktestHistory

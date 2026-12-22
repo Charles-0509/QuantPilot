@@ -2247,7 +2247,6 @@ async def dashboard(
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
     ready = portfolio_snapshot["status"] == "ok"
-
     def read() -> dict[str, Any]:
         with _session_local()() as db:
             status = engine_status(db, alpaca, engine, user_id)
@@ -2263,6 +2262,9 @@ async def dashboard(
                 .order_by(Signal.created_at.desc())
                 .limit(8)
             ).all()
+            signal_strategy_names = dict(
+                db.execute(select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)).all()
+            )
             return {
                 "connection": connection(alpaca),
                 "account": portfolio_snapshot.get("account"),
@@ -2287,6 +2289,8 @@ async def dashboard(
                 "signals": [
                     {
                         "id": row.id, "symbol": row.symbol,
+                        "strategy_id": row.strategy_id,
+                        "strategy_name": signal_strategy_names.get(row.strategy_id),
                         "action": row.action,
                         "price": row.price,
                         "reason": row.reason,
@@ -2321,7 +2325,8 @@ def recent_fills(db: Session, user_id: int, limit: int = 12, *, account: str | N
             "sell" if signal.action == "short" else "buy")
         kind = "entry" if opening else exit_kind(record, signal)
         rows.append({"order_id": record.id, "parent_order_id": order_state.parent_id(record),
-                     "signal_id": record.signal_id, "status": record.status, "requested_qty": record.qty,
+                     "signal_id": record.signal_id, "strategy_id": record.strategy_id,
+                     "status": record.status, "requested_qty": record.qty,
                      "account_confirmed": bool(record.account_scope),
                      "time_confirmed": bool(record.execution_at or order_state.order_data(record).get("filled_at")),
                      "filled_at": fill_time(record), "symbol": record.symbol, "side": record.side,

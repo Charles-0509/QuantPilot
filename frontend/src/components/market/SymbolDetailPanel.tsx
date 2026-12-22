@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { BarChart3, Plus } from 'lucide-react'
 import { formatTime } from '../../api'
 import type { SymbolDetail } from '../../types'
 
@@ -37,6 +39,14 @@ export default function SymbolDetailPanel({ detail, loading, error, inWatchlist,
         <p>{detail.name || '—'}{detail.exchange ? ` · ${detail.exchange}` : ''}</p>
       </div>
       {!inWatchlist && <button className="button button-secondary" onClick={onAdd}>+ 加入自选</button>}
+    </div>
+    <div className="symbol-detail-actions">
+      <Link className="button button-primary" to={`/backtests?symbol=${encodeURIComponent(detail.symbol)}`}>
+        <BarChart3 size={13} />快速回测
+      </Link>
+      <Link className="button button-ghost" to={`/strategies/new?symbol=${encodeURIComponent(detail.symbol)}`}>
+        <Plus size={13} />创建策略
+      </Link>
     </div>
     <div className="symbol-detail-price">
       <span className="symbol-detail-last">{price(detail.price)}</span><small>USD</small>

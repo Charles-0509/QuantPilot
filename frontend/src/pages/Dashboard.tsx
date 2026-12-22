@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { Activity, CircleDollarSign, Landmark, Power, Radio, WalletCards } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
@@ -119,16 +120,28 @@ export default function Dashboard() {
                       {['canceled', 'cancelled'].includes(fill.status || '') ? '部分成交后撤单' :
                         fill.status === 'expired' ? '部分成交后到期' : '部分成交'}</div></>}</td>
                   <td>{fill.price == null ? '—' : money(fill.price)}</td><td>{fill.label}</td>
-                  <td>{fill.strategy_name}{fill.account_confirmed === false && <div className="field-hint">历史账户待核</div>}</td>
+                  <td>
+                    {fill.strategy_id ? <>
+                      <Link className="strategy-inline-link" to={`/performance?strategy=${fill.strategy_id}`}>{fill.strategy_name}</Link>
+                      <Link className="field-hint strategy-sub-link" to={`/strategies/${fill.strategy_id}`}>编辑</Link>
+                    </> : fill.strategy_name}
+                    {fill.account_confirmed === false && <div className="field-hint">历史账户待核</div>}
+                  </td>
                 </tr>)}</tbody>
               </table></div> : <Empty title="暂无策略成交" />}
           </Card>
           <Card>
             <div className="card-header"><div><h2>最新策略信号</h2><p>信号K线收盘价，实际成交价见“最近成交”</p></div><Activity size={17} color="#a775ff" /></div>
             {data.signals.length ? <div className="table-scroll" style={{ paddingTop: 12 }}>
-              <table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>状态</th><th>原因</th></tr></thead>
+              <table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>策略</th><th>动作</th><th>信号价</th><th>状态</th><th>原因</th></tr></thead>
                 <tbody>{data.signals.map((signal, index) => <tr key={`${signal.created_at}-${index}`}>
                   <td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td>
+                  <td>
+                    {signal.strategy_id ? <>
+                      <Link className="strategy-inline-link" to={`/strategies/${signal.strategy_id}`}>{signal.strategy_name || '查看策略'}</Link>
+                      <Link className="field-hint strategy-sub-link" to={`/performance?strategy=${signal.strategy_id}`}>绩效</Link>
+                    </> : (signal.strategy_name || '—')}
+                  </td>
                   <td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td>
                   <td>{money(signal.price)}</td><td>{signalStatusLabel(signal.status)}</td><td>{signal.reason}</td>
                 </tr>)}</tbody>

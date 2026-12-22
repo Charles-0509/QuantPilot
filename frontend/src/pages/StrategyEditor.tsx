@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Code2, Copy, LoaderCircle, Save, ShieldCheck, X } from 'lucide-react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, BarChart3, Bot, Code2, Copy, FlaskConical, LoaderCircle, Play, Save, ShieldCheck, Square, X } from 'lucide-react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { formatErrorMessage } from '../errors'
 import type { RuleDefinition, Strategy } from '../types'
@@ -33,20 +33,27 @@ const defaultSnapshot = serializeDefinition(defaultDefinition, defaultDefinition
 
 export default function StrategyEditor() {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
+  const linkedSymbol = (searchParams.get('symbol') || '').trim().toUpperCase()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const toast = useToast()
   const strategy = useQuery({ queryKey: ['strategy', id], queryFn: () => api<Strategy>(`/api/strategies/${id}`), enabled: Boolean(id) })
-  const [definition, setDefinition] = useState<RuleDefinition>(defaultDefinition)
-  const [symbolsText, setSymbolsText] = useState('SPY')
-  const [baselineSnapshot, setBaselineSnapshot] = useState<string>(defaultSnapshot)
+  const initialSymbols = !id && linkedSymbol ? [linkedSymbol] : defaultDefinition.symbols
+  const [definition, setDefinition] = useState<RuleDefinition>(() => ({ ...defaultDefinition, symbols: initialSymbols }))
+  const [symbolsText, setSymbolsText] = useState(() => initialSymbols.join(', '))
+  const [baselineSnapshot, setBaselineSnapshot] = useState<string>(() =>
+    serializeDefinition({ ...defaultDefinition, symbols: initialSymbols }, initialSymbols),
+  )
   const [jsonOpen, setJsonOpen] = useState(false)
 
   useEffect(() => {
     if (!id) {
-      setDefinition(defaultDefinition)
-      setSymbolsText(defaultDefinition.symbols.join(', '))
-      setBaselineSnapshot(defaultSnapshot)
+      const nextSymbols = linkedSymbol ? [linkedSymbol] : defaultDefinition.symbols
+      const nextDef = { ...defaultDefinition, symbols: nextSymbols }
+      setDefinition(nextDef)
+      setSymbolsText(nextSymbols.join(', '))
+      setBaselineSnapshot(serializeDefinition(nextDef, nextSymbols))
       return
     }
     if (strategy.data) {
@@ -56,7 +63,7 @@ export default function StrategyEditor() {
       setSymbolsText(loaded.symbols.join(', '))
       setBaselineSnapshot(serializeDefinition(loaded, normalized))
     }
-  }, [id, strategy.data])
+  }, [id, linkedSymbol, strategy.data])
 
   const parsedSymbols = useMemo(() => parseSymbols(symbolsText), [symbolsText])
   const effectiveDefinition = useMemo(
@@ -69,6 +76,8 @@ export default function StrategyEditor() {
   )
 
   const readOnly = Boolean(strategy.data?.is_template)
+  const canToggle = Boolean(id && strategy.data && !readOnly)
+  const isEnabled = Boolean(strategy.data?.enabled)
   const isReady = !id || Boolean(strategy.data)
   const isDirty = !readOnly && isReady && currentSnapshot !== baselineSnapshot
 
@@ -92,11 +101,11 @@ export default function StrategyEditor() {
   }, [jsonOpen])
 
   const save = useMutation({
-    mutationFn: () => api<Strategy>(id ? `/api/strategies/${id}` : '/api/strategies', {
+    mutationFn: (_after: 'stay' | 'backtest' = 'stay') => api<Strategy>(id ? `/api/strategies/${id}` : '/api/strategies', {
       method: id ? 'PUT' : 'POST',
       body: JSON.stringify({ definition: effectiveDefinition }),
     }),
-    onSuccess: (saved) => {
+    onSuccess: (saved, after) => {
       const normalized = parseSymbols(saved.definition.symbols.join(', '))
       setDefinition(saved.definition)
       setSymbolsText(saved.definition.symbols.join(', '))
@@ -104,10 +113,22 @@ export default function StrategyEditor() {
       queryClient.invalidateQueries({ queryKey: ['strategies'] })
       queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
       toast.success(id ? '策略新版本已保存' : '策略已创建并保存')
-      navigate(`/strategies/${saved.id}`, { replace: true })
+      if (after === 'backtest') {
+        navigate(`/backtests?strategy=${saved.id}`)
+      } else {
+        navigate(`/strategies/${saved.id}`, { replace: true })
+      }
     },
     onError: (err) => {
       toast.error(formatErrorMessage(err, '保存策略失败'))
+    },
+  })
+
+  const toggleEnabled = useMutation({
+    mutationFn: (action: 'enable' | 'disable') => api<Strategy>(`/api/strategies/${id}/${action}`, { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', id] })
     },
   })
 
@@ -153,7 +174,23 @@ export default function StrategyEditor() {
     <PageHeader eyebrow="RULE DEFINITION V1" title={id ? '策略规则编辑器' : '创建量化策略'} description="使用递归条件树组合价格、成交量和技术指标。所有条件在完成K线后计算。" actions={<>
       <Button type="button" variant="ghost" onClick={() => setJsonOpen((open) => !open)}><Code2 size={14} />查看 JSON</Button>
       <Button type="button" variant="ghost" onClick={handleBack}><ArrowLeft size={14} />返回策略库</Button>
-      <Button type="button" disabled={save.isPending || readOnly} onClick={() => save.mutate()}>
+      {id && <Link to={`/backtests?strategy=${id}`}><Button type="button" variant="ghost"><BarChart3 size={14} />去回测</Button></Link>}
+      {canToggle && (
+        <Button
+          type="button"
+          variant={isEnabled ? 'danger' : 'secondary'}
+          disabled={toggleEnabled.isPending}
+          onClick={() => toggleEnabled.mutate(isEnabled ? 'disable' : 'enable')}
+        >
+          {isEnabled ? <Square size={13} /> : <Play size={13} />}
+          {isEnabled ? '停止策略' : '启用策略'}
+        </Button>
+      )}
+      {canToggle && isEnabled && (
+        <Link to={`/trading?strategy=${id}`}><Button type="button" variant="ghost"><Bot size={14} />前往自动交易</Button></Link>
+      )}
+      <Button type="button" variant="secondary" disabled={save.isPending || readOnly} onClick={() => save.mutate('backtest')}><FlaskConical size={14} />保存并回测</Button>
+      <Button type="button" disabled={save.isPending || readOnly} onClick={() => save.mutate('stay')}>
         {save.isPending ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}
         {save.isPending ? '正在保存...' : '保存新版本'}
       </Button>
@@ -166,6 +203,7 @@ export default function StrategyEditor() {
     </Callout>}
     {clone.error && <div style={{ marginBottom: 16 }}><ErrorPanel error={clone.error} /></div>}
     {save.error && <div style={{ marginBottom: 16 }}><ErrorPanel error={save.error} /></div>}
+    {toggleEnabled.error && <div style={{ marginBottom: 16 }}><ErrorPanel error={toggleEnabled.error} /></div>}
     <StrategyAssistant current={id ? effectiveDefinition : null} disabled={readOnly}
       onDraft={(draft) => { setDefinition(draft); setSymbolsText(draft.symbols.join(', ')) }} />
     <div className="editor-layout">

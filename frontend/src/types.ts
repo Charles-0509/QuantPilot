@@ -388,8 +388,8 @@ export type DashboardData = {
   portfolio?: PortfolioSnapshot
   engine: EngineStatus
   events: Array<{ id?: number; level: string; category: string; message: string; created_at: string }>
-  signals: Array<{ symbol: string; action: string; price: number; reason: string; status: string; created_at: string }>
-  fills?: Array<{ order_id?: string; time_confirmed?: boolean; filled_at: string; symbol: string; side: string; qty: number; requested_qty?: number | null; status?: string; account_confirmed?: boolean; price: number | null; kind: string; label: string; strategy_name: string }>
+  signals: Array<{ symbol: string; strategy_id?: string; strategy_name?: string; action: string; price: number; reason: string; status: string; created_at: string }>
+  fills?: Array<{ order_id?: string; strategy_id?: string; time_confirmed?: boolean; filled_at: string; symbol: string; side: string; qty: number; requested_qty?: number | null; status?: string; account_confirmed?: boolean; price: number | null; kind: string; label: string; strategy_name: string }>
 }
 
 export type RiskSettings = {

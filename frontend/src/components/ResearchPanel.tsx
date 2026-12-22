@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Lock, Microscope, Play, Sparkles } from 'lucide-react'
+import { Lock, Microscope, Play, RefreshCw, Sparkles } from 'lucide-react'
 import { api, formatTime, money, number } from '../api'
 import type { ResearchStudy, Strategy } from '../types'
 import { shanghaiDateOffset } from '../time'
@@ -21,17 +21,30 @@ function pct(value: unknown) {
   return value == null ? '—' : `${number(Number(value))}%`
 }
 
-export default function ResearchPanel({ strategies }: { strategies: Strategy[] }) {
+export default function ResearchPanel({
+  strategies,
+  selectedStrategyId,
+  onSelectStrategy,
+}: {
+  strategies: Strategy[]
+  selectedStrategyId?: string
+  onSelectStrategy?: (id: string) => void
+}) {
   const client = useQueryClient()
   const usable = strategies.filter((item) => item.definition.instrument !== 'option')
-  const [strategyId, setStrategyId] = useState('')
+  const [localStrategyId, setLocalStrategyId] = useState('')
   const [trainStart, setTrainStart] = useState(shanghaiDateOffset(-365 * 3))
   const [trainEnd, setTrainEnd] = useState(shanghaiDateOffset(-365))
   const [oosEnd, setOosEnd] = useState(shanghaiDateOffset(-1))
   const [activeId, setActiveId] = useState('')
   const [confirmAction, setConfirmAction] = useState<{ kind: 'evaluate' } | { kind: 'freeze'; trialId: string; label: string } | null>(null)
   const [dialogError, setDialogError] = useState('')
-  useEffect(() => { if (!strategyId && usable[0]) setStrategyId(usable[0].id) }, [usable, strategyId])
+  const synced = Boolean(selectedStrategyId && usable.some((item) => item.id === selectedStrategyId))
+  const strategyId = synced ? selectedStrategyId! : (usable.some((item) => item.id === localStrategyId) ? localStrategyId : (usable[0]?.id || ''))
+  useEffect(() => {
+    if (synced && selectedStrategyId) setLocalStrategyId(selectedStrategyId)
+    else if (!localStrategyId && usable[0]) setLocalStrategyId(usable[0].id)
+  }, [synced, selectedStrategyId, usable, localStrategyId])
   const list = useQuery({ queryKey: ['research'], queryFn: () => api<ResearchStudy[]>('/api/research/studies'),
     refetchInterval: query => query.state.data?.some(item => ['preparing', 'training', 'evaluating'].includes(item.status)) ? 3000 : false })
   const study = useQuery({
@@ -53,11 +66,22 @@ export default function ResearchPanel({ strategies }: { strategies: Strategy[] }
   const error = create.error || neighbors.error || freeze.error || evaluate.error || list.error || study.error
   const names = new Map(strategies.map((item) => [item.id, item.name]))
 
-  return <Card>
-    <div className="card-header"><div><h2>样本外检验</h2><p>先只在训练期调参（所有试验都保留），冻结参数后才能对样本外区间运行一次</p></div><Microscope size={18} color="#a775ff" /></div>
+  const activeStrategy = usable.find((item) => item.id === strategyId)
+
+  return <Card id="oos-section">
+    <div className="card-header">
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <h2>样本外检验</h2>
+          {synced && activeStrategy && <Badge tone="info"><RefreshCw size={11} />已同步当前策略：{activeStrategy.name}</Badge>}
+        </div>
+        <p>先只在训练期调参（所有试验都保留），冻结参数后才能对样本外区间运行一次</p>
+      </div>
+      <Microscope size={18} color="#a775ff" />
+    </div>
     <div className="form-section">
       <div className="backtest-form-grid">
-        <Field label="策略"><select aria-label="研究策略" value={strategyId} onChange={(e) => setStrategyId(e.target.value)}>{usable.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
+        <Field label="策略"><select aria-label="研究策略" value={strategyId} onChange={(e) => { setLocalStrategyId(e.target.value); onSelectStrategy?.(e.target.value) }}>{usable.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></Field>
         <Field label="训练开始"><input type="date" aria-label="训练开始" value={trainStart} onChange={(e) => setTrainStart(e.target.value)} /></Field>
         <Field label="训练结束（样本外开始）"><input type="date" aria-label="训练结束" value={trainEnd} onChange={(e) => setTrainEnd(e.target.value)} /></Field>
         <Field label="样本外结束"><input type="date" aria-label="样本外结束" value={oosEnd} onChange={(e) => setOosEnd(e.target.value)} /></Field>

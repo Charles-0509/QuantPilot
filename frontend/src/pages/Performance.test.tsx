@@ -10,9 +10,9 @@ vi.mock('../api', () => ({ api, formatTime: (value: string) => value || '—', m
 vi.mock('../components/EquityChart', () => ({ default: () => <div>curve</div> }))
 afterEach(() => { cleanup(); api.mockReset() })
 
-function show(node: React.ReactNode) {
+function show(node: React.ReactNode, url = '/performance') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter><QueryClientProvider client={client}>{node}</QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}>{node}</QueryClientProvider></MemoryRouter>)
 }
 
 const baseSummary = {
@@ -104,6 +104,20 @@ describe('strategy performance', () => {
     expect(await screen.findByText('策略二入场')).toBeInTheDocument()
     expect(screen.queryByText('下一页')).not.toBeInTheDocument()
     expect(api.mock.calls.some(([path]) => path === '/api/performance/strategies/b?page=2&page_size=25')).toBe(false)
+  })
+
+  it('pre-selects the strategy specified by ?strategy= query param', async () => {
+    const summaryA = { ...baseSummary, strategy_id: 'a', name: 'SPCX 突破', realized_pnl: 54.6, total_pnl: 54.6, trades: 5, win_rate: 40 }
+    const summaryB = { ...baseSummary, strategy_id: 'b', name: 'Donchian', realized_pnl: -312.9, total_pnl: -312.9, trades: 27, win_rate: 25.9 }
+    api.mockImplementation((path: string) => {
+      if (path === '/api/performance/strategies') return Promise.resolve({ as_of: 'now', prices_status: 'ok', strategies: [summaryA, summaryB] })
+      if (path === '/api/performance/strategies/b?page=1&page_size=25') {
+        return Promise.resolve({ ...baseDetail, ...summaryB, exit_breakdown: { 止损: { count: 12, pnl: -381.7 } }, diagnosis: ['亏损主要来自“止损”：12 笔'], trade_list: [] })
+      }
+      return Promise.resolve({ ...baseDetail, ...summaryA, exit_breakdown: {}, diagnosis: ['样本太少'], trade_list: [] })
+    })
+    show(<Performance />, '/performance?strategy=b')
+    expect(await screen.findByText(/亏损主要来自“止损”/)).toBeInTheDocument()
   })
 
   it('turns a natural-language request into an unsaved editor draft', async () => {

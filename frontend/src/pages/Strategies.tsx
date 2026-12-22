@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, Copy, LoaderCircle, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
+import { BarChart3, Bot, Copy, LoaderCircle, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { timeframeLabel } from '../labels'
@@ -301,6 +301,11 @@ function StrategyCard({
                     ? '停止'
                     : '启用'}
             </Button>
+            {strategy.enabled && (
+              <Link to={`/trading?strategy=${strategy.id}`}>
+                <Button variant="ghost"><Bot size={14} />自动交易</Button>
+              </Link>
+            )}
             {!strategy.enabled && (
               <Button
                 type="button"

@@ -148,7 +148,7 @@ def authenticate_request(db: Session, request: Request) -> AuthenticatedSession 
     return authenticate_raw_token(db, raw_token, via_cookie=via_cookie)
 
 
-def validate_csrf(db: Session, request: Request, session: AuthenticatedSession) -> bool:
+def validate_csrf(request: Request, session: AuthenticatedSession) -> bool:
     if not session.via_cookie:
         return True
     header = request.headers.get(CSRF_HEADER, "")

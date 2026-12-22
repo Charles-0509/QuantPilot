@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import AuthUser, EngineState, RiskSettings, Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
+from .models import EngineState, RiskSettings, Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
 from .schemas import RuleDefinition
 
 
@@ -434,11 +434,3 @@ def seed_user_defaults(db: Session, user_id: int) -> None:
             for position, symbol in enumerate(get_settings().default_symbols):
                 db.add(WatchlistItem(user_id=user_id, symbol=symbol, group_id=group.id, position=position))
     db.commit()
-
-
-def seed_defaults(db: Session) -> None:
-    """Compatibility entry point used by tests and older integrations."""
-    seed_templates(db)
-    admin = db.get(AuthUser, 1)
-    if admin is not None:
-        seed_user_defaults(db, admin.id)

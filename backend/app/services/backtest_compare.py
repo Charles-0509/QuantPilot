@@ -22,8 +22,6 @@ STAGES = ("signal", "version", "risk", "quantity", "fill", "fees", "pending")
 STAGE_LABELS = {"signal": "信号", "version": "策略版本", "risk": "风控", "quantity": "数量", "fill": "成交",
                 "fees": "费用", "pending": "待核实", "match": "一致"}
 FILLED = {"filled", "partially_filled", "partially_filled_canceled"}
-APPROVED = FILLED | {"submitted", "new", "accepted", "pending_new", "unfilled", "expired", "cancelled", "canceled",
-                     "pending_submission", "pending_reconciliation", "pending"}
 
 
 def _key_time(value: Any) -> str:

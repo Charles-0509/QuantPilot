@@ -217,10 +217,3 @@ def entry_eligibility(
     if bars_since is not None and bars_since < definition.risk.cooldown_bars:
         return "cooldown"
     return ""
-
-
-ELIGIBILITY_LABELS = {
-    "entry_matched_holding": "已有持仓且未允许加仓",
-    "max_additions_reached": "已达到最大建仓/加仓次数",
-    "cooldown": "冷却期内（按已完成K线计数）",
-}

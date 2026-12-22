@@ -133,7 +133,7 @@ async def _authenticated_request(request: Request, call_next):
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not validate_csrf(
-                db, request, auth_session
+                request, auth_session
             ):
                 return JSONResponse(status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"})
             request.state.auth_session = auth_session

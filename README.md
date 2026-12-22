@@ -123,10 +123,20 @@ npm run build
 npm test
 ```
 
-后端测试建议在 Python 3.12 容器中执行：
+后端（Python 3.12 + [uv](https://docs.astral.sh/uv/)；生产 Docker 镜像仅包含运行时依赖，不预装 `pytest` 与 `ruff`）：
 
 ```bash
-docker compose run --rm quantpilot pytest -q
+# 按 uv.lock 安装运行时与开发依赖
+uv sync --frozen
+
+# 代码检查（与 CI 一致）
+PYTHONPATH=backend uv run ruff check backend/app --select E9,F63,F7,F82,F401,F841
+
+# 运行后端测试（与 CI 一致）
+PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
+
+# 修改 pyproject.toml 依赖后更新 uv.lock
+uv lock
 ```
 
 登录后的 API 文档位于 [http://localhost:10000/docs](http://localhost:10000/docs)。FRP、Nginx 与 HTTPS 配置参见 [部署说明](docs/DEPLOYMENT.md)。

@@ -1,3 +1,36 @@
+[project]
+name = "quantpilot"
+version = "1.7.1"
+description = "Local Alpaca / IBKR quantitative trading platform"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115,<1",
+    "uvicorn[standard]>=0.34,<1",
+    "sqlalchemy>=2.0,<3",
+    "alembic>=1.14,<2",
+    "pydantic>=2.10,<3",
+    "pydantic-settings>=2.7,<3",
+    "alpaca-py==0.43.5",
+    "requests>=2.32,<3",
+    "pandas>=2.2,<3",
+    "numpy>=2.0,<3",
+    "exchange-calendars>=4.5,<5",
+    "httpx>=0.28,<1",
+    "python-multipart>=0.0.20,<1",
+    "cryptography>=48.0.1,<49",
+    "pwdlib[argon2]>=0.2,<1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3,<10",
+    "pytest-asyncio>=1,<2",
+    "ruff>=0.11,<1",
+]
+
+[tool.uv]
+package = false
+
 [tool.pytest.ini_options]
 pythonpath = ["backend"]
 testpaths = ["backend/tests"]

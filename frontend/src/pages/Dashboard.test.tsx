@@ -115,4 +115,31 @@ describe('Dashboard snapshot consistency', () => {
     expect(screen.queryByText('US$7041418.00')).not.toBeInTheDocument()
     expect(screen.getByText('持仓数据暂不可用')).toBeInTheDocument()
   })
+
+  it('localizes order types, order statuses, signal statuses, and event categories in Chinese', async () => {
+    api.mockResolvedValue({
+      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
+      account: null,
+      positions: [],
+      orders: [],
+      clock: { is_open: true },
+      portfolio: {
+        as_of: '2026-11-12T14:45:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: true,
+        account: { equity: 100000, last_equity: 100000, cash: 80000, buying_power: 160000, market_value: 20000, day_change: 0, day_change_pct: 0, exposure_pct: 20, trading_blocked: false },
+        positions: [],
+        orders: [{ id: 'ord-12345678', parent_order_id: null, symbol: 'NVDA', side: 'buy', type: 'limit', status: 'partially_filled', qty: 10, filled_qty: 4, limit_price: 120, stop_price: null, submitted_at: '2026-11-12T14:40:00Z', strategy_name: '趋势策略' }],
+      },
+      engine: { status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok', last_heartbeat: null },
+      events: [{ id: 9, level: 'warning', category: 'risk', message: '触发仓位检查', created_at: '2026-11-12T14:41:00Z' }],
+      signals: [{ symbol: 'SPY', action: 'buy', price: 500, reason: '均线突破', status: 'submitted', created_at: '2026-11-12T14:42:00Z' }],
+    })
+    renderPage()
+    expect(await screen.findByText('限价单')).toBeInTheDocument()
+    expect(screen.getByText('部分成交')).toBeInTheDocument()
+    expect(screen.getByText('已提交')).toBeInTheDocument()
+    expect(screen.getByText(/风控 · UTC\+8/)).toBeInTheDocument()
+    expect(screen.queryByText('partially_filled')).not.toBeInTheDocument()
+    expect(screen.queryByText('submitted')).not.toBeInTheDocument()
+    expect(screen.queryByText(/^RISK ·/)).not.toBeInTheDocument()
+  })
 })

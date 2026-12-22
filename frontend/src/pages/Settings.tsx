@@ -2,8 +2,8 @@ import { useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Save, Server, ShieldCheck, Trash2, UserRound, WifiOff } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
-import { Badge, Button, Card, Field, Loading, PageHeader } from '../components/UI'
-import { connectionPresentation, errorCategoryLabel } from '../status'
+import { Badge, Button, Callout, Card, Field, Loading, PageHeader, type CalloutVariant } from '../components/UI'
+import { connectionPresentation, errorCategoryLabel, operationLabel } from '../status'
 import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
 import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
 import AiSettingsPanel from '../components/AiSettingsPanel'
@@ -61,6 +61,13 @@ export default function SettingsPage() {
   const saved = config.data
   const connectionView = connectionPresentation(status, Boolean(connection.error))
   const statusIconColor = connectionView.tone === 'success' ? '#42e6a4' : connectionView.tone === 'danger' ? '#ff647c' : '#f2bd5c'
+  const statusCalloutVariant: CalloutVariant = connectionView.tone === 'success'
+    ? 'success'
+    : connectionView.tone === 'danger'
+      ? 'danger'
+      : connectionView.tone === 'warning'
+        ? 'warning'
+        : 'info'
   const sourceLabel = status?.broker === 'ibkr' ? 'IBKR 本机网关' : saved?.source === 'web' ? '网页加密配置' : saved?.source === 'env' ? '.env 后备配置' : '尚未配置'
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -102,7 +109,7 @@ export default function SettingsPage() {
             </div>
           </Field>
           {formError && <div className="form-error" role="alert">{formError}</div>}
-          {notice && <div className="success-callout" role="status">{notice}</div>}
+          {notice && <Callout variant="success" role="status">{notice}</Callout>}
           <div className="settings-actions">
             <Button type="submit" disabled={save.isPending || remove.isPending}><Save size={15} />{save.isPending ? '正在验证 Alpaca Paper...' : '验证并保存连接'}</Button>
             {saved?.source === 'web' && <Button type="button" variant="danger" disabled={save.isPending || remove.isPending} onClick={removeWebConfig}><Trash2 size={15} />{remove.isPending ? '正在移除...' : '移除网页配置'}</Button>}
@@ -116,7 +123,7 @@ export default function SettingsPage() {
           <StatusRow icon={<KeyRound size={16} />} label="配置来源" value={sourceLabel} />
           {status?.broker === 'ibkr' && <StatusRow icon={<KeyRound size={16} />} label="Alpaca 行情密钥" value={saved?.configured ? (saved.api_key_hint || '已保存') : '尚未配置'} />}
           <StatusRow icon={<KeyRound size={16} />} label={status?.broker === 'ibkr' ? '账户ID' : 'API 密钥'} value={status?.broker === 'ibkr' ? (status.account_id || '尚未选择') : saved?.configured ? (saved.api_key_hint || '已保存') : '尚未配置'} />
-          <StatusRow icon={<LockKeyhole size={16} />} label="交易环境" value={status?.paper === false ? 'IBKR 真实账户' : 'Paper Trading'} />
+          <StatusRow icon={<LockKeyhole size={16} />} label="交易环境" value={status?.paper === false ? 'IBKR 真实账户' : '模拟账户'} />
           <StatusRow icon={<Server size={16} />} label="行情数据源" value={marketData.data ? `${marketData.data.label}：盘中 ${marketData.data.live}；历史 ${marketData.data.history}` : '—'} />
           <StatusRow icon={<Database size={16} />} label="最后更新" value={saved?.updated_at ? formatTime(saved.updated_at) : '—'} />
           <StatusRow icon={<CheckCircle2 size={16} />} label="最近连接成功" value={formatTime(status?.last_success_at)} />
@@ -125,17 +132,17 @@ export default function SettingsPage() {
           <StatusRow icon={<WifiOff size={16} />} label="连续失败" value={status?.consecutive_failures === undefined ? '—' : `${status.consecutive_failures} 次`} />
           <StatusRow icon={<WifiOff size={16} />} label="最近错误类型" value={errorCategoryLabel(status?.last_error_category)} />
           {status?.operation_issues?.map(item => <StatusRow key={`${item.channel}-${item.operation}`} icon={<WifiOff size={16} />}
-            label={`待复核 · ${item.operation}`} value={`${errorCategoryLabel(item.category)} · ${formatTime(item.at)}`} />)}
-          <div className={connectionView.tone === 'danger' ? 'danger-callout' : 'warning-callout'}>
+            label={`待复核 · ${operationLabel(item.operation)}`} value={`${errorCategoryLabel(item.category)} · ${formatTime(item.at)}`} />)}
+          <Callout variant={statusCalloutVariant}>
             {connection.error ? '无法读取券商连接状态，请稍后重试。' : status?.message || connectionView.label}
-          </div>
+          </Callout>
         </div>
       </Card>
     </div>
     <Card style={{ marginTop: 16 } as any}>
-      <div className="card-header"><div><h2>服务器存储与系统边界</h2><p>连接凭据只在当前 QuantPilot 实例的 Docker 数据卷内使用</p></div></div>
+      <div className="card-header"><div><h2>服务器存储与系统边界</h2><p>连接凭据只在当前 QuantPilot 实例的数据目录内使用</p></div></div>
       <div className="settings-security-grid">
-        <SecurityItem label="加密保存" value="密文存入 SQLite，解密密钥保存在服务器 data/.credentials.key" />
+        <SecurityItem label="加密保存" value="券商密钥在本机加密存储，不会明文保存或回传浏览器" />
         <SecurityItem label="账户隔离" value="每位用户独立使用自己的 Alpaca Paper 凭据或 IBKR 网关和账户" />
         <SecurityItem label="变更保护" value="保存或移除配置后，引擎会暂停且不会自动恢复" />
         <SecurityItem label="资产范围" value="美股 / ETF 做多；按策略开启的股票做空与买入期权；常规交易时段" />
@@ -184,12 +191,12 @@ function AccountSecurity() {
   }
 
   return <Card style={{ marginTop: 16 } as any}>
-    <div className="card-header"><div><h2>账户与会话安全</h2><p>OAuth2 不透明会话令牌仅以摘要形式保存</p></div><UserRound size={19} color="#a775ff" /></div>
+    <div className="card-header"><div><h2>账户与会话安全</h2><p>登录会话凭证仅在服务器端以安全摘要保存，不会明文存储</p></div><UserRound size={19} color="#a775ff" /></div>
     <div className="two-column card-pad">
       <div className="stack">
         <StatusRow icon={<UserRound size={16} />} label="当前账户" value={me.data ? `${me.data.username} · ${me.data.role === 'admin' ? '管理员' : '普通用户'}` : '—'} />
         <StatusRow icon={<LockKeyhole size={16} />} label="会话有效期" value="12小时" />
-        <div className="warning-callout">修改密码后会注销全部设备，需要使用新密码重新登录。</div>
+        <Callout variant="warning">修改密码后会注销全部设备，需要使用新密码重新登录。</Callout>
         <Button type="button" variant="danger" onClick={revokeAll} disabled={logoutAll.isPending}><LogOut size={15} />{logoutAll.isPending ? '正在注销...' : '退出所有设备'}</Button>
       </div>
       <form className="stack" onSubmit={submit}>

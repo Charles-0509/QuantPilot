@@ -4,7 +4,7 @@ import { Sparkles } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { AiSettings, RuleDefinition, StrategyDraft } from '../types'
-import { Badge, Button, Card, ErrorPanel } from './UI'
+import { Badge, Button, Callout, Card, ErrorPanel } from './UI'
 
 const EXAMPLES = [
   'QQQ 在 15 分钟线上，RSI14 低于 30 且收盘价高于 200 日均线时买入，RSI 回到 55 以上卖出，止损 2%，止盈 5%，每次用 5% 资金。',
@@ -27,7 +27,7 @@ export default function StrategyAssistant({ current, disabled, onDraft }: {
       <div className="form-section-title"><div><h3><Sparkles size={16} style={{ display: 'inline', verticalAlign: 'middle', marginRight: 6 }} />用自然语言写策略</h3>
         <p>用中文描述买卖规则，AI 会转换成下方的条件卡片。结果只是草稿：不会自动保存或启用，请检查并回测后再保存。{current ? '当前为修改模式，会在已有策略上调整。' : ''}</p></div>
         <Badge tone="info">AI DRAFT</Badge></div>
-      {settings.data && !settings.data.configured ? <div className="warning-callout">尚未配置大模型服务。请到 <Link to="/settings">设置页</Link> 选择接口类型（OpenAI 兼容或 Anthropic），填写地址、模型和 API Key。</div> : <>
+      {settings.data && !settings.data.configured ? <Callout variant="warning">尚未配置大模型服务。请到 <Link to="/settings">设置页</Link> 选择接口类型（OpenAI 兼容或 Anthropic），填写地址、模型和 API Key。</Callout> : <>
         <textarea rows={4} value={text} disabled={disabled || draft.isPending} onChange={(event) => setText(event.target.value)}
           placeholder={EXAMPLES[0]} style={{ width: '100%' }} />
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
@@ -38,9 +38,9 @@ export default function StrategyAssistant({ current, disabled, onDraft }: {
       </>}
       {draft.error && <div style={{ marginTop: 12 }}><ErrorPanel message={(draft.error as Error).message} /></div>}
       {draft.data && <div className="stack" style={{ marginTop: 12 }}>
-        {draft.data.explanation && <div className="warning-callout" style={{ whiteSpace: 'pre-wrap', color: '#cbd5e1' }}><strong>AI 的理解：</strong>{draft.data.explanation}</div>}
-        {draft.data.assumptions.length > 0 && <div className="warning-callout"><strong>AI 替你做的假设（请确认）：</strong><ul>{draft.data.assumptions.map((item) => <li key={item}>{item}</li>)}</ul></div>}
-        <div className="danger-callout"><strong>检查提示：</strong><ul>{draft.data.warnings.map((item) => <li key={item}>{item}</li>)}</ul></div>
+        {draft.data.explanation && <Callout variant="info" style={{ whiteSpace: 'pre-wrap' }}><strong>AI 的理解：</strong>{draft.data.explanation}</Callout>}
+        {draft.data.assumptions.length > 0 && <Callout variant="warning"><strong>AI 替你做的假设（请确认）：</strong><ul>{draft.data.assumptions.map((item) => <li key={item}>{item}</li>)}</ul></Callout>}
+        <Callout variant="danger"><strong>检查提示：</strong><ul>{draft.data.warnings.map((item) => <li key={item}>{item}</li>)}</ul></Callout>
       </div>}
     </div>
   </Card>

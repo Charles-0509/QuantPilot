@@ -5,7 +5,7 @@ import { CheckCircle2, Clock3, FlaskConical, History, Play, RotateCcw, Target } 
 import { api, ApiError, formatTime, money, number } from '../api'
 import type { BacktestRun, BacktestSummary, Strategy } from '../types'
 import EquityChart from '../components/EquityChart'
-import { Badge, Button, Card, Empty, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import { Badge, Button, Callout, Card, Empty, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
 import { shanghaiDateOffset } from '../time'
 import { DecisionsTable, FeedComparisonCard, IntrabarScenarios, PaperComparisonPanel } from '../components/BacktestInsights'
 import ResearchPanel from '../components/ResearchPanel'
@@ -218,11 +218,11 @@ export default function Backtests() {
     {result && !running ? <div className="stack">
       {result.error && <ErrorPanel message={result.error} />}
       {result.status === 'completed' && <>
-        <div className="warning-callout">
+        <Callout variant={!result.parameters.dataset_sha256 || (Array.isArray(result.parameters.warnings) && result.parameters.warnings.length > 0) ? 'warning' : 'info'}>
           {result.parameters.dataset_sha256 ? <>实验已冻结规则、风控与行情快照。策略版本：{String(result.parameters.strategy_version ?? '未知')} · 行情：{result.parameters.data_feed === 'sip' ? 'SIP 全市场' : result.parameters.data_feed === 'iex' ? 'IEX' : String(result.parameters.data_feed ?? '未知')} · <a href={`/api/backtests/${result.id}/artifact`}>下载实验快照</a></> : '此历史结果未保存完整实验快照，请重新回测后用于比较。'}
           {Array.isArray(result.parameters.warnings) && result.parameters.warnings.map((warning, index) => <p key={index}>{String(warning)}</p>)}
           <br />费用与滑点计入结果；“—”表示样本不足或指标无法计算。期末未平仓按最后收盘价模拟平仓。
-        </div>
+        </Callout>
         <div className="stat-grid">
           <Metric label="总收益" value={`${number(metrics.total_return_pct)}%`} positive={Number(metrics.total_return_pct) >= 0} />
           <Metric label="最大回撤" value={`${number(metrics.max_drawdown_pct)}%`} />

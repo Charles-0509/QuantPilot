@@ -83,7 +83,7 @@ function AuthPage({ setup, onSuccess }: { setup: boolean; onSuccess: () => void 
     <div className="auth-ambient auth-ambient-two" />
     <section className="auth-panel">
       <div className="auth-brand"><div className="brand-mark"><Orbit size={28} /></div><div><strong>QUANTPILOT</strong><span>SECURE QUANT CONTROL</span></div></div>
-      <div className="auth-status"><ShieldCheck size={15} /> OPAQUE OAUTH2 SESSION · ACCOUNT ISOLATION</div>
+      <div className="auth-status"><ShieldCheck size={15} /> 安全会话保护 · 多账户独立隔离</div>
       <p className="eyebrow">{setup ? 'FIRST RUN INITIALIZATION' : 'AUTHORIZED ACCESS'}</p>
       <h1>{setup ? '创建管理员' : '欢迎回来'}</h1>
       <p className="auth-description">{setup ? '这是首次启动。创建初始管理员后，公开初始化入口将永久关闭。' : '登录后进入你自己的策略、账户、行情和自动交易空间。'}</p>
@@ -91,7 +91,7 @@ function AuthPage({ setup, onSuccess }: { setup: boolean; onSuccess: () => void 
         <Field label={setup ? '管理员用户名' : '用户名'} hint={setup ? '3至64位，可使用字母、数字、点、下划线和短横线。' : undefined}>
           <input aria-label={setup ? '管理员用户名' : '用户名'} autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="输入用户名" />
         </Field>
-        <Field label="密码" hint={setup ? '至少12位；密码只以 Argon2id 加盐哈希保存。' : undefined}>
+        <Field label="密码" hint={setup ? '至少12位；密码将以高强度单向加密方式安全保存。' : undefined}>
           <div className="input-with-action">
             <input aria-label="密码" type={showPassword ? 'text' : 'password'} autoComplete={setup ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="输入密码" />
             <button type="button" className="icon-button input-action" aria-label={showPassword ? '隐藏密码' : '显示密码'} title={showPassword ? '隐藏密码' : '显示密码'} onClick={() => setShowPassword((value) => !value)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>

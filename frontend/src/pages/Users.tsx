@@ -77,7 +77,7 @@ export default function Users() {
         <div className="card-header"><div><h2>创建用户</h2><p>用户首次登录后需在设置页填写自己的 Alpaca Paper 密钥</p></div><UserPlus size={19} color="#3df6de" /></div>
         <form className="form-section" onSubmit={submit}>
           <Field label="用户名" hint="3至64位，可使用字母、数字、点、下划线和短横线。"><input aria-label="新用户名" autoComplete="off" value={username} onChange={(event) => setUsername(event.target.value)} /></Field>
-          <Field label="初始密码" hint="至少12位；只保存 Argon2id 加盐哈希。"><input aria-label="初始密码" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></Field>
+          <Field label="初始密码" hint="至少12位；密码将以高强度单向加密方式安全保存。"><input aria-label="初始密码" type="password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></Field>
           <Field label="角色"><select aria-label="用户角色" value={role} onChange={(event) => setRole(event.target.value as 'admin' | 'user')}><option value="user">普通用户</option><option value="admin">管理员</option></select></Field>
           {error && !resetUser && <div className="form-error" role="alert">{error}</div>}
           <Button type="submit" disabled={create.isPending}><UserPlus size={15} />{create.isPending ? '正在创建...' : '创建独立账户'}</Button>

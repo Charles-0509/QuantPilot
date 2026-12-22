@@ -1,4 +1,5 @@
 import { formatTime, number } from '../api'
+import { orderStatusLabel } from '../labels'
 import type { ExecutionIncident } from '../types'
 import { Card } from './UI'
 
@@ -20,7 +21,7 @@ export default function ExecutionIncidents({ incidents = [] }: { incidents?: Exe
           <thead><tr><th>卖单号</th><th>父订单／同组</th><th>状态</th><th>委托量</th><th>已成交</th><th>剩余量</th></tr></thead>
           <tbody>{snapshot.open_orders.map((order) => {
             const remaining = order.remaining_qty ?? (order.qty != null && order.filled_qty != null ? Math.max(0, Number(order.qty) - Number(order.filled_qty)) : null)
-            return <tr key={order.id}><td>{order.id}</td><td>{order.parent_order_id || '独立订单／组首单'}</td><td>{order.status}</td><td>{order.qty}</td><td>{order.filled_qty}</td><td>{remaining != null && Number.isFinite(remaining) ? number(remaining) : '未知'}</td></tr>
+            return <tr key={order.id}><td>{order.id}</td><td>{order.parent_order_id || '独立订单／组首单'}</td><td>{orderStatusLabel(order.status)}</td><td>{order.qty}</td><td>{order.filled_qty}</td><td>{remaining != null && Number.isFinite(remaining) ? number(remaining) : '未知'}</td></tr>
           })}</tbody>
         </table></div> : <p>{snapshot.open_orders ? '当时没有开放卖单' : '旧记录或读取失败，没有开放卖单明细'}</p>}
       </details>

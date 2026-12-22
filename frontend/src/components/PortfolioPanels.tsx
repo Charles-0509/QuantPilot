@@ -1,6 +1,7 @@
 import { formatTime, money, number } from '../api'
+import { orderStatusLabel, orderTypeLabel } from '../labels'
 import type { PortfolioSnapshot } from '../types'
-import { Badge, Empty } from './UI'
+import { Badge, Callout, Empty } from './UI'
 
 export function portfolioReady(snapshot?: PortfolioSnapshot) {
   return snapshot?.status === 'ok' && Boolean(snapshot.account)
@@ -11,9 +12,9 @@ export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
   if (snapshot.status === 'ok') {
     return <p className="field-hint">券商快照 {formatTime(snapshot.as_of)} · 来源 {snapshot.source === 'ibkr' ? 'IBKR' : 'Alpaca'}{snapshot.snapshot_id && ` · #${snapshot.snapshot_id}`}{snapshot.checks?.length ? ` · ${snapshot.checks.join('；')}` : ''}</p>
   }
-  return <div className={snapshot.status === 'suspect' ? 'warning-callout' : 'danger-callout'} style={{ marginBottom: 16 }}>
+  return <Callout variant={snapshot.status === 'suspect' ? 'warning' : 'danger'} style={{ marginBottom: 16 }}>
     <strong>{snapshot.status === 'suspect' ? '账户数据核对未通过，金额暂不显示' : '账户快照暂不可用'}</strong>：{[...(snapshot.errors || []), ...(snapshot.checks || [])].join('；') || '等待券商返回完整数据'}
-  </div>
+  </Callout>
 }
 
 export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
@@ -55,10 +56,10 @@ export function OrdersTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
       <tbody>{orders.map((order) => <tr key={order.id}>
         <td className="symbol-cell">{order.symbol}</td>
         <td><Badge tone={order.side === 'buy' ? 'success' : 'warning'}>{order.side === 'buy' ? '买入' : '卖出'}</Badge></td>
-        <td>{order.type}{order.parent_order_id || order.purpose === 'protective' ? ' · 保护单' : ''}<div className="field-hint" title={order.id}>#{order.id.slice(0, 8)}</div></td>
+        <td>{orderTypeLabel(order.type)}{order.parent_order_id || order.purpose === 'protective' ? ' · 保护单' : ''}<div className="field-hint" title={order.id}>#{order.id.slice(0, 8)}</div></td>
         <td>{order.qty ?? '—'}{Number(order.filled_qty) > 0 ? ` (已成交 ${order.filled_qty})` : ''}</td>
         <td>{order.limit_price ? `限价 ${money(order.limit_price)}` : order.stop_price ? `止损 ${money(order.stop_price)}` : '市价'}</td>
-        <td>{order.status}</td>
+        <td>{orderStatusLabel(order.status)}</td>
         <td>{order.strategy_name || '手动/未归属'}</td>
         <td>{formatTime(order.submitted_at)}</td>
       </tr>)}</tbody>

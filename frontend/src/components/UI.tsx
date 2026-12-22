@@ -126,3 +126,54 @@ export function Field({
     </label>
   )
 }
+
+export type CalloutVariant = 'info' | 'success' | 'warning' | 'danger'
+
+export function Callout({
+  variant = 'info',
+  className = '',
+  children,
+  ...props
+}: PropsWithChildren<HTMLAttributes<HTMLDivElement> & { variant?: CalloutVariant }>) {
+  return (
+    <div className={`${variant}-callout ${className}`.trim()} {...props}>
+      {children}
+    </div>
+  )
+}
+
+export function ToggleSwitch({
+  label,
+  hint,
+  checked,
+  disabled = false,
+  onChange,
+  className = '',
+}: {
+  label: string
+  hint?: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+  className?: string
+}) {
+  return (
+    <div className={`toggle-row ${className}`.trim()}>
+      <div>
+        <strong>{label}</strong>
+        {hint && <p className="field-hint">{hint}</p>}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        className={`toggle ${checked ? 'on' : ''}`}
+        onClick={() => onChange(!checked)}
+      >
+        <span />
+      </button>
+    </div>
+  )
+}

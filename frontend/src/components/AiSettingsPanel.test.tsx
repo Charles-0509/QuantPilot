@@ -16,7 +16,11 @@ describe('AI settings', () => {
     fireEvent.click(await screen.findByText('Anthropic (Claude)'))
     fireEvent.change(document.querySelector('input[type="password"]')!, { target: { value: 'sk-ant' } })
     fireEvent.click(screen.getByText('测试连接'))
-    expect(await screen.findByText(/连接成功，模型回复/)).toBeInTheDocument()
+    const replyCallout = await screen.findByText(/连接成功，模型回复/)
+    expect(replyCallout).toBeInTheDocument()
+    expect(replyCallout).toHaveClass('success-callout')
+    expect(replyCallout).not.toHaveClass('warning-callout')
+    expect(replyCallout.style.color).toBe('')
     const [, init] = api.mock.calls.find(([path]) => path === '/api/ai/test')!
     expect(JSON.parse(init.body)).toEqual({ provider: 'anthropic', base_url: 'https://api.anthropic.com', model: 'claude-sonnet-4-5', api_key: 'sk-ant' })
     expect(api.mock.calls.some(([path, options]) => path === '/api/ai/settings' && options?.method === 'PUT')).toBe(false)

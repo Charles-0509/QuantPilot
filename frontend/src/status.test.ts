@@ -31,7 +31,7 @@ describe('enginePresentation', () => {
   it('only marks an operational engine as active', () => {
     expect(enginePresentation({ status: 'running', operational_status: 'active', accepting_new_orders: true })).toMatchObject({
       label: '引擎执行中',
-      strategyLabel: 'ACTIVE',
+      strategyLabel: '运行中',
       strategyTone: 'success',
       active: true,
     })
@@ -40,13 +40,18 @@ describe('enginePresentation', () => {
   it.each([
     ['degraded', '引擎已开启 · 连接不稳定', 'warning'],
     ['circuit_open', '引擎已开启 · 等待自动恢复', 'danger'],
-  ] as const)('does not render %s as green ACTIVE', (operationalStatus, label, tone) => {
+  ] as const)('does not render %s as green running', (operationalStatus, label, tone) => {
     expect(enginePresentation({ status: 'running', operational_status: operationalStatus, accepting_new_orders: false })).toMatchObject({
       label,
       tone,
-      strategyLabel: 'ENABLED / WAITING',
+      strategyLabel: '已启用 · 等待中',
       active: false,
     })
+  })
+
+  it('uses Chinese strategy labels for paused and reconciling states', () => {
+    expect(enginePresentation({ status: 'paused', operational_status: 'paused' }).strategyLabel).toBe('已启用 · 已暂停')
+    expect(enginePresentation({ status: 'running', operational_status: 'reconciling' }).strategyLabel).toBe('等待核实')
   })
 })
 
@@ -56,11 +61,14 @@ describe('status helpers', () => {
     expect(dataAvailable('stale', false)).toBe(true)
   })
 
-  it('renders known error categories in Chinese', () => {
+  it('renders known error categories in broker-neutral or broker-specific Chinese', () => {
     expect(errorCategoryLabel('tls')).toBe('TLS 安全连接')
     expect(errorCategoryLabel('authentication')).toBe('身份验证')
     expect(errorCategoryLabel('connection')).toBe('网络连接')
-    expect(errorCategoryLabel('upstream_5xx')).toBe('Alpaca 服务')
+    expect(errorCategoryLabel('upstream_5xx')).toBe('券商上游服务')
+    expect(errorCategoryLabel('api_rejection')).toBe('券商接口拒绝')
+    expect(errorCategoryLabel('upstream_5xx', 'ibkr')).toBe('IBKR 上游服务')
+    expect(errorCategoryLabel('api_rejection', 'alpaca')).toBe('Alpaca 接口拒绝')
     expect(errorCategoryLabel('custom')).toBe('custom')
   })
 })

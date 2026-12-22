@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query'
 import { Activity, CircleDollarSign, Landmark, Power, Radio, WalletCards } from 'lucide-react'
 import { api, formatTime, money } from '../api'
-import { actionLabel, actionTone } from '../labels'
+import { actionLabel, actionTone, eventCategoryLabel, operationLabel, signalStatusLabel } from '../labels'
 import { connectionPresentation, enginePresentation } from '../status'
 import type { DashboardData } from '../types'
-import { Badge, Card, Empty, ErrorPanel, Loading, PageHeader, StatCard } from '../components/UI'
+import { Badge, Callout, Card, Empty, ErrorPanel, Loading, PageHeader, StatCard } from '../components/UI'
 import { OrdersTable, PositionsTable, SnapshotNotice, portfolioReady } from '../components/PortfolioPanels'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import { ProtectionPanel } from '../components/RiskActions'
@@ -30,7 +30,7 @@ export default function Dashboard() {
   const connectionDetail = connectionView.state === 'unconfigured'
     ? '应用和策略模板已经可以浏览；配置券商模拟账户后即可获取行情、回测并自动交易。'
     : data.connection.operation_issues?.length
-      ? data.connection.operation_issues.map(item => `${item.operation} · ${formatTime(item.at)}`).join('，')
+      ? data.connection.operation_issues.map(item => `${operationLabel(item.operation)} · ${formatTime(item.at)}`).join('，')
     : data.connection.retry_at
       ? `系统会自动恢复连接，下次重试：${formatTime(data.connection.retry_at)}。`
       : '系统会在后台自动重试，恢复后无需重新启动交易引擎。'
@@ -46,11 +46,11 @@ export default function Dashboard() {
         description="集中查看当前券商账户、策略引擎、持仓、信号与系统健康状态。交易环境以当前账户标识为准。"
         actions={<Badge tone={marketOpen ? 'success' : 'neutral'}>{clockKnown ? (marketOpen ? '美股交易中' : '美股已休市') : '市场状态未知'}</Badge>}
       />
-      {data.connection.paper === false && <div className="danger-callout" style={{ marginBottom: 16 }}>当前连接 IBKR 真实账户，策略下单将影响真实资金。</div>}
+      {data.connection.paper === false && <Callout variant="danger" style={{ marginBottom: 16 }}>当前连接 IBKR 真实账户，策略下单将影响真实资金。</Callout>}
       {connectionView.state !== 'connected' && (
-        <div className={connectionView.tone === 'danger' ? 'danger-callout' : 'warning-callout'} style={{ marginBottom: 16 }}>
+        <Callout variant={connectionView.tone === 'danger' ? 'danger' : 'warning'} style={{ marginBottom: 16 }}>
           <strong>{connectionView.label}</strong>：{data.connection.message || '暂时无法确认券商连接状态'}。{connectionDetail}
-        </div>
+        </Callout>
       )}
       <SnapshotNotice snapshot={portfolio} />
       <div className="stat-grid">
@@ -98,7 +98,7 @@ export default function Dashboard() {
                 <tbody>{data.signals.map((signal, index) => <tr key={`${signal.created_at}-${index}`}>
                   <td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td>
                   <td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td>
-                  <td>{money(signal.price)}</td><td>{signal.status}</td><td>{signal.reason}</td>
+                  <td>{money(signal.price)}</td><td>{signalStatusLabel(signal.status)}</td><td>{signal.reason}</td>
                 </tr>)}</tbody>
               </table></div> : <Empty title="尚未产生交易信号" detail="策略只会基于已经完成的K线触发，并使用唯一键避免重复下单。" />}
           </Card>
@@ -107,7 +107,7 @@ export default function Dashboard() {
           <div className="card-header"><div><h2>系统事件流</h2><p>连接、风控、订单和引擎事件</p></div><span className="system-pulse"><span /> LIVE</span></div>
           {data.events.length ? <div className="timeline">{data.events.map((event, index) => <div className="timeline-item" key={`${event.created_at}-${index}`}>
             <div className={`timeline-node ${event.level}`} />
-            <div className="timeline-content"><strong>{event.message}</strong><p>{event.category.toUpperCase()} · {formatTime(event.created_at)}{event.id && ` · #${event.id}`}</p></div>
+            <div className="timeline-content"><strong>{event.message}</strong><p>{eventCategoryLabel(event.category)} · {formatTime(event.created_at)}{event.id && ` · #${event.id}`}</p></div>
           </div>)}</div> : <Empty title="事件流等待中" detail={`最后心跳：${formatTime(data.engine.last_heartbeat)}`} />}
         </Card>
       </div>

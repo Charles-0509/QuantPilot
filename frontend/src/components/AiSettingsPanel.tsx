@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { api } from '../api'
 import type { AiProvider, AiSettings } from '../types'
-import { Badge, Button, Card, ErrorPanel, Field } from './UI'
+import { Badge, Button, Callout, Card, ErrorPanel, Field } from './UI'
 
 const PRESETS: Array<{ label: string; provider: AiProvider; baseUrl: string; model: string }> = [
   { label: 'OpenAI（Responses）', provider: 'openai_responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
@@ -60,8 +60,8 @@ export default function AiSettingsPanel() {
         <Button disabled={save.isPending || !baseUrl || !model || (!settings.data?.configured && !apiKey)} onClick={() => save.mutate()}>保存 AI 配置</Button>
         {settings.data?.configured && <Button variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate()}>删除配置</Button>}
       </div>
-      {test.data && <div className="warning-callout" style={{ marginTop: 12, color: '#42e6a4' }}>连接成功，模型回复：{test.data.reply}</div>}
-      {save.isSuccess && <div className="warning-callout" style={{ marginTop: 12, color: '#42e6a4' }}>AI 配置已保存。</div>}
+      {test.data && <Callout variant="success" role="status" style={{ marginTop: 12 }}>连接成功，模型回复：{test.data.reply}</Callout>}
+      {save.isSuccess && <Callout variant="success" role="status" style={{ marginTop: 12 }}>AI 配置已保存。</Callout>}
       {error && <div style={{ marginTop: 12 }}><ErrorPanel message={(error as Error).message} /></div>}
     </div>
   </Card>

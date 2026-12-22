@@ -73,7 +73,7 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
       label: '引擎执行中',
       title: '策略反应堆正在运行',
       tone: 'success',
-      strategyLabel: 'ACTIVE',
+      strategyLabel: '运行中',
       strategyTone: 'success',
       active: true,
     }
@@ -84,7 +84,7 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
       label: '引擎已开启 · 连接不稳定',
       title: '策略反应堆等待连接稳定',
       tone: 'warning',
-      strategyLabel: 'ENABLED / WAITING',
+      strategyLabel: '已启用 · 等待中',
       strategyTone: 'warning',
       active: false,
     }
@@ -95,7 +95,7 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
       label: '引擎已开启 · 等待自动恢复',
       title: '连接保护已开启，策略执行暂缓',
       tone: 'danger',
-      strategyLabel: 'ENABLED / WAITING',
+      strategyLabel: '已启用 · 等待中',
       strategyTone: 'danger',
       active: false,
     }
@@ -105,7 +105,7 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
     label: '引擎已暂停',
     title: '策略反应堆处于安全暂停',
     tone: 'warning',
-    strategyLabel: 'ENABLED / PAUSED',
+    strategyLabel: '已启用 · 已暂停',
     strategyTone: 'neutral',
     active: false,
   }
@@ -117,7 +117,16 @@ export function dataAvailable(value: DataAvailability | undefined, fallback: boo
   return fallback
 }
 
-export function errorCategoryLabel(value?: string | null): string {
+function brokerDisplayName(broker?: string | null): string | null {
+  if (!broker) return null
+  const normalized = broker.trim().toLowerCase()
+  if (normalized === 'alpaca') return 'Alpaca'
+  if (normalized === 'ibkr') return 'IBKR'
+  return broker.trim()
+}
+
+export function errorCategoryLabel(value?: string | null, broker?: string | null): string {
+  const brokerName = brokerDisplayName(broker)
   const labels: Record<string, string> = {
     auth: '身份验证',
     authentication: '身份验证',
@@ -126,11 +135,13 @@ export function errorCategoryLabel(value?: string | null): string {
     rate_limit: '请求限流',
     timeout: '连接超时',
     tls: 'TLS 安全连接',
-    upstream: 'Alpaca 服务',
-    upstream_5xx: 'Alpaca 服务',
-    api_rejection: 'Alpaca API 拒绝',
+    upstream: brokerName ? `${brokerName} 上游服务` : '券商上游服务',
+    upstream_5xx: brokerName ? `${brokerName} 上游服务` : '券商上游服务',
+    api_rejection: brokerName ? `${brokerName} 接口拒绝` : '券商接口拒绝',
     unknown: '未知错误',
   }
   if (!value) return '—'
   return labels[value.toLowerCase()] || value
 }
+
+export { operationLabel } from './labels'

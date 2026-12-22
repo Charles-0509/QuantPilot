@@ -45,8 +45,9 @@ describe('Trading operational status', () => {
 
     expect(await screen.findByText('引擎已开启 · 连接不稳定')).toBeInTheDocument()
     expect(screen.getByText('策略反应堆等待连接稳定')).toBeInTheDocument()
-    expect(screen.getByText('ENABLED / WAITING')).toBeInTheDocument()
-    expect(screen.queryByText('ACTIVE')).not.toBeInTheDocument()
+    expect(screen.getByText('已启用 · 等待中')).toBeInTheDocument()
+    expect(screen.getByText('SPY / 15分钟')).toBeInTheDocument()
+    expect(screen.queryByText('运行中')).not.toBeInTheDocument()
     expect(await screen.findByText('暂时无法确认开放订单')).toBeInTheDocument()
     expect(screen.queryByText('没有开放订单')).not.toBeInTheDocument()
   })

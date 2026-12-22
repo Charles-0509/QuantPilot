@@ -1,8 +1,17 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import Shell, { useWsStatus } from './Shell'
+import Shell from './Shell'
+import { useWsStatus } from './shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({ api }))
@@ -27,13 +36,23 @@ function StatusProbe() {
 }
 
 function renderShell(initialEntries = ['/']) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const result = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={initialEntries}>
         <Routes>
           <Route element={<Shell />}>
-            <Route index element={<><div>控制台内容</div><StatusProbe /></>} />
+            <Route
+              index
+              element={
+                <>
+                  <div>控制台内容</div>
+                  <StatusProbe />
+                </>
+              }
+            />
             <Route path="risk" element={<div>风险中心内容</div>} />
             <Route path="users" element={<div>用户管理内容</div>} />
           </Route>
@@ -50,25 +69,28 @@ describe('Shell connection status', () => {
     vi.stubGlobal('WebSocket', MockWebSocket)
     api.mockReset()
     api.mockImplementation((path: string) => {
-      if (path === '/api/health') return Promise.resolve({ status: 'ok', version: '1.7.1' })
-      if (path === '/api/connection') return Promise.resolve({
-        broker: 'alpaca',
-        configured: true,
-        connected: false,
-        state: 'degraded',
-        paper: true,
-        feed: 'iex',
-        message: 'TLS连接暂时不稳定',
-      })
-      if (path === '/api/auth/me') return Promise.resolve({
-        id: 1,
-        username: 'charles',
-        role: 'admin',
-        is_active: true,
-        alpaca_configured: true,
-        created_at: '2026-07-15T00:00:00Z',
-        last_login_at: null,
-      })
+      if (path === '/api/health')
+        return Promise.resolve({ status: 'ok', version: '1.7.1' })
+      if (path === '/api/connection')
+        return Promise.resolve({
+          broker: 'alpaca',
+          configured: true,
+          connected: false,
+          state: 'degraded',
+          paper: true,
+          feed: 'iex',
+          message: 'TLS连接暂时不稳定',
+        })
+      if (path === '/api/auth/me')
+        return Promise.resolve({
+          id: 1,
+          username: 'charles',
+          role: 'admin',
+          is_active: true,
+          alpaca_configured: true,
+          created_at: '2026-07-15T00:00:00Z',
+          last_login_at: null,
+        })
       return Promise.resolve({})
     })
   })
@@ -145,7 +167,11 @@ describe('Shell connection status', () => {
   })
 
   it('toggles the mobile navigation drawer with all 9 routes and closes on Escape, backdrop, route change, or desktop resize', async () => {
-    Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerWidth', {
+      writable: true,
+      configurable: true,
+      value: 390,
+    })
     renderShell()
 
     await screen.findByText('用户管理')
@@ -158,35 +184,55 @@ describe('Shell connection status', () => {
     expect(menuBtn).toHaveAttribute('aria-expanded', 'true')
     const drawer = screen.getByRole('dialog', { name: '主导航菜单' })
     expect(within(drawer).getAllByRole('link')).toHaveLength(9)
-    expect(within(drawer).getByRole('link', { name: '用户管理' })).toBeInTheDocument()
+    expect(
+      within(drawer).getByRole('link', { name: '用户管理' }),
+    ).toBeInTheDocument()
 
     // Close with Escape and restore focus
     fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByRole('dialog', { name: '主导航菜单' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: '主导航菜单' }),
+    ).not.toBeInTheDocument()
     expect(menuBtn).toHaveAttribute('aria-expanded', 'false')
     expect(document.activeElement).toBe(menuBtn)
 
     // Reopen and close via backdrop click
     fireEvent.click(menuBtn)
-    const backdrop = document.querySelector('.mobile-drawer-backdrop') as HTMLElement
+    const backdrop = document.querySelector(
+      '.mobile-drawer-backdrop',
+    ) as HTMLElement
     expect(backdrop).toBeTruthy()
     fireEvent.click(backdrop)
-    expect(screen.queryByRole('dialog', { name: '主导航菜单' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: '主导航菜单' }),
+    ).not.toBeInTheDocument()
 
     // Reopen and close automatically when navigating to another route
     fireEvent.click(menuBtn)
     const drawerAgain = screen.getByRole('dialog', { name: '主导航菜单' })
     fireEvent.click(within(drawerAgain).getByRole('link', { name: '风险中心' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: '主导航菜单' })).not.toBeInTheDocument())
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: '主导航菜单' }),
+      ).not.toBeInTheDocument(),
+    )
     expect(screen.getByText('风险中心内容')).toBeInTheDocument()
 
     // Reopen and close automatically when viewport widens past 820px
     fireEvent.click(menuBtn)
-    expect(screen.getByRole('dialog', { name: '主导航菜单' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('dialog', { name: '主导航菜单' }),
+    ).toBeInTheDocument()
     act(() => {
-      Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1280 })
+      Object.defineProperty(window, 'innerWidth', {
+        writable: true,
+        configurable: true,
+        value: 1280,
+      })
       window.dispatchEvent(new Event('resize'))
     })
-    expect(screen.queryByRole('dialog', { name: '主导航菜单' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: '主导航菜单' }),
+    ).not.toBeInTheDocument()
   })
 })

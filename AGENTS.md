@@ -12,7 +12,8 @@ Canonical local verification commands for contributors and coding agents working
 
 ```bash
 uv sync --frozen
-PYTHONPATH=backend uv run ruff check backend/app --select E9,F63,F7,F82,F401,F841
+uv run ruff check backend scripts
+uv run ruff format --check backend scripts
 PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
 ```
 
@@ -23,6 +24,9 @@ When changing dependencies in `pyproject.toml`, refresh the lockfile (`uv lock`)
 ```bash
 cd frontend
 npm ci
+npm run lint
+npm run format:check
+npm run typecheck
 npm test -- --run
 npm run build
 ```
@@ -46,4 +50,4 @@ docker build -t quantpilot:local .
 ## Guardrails
 
 - Do not bypass pre-commit hooks (`--no-verify`) or add `continue-on-error` to CI checks.
-- Do not suppress ShellCheck rules to hide warnings; fix the underlying shell issue instead.
+- Do not suppress ShellCheck, Ruff, or ESLint rules to hide warnings; fix the underlying issue instead.

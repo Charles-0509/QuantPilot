@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, Link } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,7 +25,8 @@ class MockWebSocket {
 
 function setupShellMocks() {
   api.mockImplementation((path: string, init?: RequestInit) => {
-    if (path === '/api/health') return Promise.resolve({ status: 'ok', version: '1.7.1' })
+    if (path === '/api/health')
+      return Promise.resolve({ status: 'ok', version: '1.7.1' })
     if (path === '/api/connection') {
       return Promise.resolve({
         configured: true,
@@ -51,12 +58,18 @@ function setupShellMocks() {
 
 describe('formatErrorMessage', () => {
   it('strips raw Error prefixes and maps timeout/network messages', () => {
-    expect(formatErrorMessage(new Error('Error: 数据库连接失败'))).toBe('数据库连接失败')
+    expect(formatErrorMessage(new Error('Error: 数据库连接失败'))).toBe(
+      '数据库连接失败',
+    )
     expect(formatErrorMessage('ApiError: 策略不存在')).toBe('策略不存在')
-    expect(formatErrorMessage(new Error('Failed to fetch'))).toBe('网络连接失败，请检查服务连接后重试')
+    expect(formatErrorMessage(new Error('Failed to fetch'))).toBe(
+      '网络连接失败，请检查服务连接后重试',
+    )
     const timeoutErr = new Error('signal timed out')
     timeoutErr.name = 'TimeoutError'
-    expect(formatErrorMessage(timeoutErr)).toBe('请求超时，请检查服务连接后重试')
+    expect(formatErrorMessage(timeoutErr)).toBe(
+      '请求超时，请检查服务连接后重试',
+    )
   })
 })
 
@@ -82,7 +95,9 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
       return <div>页面已恢复正常</div>
     }
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     render(
       <ToastProvider>
         <QueryClientProvider client={client}>
@@ -91,7 +106,14 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
               <Route element={<Shell />}>
                 <Route index element={<div>总览页内容</div>} />
                 <Route path="crash" element={<CrashingPage />} />
-                <Route path="safe" element={<div>安全页内容 <Link to="/crash">去异常页</Link></div>} />
+                <Route
+                  path="safe"
+                  element={
+                    <div>
+                      安全页内容 <Link to="/crash">去异常页</Link>
+                    </div>
+                  }
+                />
               </Route>
             </Routes>
           </MemoryRouter>
@@ -118,7 +140,9 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
   })
 
   it('renders 404 recovery page inside Shell for unknown routes', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     render(
       <ToastProvider>
         <QueryClientProvider client={client}>
@@ -134,7 +158,9 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
       </ToastProvider>,
     )
 
-    expect(await screen.findByRole('heading', { name: '页面不存在' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '页面不存在' }),
+    ).toBeInTheDocument()
     expect(screen.getByText('/unknown-route')).toBeInTheDocument()
     expect(screen.getByText('QUANTPILOT')).toBeInTheDocument()
 
@@ -143,7 +169,9 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
   })
 
   it('shows an error toast when POST /api/auth/logout fails', async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
     render(
       <ToastProvider>
         <QueryClientProvider client={client}>
@@ -162,7 +190,9 @@ describe('ErrorBoundary, 404 route, and logout toast inside Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }))
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('退出登录失败，当前会话仍处于登录状态')
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '退出登录失败，当前会话仍处于登录状态',
+      )
     })
 
     // User can dismiss the toast manually

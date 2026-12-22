@@ -27,9 +27,30 @@ function makeBars(count = 20): Bar[] {
 describe('backtestChartUtils', () => {
   it('sorts and deduplicates bars by unix timestamp', () => {
     const bars = normalizeBars([
-      { timestamp: '2025-03-03T00:00:00Z', open: 3, high: 4, low: 2, close: 3.5, volume: 300 },
-      { timestamp: '2025-03-01T00:00:00Z', open: 1, high: 2, low: 1, close: 1.5, volume: 100 },
-      { timestamp: '2025-03-01T00:00:00Z', open: 1.1, high: 2.1, low: 1.0, close: 1.8, volume: 150 },
+      {
+        timestamp: '2025-03-03T00:00:00Z',
+        open: 3,
+        high: 4,
+        low: 2,
+        close: 3.5,
+        volume: 300,
+      },
+      {
+        timestamp: '2025-03-01T00:00:00Z',
+        open: 1,
+        high: 2,
+        low: 1,
+        close: 1.5,
+        volume: 100,
+      },
+      {
+        timestamp: '2025-03-01T00:00:00Z',
+        open: 1.1,
+        high: 2.1,
+        low: 1.0,
+        close: 1.8,
+        volume: 150,
+      },
     ])
     expect(bars).toHaveLength(2)
     expect(bars[0].close).toBe(1.8)
@@ -99,21 +120,63 @@ describe('backtestChartUtils', () => {
       },
     ]
 
-    const withoutRejected = buildChartMarkers(bars, trades, decisions, 'GOOGL', false)
+    const withoutRejected = buildChartMarkers(
+      bars,
+      trades,
+      decisions,
+      'GOOGL',
+      false,
+    )
     expect(withoutRejected).toHaveLength(4)
-    expect(withoutRejected[0]).toMatchObject({ position: 'belowBar', shape: 'arrowUp', color: '#10b981', text: '买入 174.20' })
-    expect(withoutRejected[1]).toMatchObject({ position: 'aboveBar', shape: 'arrowDown', color: '#00e5ff', text: '止盈 186.50' })
-    expect(withoutRejected[2]).toMatchObject({ position: 'aboveBar', shape: 'arrowDown', color: '#f59e0b', text: '开空 190.00' })
-    expect(withoutRejected[3]).toMatchObject({ position: 'belowBar', shape: 'arrowUp', color: '#f43f5e', text: '止损 194.50' })
+    expect(withoutRejected[0]).toMatchObject({
+      position: 'belowBar',
+      shape: 'arrowUp',
+      color: '#10b981',
+      text: '买入 174.20',
+    })
+    expect(withoutRejected[1]).toMatchObject({
+      position: 'aboveBar',
+      shape: 'arrowDown',
+      color: '#00e5ff',
+      text: '止盈 186.50',
+    })
+    expect(withoutRejected[2]).toMatchObject({
+      position: 'aboveBar',
+      shape: 'arrowDown',
+      color: '#f59e0b',
+      text: '开空 190.00',
+    })
+    expect(withoutRejected[3]).toMatchObject({
+      position: 'belowBar',
+      shape: 'arrowUp',
+      color: '#f43f5e',
+      text: '止损 194.50',
+    })
 
-    const withRejected = buildChartMarkers(bars, trades, decisions, 'GOOGL', true)
+    const withRejected = buildChartMarkers(
+      bars,
+      trades,
+      decisions,
+      'GOOGL',
+      true,
+    )
     expect(withRejected).toHaveLength(6)
-    expect(withRejected[0]).toMatchObject({ shape: 'circle', color: '#f43f5e', text: '风控拒绝' })
-    expect(withRejected[5]).toMatchObject({ shape: 'circle', color: '#f59e0b', text: '限价单到期' })
+    expect(withRejected[0]).toMatchObject({
+      shape: 'circle',
+      color: '#f43f5e',
+      text: '风控拒绝',
+    })
+    expect(withRejected[5]).toMatchObject({
+      shape: 'circle',
+      color: '#f59e0b',
+      text: '限价单到期',
+    })
 
     // Verify strictly non-decreasing timestamps for lightweight-charts
     for (let i = 1; i < withRejected.length; i += 1) {
-      expect(Number(withRejected[i].time)).toBeGreaterThanOrEqual(Number(withRejected[i - 1].time))
+      expect(Number(withRejected[i].time)).toBeGreaterThanOrEqual(
+        Number(withRejected[i - 1].time),
+      )
     }
   })
 

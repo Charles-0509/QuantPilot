@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import Modal from './Modal'
 import { Badge, Button } from './UI'
@@ -53,22 +53,31 @@ export default function ConfirmDialog({
   details,
 }: ConfirmDialogProps) {
   const [typedPhrase, setTypedPhrase] = useState('')
+  const [prevKey, setPrevKey] = useState(`${open}:${confirmPhrase ?? ''}`)
   const inputId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => {
+  const currentKey = `${open}:${confirmPhrase ?? ''}`
+  if (currentKey !== prevKey) {
+    setPrevKey(currentKey)
     setTypedPhrase('')
-  }, [open, confirmPhrase])
+  }
 
   const isCritical = tier === 'critical'
   const requiredPhrase = isCritical ? (confirmPhrase || '').trim() : ''
-  const phraseMatches = !isCritical || (requiredPhrase.length > 0 && typedPhrase.trim() === requiredPhrase)
+  const phraseMatches =
+    !isCritical ||
+    (requiredPhrase.length > 0 && typedPhrase.trim() === requiredPhrase)
   const confirmDisabled = pending || !phraseMatches
   const phraseLabel = confirmPhraseLabel || `请输入“${requiredPhrase}”以继续`
 
-  const iconColor = tone === 'danger' ? '#ff5a65' : tone === 'warning' ? '#f2bd5c' : '#3df6de'
-  const calloutClass = tone === 'warning' ? 'warning-callout modal-impact-box' : 'danger-callout modal-impact-box'
+  const iconColor =
+    tone === 'danger' ? '#ff5a65' : tone === 'warning' ? '#f2bd5c' : '#3df6de'
+  const calloutClass =
+    tone === 'warning'
+      ? 'warning-callout modal-impact-box'
+      : 'danger-callout modal-impact-box'
 
   return (
     <Modal
@@ -76,7 +85,9 @@ export default function ConfirmDialog({
       onClose={onClose}
       title={title}
       icon={<AlertTriangle size={20} color={iconColor} />}
-      headerRight={badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : undefined}
+      headerRight={
+        badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : undefined
+      }
       tone={tone}
       size="md"
       dismissible={!pending}
@@ -123,7 +134,9 @@ export default function ConfirmDialog({
 
       {isCritical && (
         <div className="field modal-phrase-field">
-          <label className="field-label" htmlFor={inputId}>{phraseLabel}</label>
+          <label className="field-label" htmlFor={inputId}>
+            {phraseLabel}
+          </label>
           <input
             ref={inputRef}
             id={inputId}

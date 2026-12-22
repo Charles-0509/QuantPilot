@@ -1,13 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
-import { formatShanghaiChartTick, formatShanghaiDateTime, formatTradingDate, parseUtcDate, shanghaiDateOffset } from './time'
+import {
+  formatShanghaiChartTick,
+  formatShanghaiDateTime,
+  formatTradingDate,
+  parseUtcDate,
+  shanghaiDateOffset,
+} from './time'
 
 describe('UTC+8 time formatting', () => {
   it('treats timezone-less backend timestamps as UTC and displays Asia/Shanghai', () => {
-    expect(formatShanghaiDateTime('2026-07-10T19:01:10')).toContain('2026/07/11 03:01:10')
+    expect(formatShanghaiDateTime('2026-07-10T19:01:10')).toContain(
+      '2026/07/11 03:01:10',
+    )
   })
 
   it('uses UTC+8 for chart ticks and timestamp parsing', () => {
-    const epoch = Math.floor(parseUtcDate('2026-07-10T13:30:00Z').getTime() / 1000)
+    const epoch = Math.floor(
+      parseUtcDate('2026-07-10T13:30:00Z').getTime() / 1000,
+    )
     expect(formatShanghaiChartTick(epoch)).toContain('21:30')
   })
 
@@ -20,7 +30,9 @@ describe('UTC+8 time formatting', () => {
   })
 
   it('labels daily bars by their New York trading date', () => {
-    const epoch = Math.floor(parseUtcDate('2026-11-20T05:00:00Z').getTime() / 1000)
+    const epoch = Math.floor(
+      parseUtcDate('2026-11-20T05:00:00Z').getTime() / 1000,
+    )
     expect(formatTradingDate(epoch)).toBe('2026/11/20')
     expect(formatTradingDate(epoch, false)).toBe('11/20')
   })

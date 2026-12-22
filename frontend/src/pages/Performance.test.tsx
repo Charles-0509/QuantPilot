@@ -6,45 +6,122 @@ import Performance from './Performance'
 import StrategyAssistant from '../components/StrategyAssistant'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
-vi.mock('../api', () => ({ api, formatTime: (value: string) => value || '—', money: (value: unknown) => `US$${Number(value).toFixed(2)}` }))
-vi.mock('../components/EquityChart', () => ({ default: () => <div>curve</div> }))
-afterEach(() => { cleanup(); api.mockReset() })
+vi.mock('../api', () => ({
+  api,
+  formatTime: (value: string) => value || '—',
+  money: (value: unknown) => `US$${Number(value).toFixed(2)}`,
+}))
+vi.mock('../components/EquityChart', () => ({
+  default: () => <div>curve</div>,
+}))
+afterEach(() => {
+  cleanup()
+  api.mockReset()
+})
 
 function show(node: React.ReactNode, url = '/performance') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}>{node}</QueryClientProvider></MemoryRouter>)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <QueryClientProvider client={client}>{node}</QueryClientProvider>
+    </MemoryRouter>,
+  )
 }
 
 const baseSummary = {
-  enabled: true, symbols: ['SPY'], unrealized_pnl: 0, wins: 0, losses: 0, profit_factor: null,
-  max_drawdown: 0, open_lot_count: 0,
+  enabled: true,
+  symbols: ['SPY'],
+  unrealized_pnl: 0,
+  wins: 0,
+  losses: 0,
+  profit_factor: null,
+  max_drawdown: 0,
+  open_lot_count: 0,
 }
 
 const baseDetail = {
   ...baseSummary,
-  avg_win: null, avg_loss: null, avg_holding_minutes: 30, open_lots: [],
-  ownership_cleared_qty: 0, unmatched_sell_qty: 0, first_trade_at: null,
+  avg_win: null,
+  avg_loss: null,
+  avg_holding_minutes: 30,
+  open_lots: [],
+  ownership_cleared_qty: 0,
+  unmatched_sell_qty: 0,
+  first_trade_at: null,
 }
 
 describe('strategy performance', () => {
   it('ranks strategies and explains where the selected one lost money', async () => {
-    const summaryA = { ...baseSummary, strategy_id: 'a', name: 'SPCX 突破', realized_pnl: 54.6, total_pnl: 54.6, trades: 5, win_rate: 40 }
-    const summaryB = { ...baseSummary, strategy_id: 'b', name: 'Donchian', realized_pnl: -312.9, total_pnl: -312.9, trades: 27, win_rate: 25.9 }
-    const detailA = { ...baseDetail, ...summaryA, exit_breakdown: {}, trade_list: [], total_trades: 0, page: 1, page_size: 25, total_pages: 1, diagnosis: ['样本太少'] }
+    const summaryA = {
+      ...baseSummary,
+      strategy_id: 'a',
+      name: 'SPCX 突破',
+      realized_pnl: 54.6,
+      total_pnl: 54.6,
+      trades: 5,
+      win_rate: 40,
+    }
+    const summaryB = {
+      ...baseSummary,
+      strategy_id: 'b',
+      name: 'Donchian',
+      realized_pnl: -312.9,
+      total_pnl: -312.9,
+      trades: 27,
+      win_rate: 25.9,
+    }
+    const detailA = {
+      ...baseDetail,
+      ...summaryA,
+      exit_breakdown: {},
+      trade_list: [],
+      total_trades: 0,
+      page: 1,
+      page_size: 25,
+      total_pages: 1,
+      diagnosis: ['样本太少'],
+    }
     const detailB = {
-      ...baseDetail, ...summaryB,
+      ...baseDetail,
+      ...summaryB,
       exit_breakdown: { 止损: { count: 12, pnl: -381.7 } },
       diagnosis: ['亏损主要来自“止损”：12 笔'],
-      total_trades: 1, page: 1, page_size: 25, total_pages: 1,
-      trade_list: [{
-        symbol: 'SPY', qty: 20, entry_time: 't1', entry_price: 760, entry_reason: '突破20日高点', exit_time: 't2', exit_price: 745,
-        exit_kind: 'stop_loss', exit_label: '止损', exit_reason: '', pnl: -300, pnl_pct: -1.97, holding_minutes: 45, exit_order_id: 'x',
-      }],
+      total_trades: 1,
+      page: 1,
+      page_size: 25,
+      total_pages: 1,
+      trade_list: [
+        {
+          symbol: 'SPY',
+          qty: 20,
+          entry_time: 't1',
+          entry_price: 760,
+          entry_reason: '突破20日高点',
+          exit_time: 't2',
+          exit_price: 745,
+          exit_kind: 'stop_loss',
+          exit_label: '止损',
+          exit_reason: '',
+          pnl: -300,
+          pnl_pct: -1.97,
+          holding_minutes: 45,
+          exit_order_id: 'x',
+        },
+      ],
     }
     api.mockImplementation((path: string) => {
-      if (path === '/api/performance/strategies') return Promise.resolve({ as_of: 'now', prices_status: 'ok', strategies: [summaryA, summaryB] })
-      if (path.startsWith('/api/performance/strategies/a')) return Promise.resolve(detailA)
-      if (path.startsWith('/api/performance/strategies/b')) return Promise.resolve(detailB)
+      if (path === '/api/performance/strategies')
+        return Promise.resolve({
+          as_of: 'now',
+          prices_status: 'ok',
+          strategies: [summaryA, summaryB],
+        })
+      if (path.startsWith('/api/performance/strategies/a'))
+        return Promise.resolve(detailA)
+      if (path.startsWith('/api/performance/strategies/b'))
+        return Promise.resolve(detailB)
       return Promise.reject(new Error(`Unexpected path: ${path}`))
     })
     show(<Performance />)
@@ -57,33 +134,83 @@ describe('strategy performance', () => {
   })
 
   it('paginates trades and resets to page 1 when switching strategies', async () => {
-    const summaryA = { ...baseSummary, strategy_id: 'a', name: '策略一', realized_pnl: 100, total_pnl: 100, trades: 30, win_rate: 60 }
-    const summaryB = { ...baseSummary, strategy_id: 'b', name: '策略二', realized_pnl: 20, total_pnl: 20, trades: 2, win_rate: 50 }
+    const summaryA = {
+      ...baseSummary,
+      strategy_id: 'a',
+      name: '策略一',
+      realized_pnl: 100,
+      total_pnl: 100,
+      trades: 30,
+      win_rate: 60,
+    }
+    const summaryB = {
+      ...baseSummary,
+      strategy_id: 'b',
+      name: '策略二',
+      realized_pnl: 20,
+      total_pnl: 20,
+      trades: 2,
+      win_rate: 50,
+    }
     const makeTrade = (id: string, reason: string) => ({
-      symbol: 'SPY', qty: 1, entry_time: `in-${id}`, entry_price: 100, entry_reason: reason,
-      exit_time: `out-${id}`, exit_price: 105, exit_kind: 'strategy_exit', exit_label: '策略离场信号',
-      exit_reason: '', pnl: 5, pnl_pct: 5, holding_minutes: 30, exit_order_id: id,
+      symbol: 'SPY',
+      qty: 1,
+      entry_time: `in-${id}`,
+      entry_price: 100,
+      entry_reason: reason,
+      exit_time: `out-${id}`,
+      exit_price: 105,
+      exit_kind: 'strategy_exit',
+      exit_label: '策略离场信号',
+      exit_reason: '',
+      pnl: 5,
+      pnl_pct: 5,
+      holding_minutes: 30,
+      exit_order_id: id,
     })
     api.mockImplementation((path: string) => {
-      if (path === '/api/performance/strategies') return Promise.resolve({ as_of: 'now', prices_status: 'ok', strategies: [summaryA, summaryB] })
+      if (path === '/api/performance/strategies')
+        return Promise.resolve({
+          as_of: 'now',
+          prices_status: 'ok',
+          strategies: [summaryA, summaryB],
+        })
       if (path === '/api/performance/strategies/a?page=1&page_size=25') {
         return Promise.resolve({
-          ...baseDetail, ...summaryA, exit_breakdown: {}, diagnosis: ['正常'],
-          total_trades: 30, page: 1, page_size: 25, total_pages: 2,
+          ...baseDetail,
+          ...summaryA,
+          exit_breakdown: {},
+          diagnosis: ['正常'],
+          total_trades: 30,
+          page: 1,
+          page_size: 25,
+          total_pages: 2,
           trade_list: [makeTrade('p1', '第一页入场')],
         })
       }
       if (path === '/api/performance/strategies/a?page=2&page_size=25') {
         return Promise.resolve({
-          ...baseDetail, ...summaryA, exit_breakdown: {}, diagnosis: ['正常'],
-          total_trades: 30, page: 2, page_size: 25, total_pages: 2,
+          ...baseDetail,
+          ...summaryA,
+          exit_breakdown: {},
+          diagnosis: ['正常'],
+          total_trades: 30,
+          page: 2,
+          page_size: 25,
+          total_pages: 2,
           trade_list: [makeTrade('p2', '第二页入场')],
         })
       }
       if (path === '/api/performance/strategies/b?page=1&page_size=25') {
         return Promise.resolve({
-          ...baseDetail, ...summaryB, exit_breakdown: {}, diagnosis: ['策略二正常'],
-          total_trades: 2, page: 1, page_size: 25, total_pages: 1,
+          ...baseDetail,
+          ...summaryB,
+          exit_breakdown: {},
+          diagnosis: ['策略二正常'],
+          total_trades: 2,
+          page: 1,
+          page_size: 25,
+          total_pages: 1,
           trade_list: [makeTrade('b1', '策略二入场')],
         })
       }
@@ -103,18 +230,56 @@ describe('strategy performance', () => {
     fireEvent.click(screen.getByText('策略二'))
     expect(await screen.findByText('策略二入场')).toBeInTheDocument()
     expect(screen.queryByText('下一页')).not.toBeInTheDocument()
-    expect(api.mock.calls.some(([path]) => path === '/api/performance/strategies/b?page=2&page_size=25')).toBe(false)
+    expect(
+      api.mock.calls.some(
+        ([path]) =>
+          path === '/api/performance/strategies/b?page=2&page_size=25',
+      ),
+    ).toBe(false)
   })
 
   it('pre-selects the strategy specified by ?strategy= query param', async () => {
-    const summaryA = { ...baseSummary, strategy_id: 'a', name: 'SPCX 突破', realized_pnl: 54.6, total_pnl: 54.6, trades: 5, win_rate: 40 }
-    const summaryB = { ...baseSummary, strategy_id: 'b', name: 'Donchian', realized_pnl: -312.9, total_pnl: -312.9, trades: 27, win_rate: 25.9 }
+    const summaryA = {
+      ...baseSummary,
+      strategy_id: 'a',
+      name: 'SPCX 突破',
+      realized_pnl: 54.6,
+      total_pnl: 54.6,
+      trades: 5,
+      win_rate: 40,
+    }
+    const summaryB = {
+      ...baseSummary,
+      strategy_id: 'b',
+      name: 'Donchian',
+      realized_pnl: -312.9,
+      total_pnl: -312.9,
+      trades: 27,
+      win_rate: 25.9,
+    }
     api.mockImplementation((path: string) => {
-      if (path === '/api/performance/strategies') return Promise.resolve({ as_of: 'now', prices_status: 'ok', strategies: [summaryA, summaryB] })
+      if (path === '/api/performance/strategies')
+        return Promise.resolve({
+          as_of: 'now',
+          prices_status: 'ok',
+          strategies: [summaryA, summaryB],
+        })
       if (path === '/api/performance/strategies/b?page=1&page_size=25') {
-        return Promise.resolve({ ...baseDetail, ...summaryB, exit_breakdown: { 止损: { count: 12, pnl: -381.7 } }, diagnosis: ['亏损主要来自“止损”：12 笔'], trade_list: [] })
+        return Promise.resolve({
+          ...baseDetail,
+          ...summaryB,
+          exit_breakdown: { 止损: { count: 12, pnl: -381.7 } },
+          diagnosis: ['亏损主要来自“止损”：12 笔'],
+          trade_list: [],
+        })
       }
-      return Promise.resolve({ ...baseDetail, ...summaryA, exit_breakdown: {}, diagnosis: ['样本太少'], trade_list: [] })
+      return Promise.resolve({
+        ...baseDetail,
+        ...summaryA,
+        exit_breakdown: {},
+        diagnosis: ['样本太少'],
+        trade_list: [],
+      })
     })
     show(<Performance />, '/performance?strategy=b')
     expect(await screen.findByText(/亏损主要来自“止损”/)).toBeInTheDocument()
@@ -122,15 +287,35 @@ describe('strategy performance', () => {
 
   it('turns a natural-language request into an unsaved editor draft', async () => {
     const definition = { name: 'RSI 反弹', symbols: ['QQQ'] }
-    api.mockImplementation((path: string) => Promise.resolve(path === '/api/ai/settings'
-      ? { configured: true, provider: 'openai', base_url: 'http://llm/v1', model: 'm', updated_at: null }
-      : { definition, explanation: 'RSI 低于 30 买入', assumptions: ['默认 15 分钟线'], warnings: ['这是草稿：请先回测'] }))
+    api.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === '/api/ai/settings'
+          ? {
+              configured: true,
+              provider: 'openai',
+              base_url: 'http://llm/v1',
+              model: 'm',
+              updated_at: null,
+            }
+          : {
+              definition,
+              explanation: 'RSI 低于 30 买入',
+              assumptions: ['默认 15 分钟线'],
+              warnings: ['这是草稿：请先回测'],
+            },
+      ),
+    )
     const onDraft = vi.fn()
     show(<StrategyAssistant current={null} onDraft={onDraft} />)
-    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'QQQ 超卖买入' } })
+    fireEvent.change(await screen.findByRole('textbox'), {
+      target: { value: 'QQQ 超卖买入' },
+    })
     fireEvent.click(screen.getByText('生成策略草稿'))
     expect(await screen.findByText(/默认 15 分钟线/)).toBeInTheDocument()
     expect(onDraft).toHaveBeenCalledWith(definition)
-    expect(api.mock.calls.map(([path]) => path)).toEqual(['/api/ai/settings', '/api/ai/strategy-draft'])
+    expect(api.mock.calls.map(([path]) => path)).toEqual([
+      '/api/ai/settings',
+      '/api/ai/strategy-draft',
+    ])
   })
 })

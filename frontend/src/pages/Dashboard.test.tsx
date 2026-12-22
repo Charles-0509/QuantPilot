@@ -2,19 +2,24 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { WsStatusContext, type WsConnectionState } from '../components/Shell'
+import {
+  WsStatusContext,
+  type WsConnectionState,
+} from '../components/shellContext'
 import Dashboard from './Dashboard'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
   api,
-  formatTime: (value?: string | null) => value ? `UTC+8 ${value}` : '—',
+  formatTime: (value?: string | null) => (value ? `UTC+8 ${value}` : '—'),
   money: (value: unknown) => `US$${Number(value).toFixed(2)}`,
   number: (value: unknown) => String(value),
 }))
 
 function renderPage(wsStatus: WsConnectionState = 'connected') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -54,7 +59,14 @@ describe('Dashboard connection degradation', () => {
         orders: 'unavailable',
         clock: 'unavailable',
       },
-      portfolio: { as_of: '2026-07-15T01:05:00Z', source: 'alpaca', paper: true, status: 'unavailable', errors: ['券商快照暂不可用：ConnectionError'], checks: [] },
+      portfolio: {
+        as_of: '2026-07-15T01:05:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'unavailable',
+        errors: ['券商快照暂不可用：ConnectionError'],
+        checks: [],
+      },
       engine: {
         status: 'running',
         operational_status: 'circuit_open',
@@ -80,18 +92,57 @@ describe('Dashboard connection degradation', () => {
 
   it('still renders a confirmed empty portfolio when the data is available', async () => {
     api.mockResolvedValue({
-      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
-      account: { equity: '100000', last_equity: '100000', buying_power: '200000' },
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
+      account: {
+        equity: '100000',
+        last_equity: '100000',
+        buying_power: '200000',
+      },
       positions: [],
       orders: [],
       clock: { is_open: false },
-      availability: { account: 'fresh', positions: 'fresh', orders: 'fresh', clock: 'fresh' },
-      portfolio: {
-        as_of: '2026-07-15T01:05:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: false,
-        account: { equity: 100000, last_equity: 100000, cash: 100000, buying_power: 200000, market_value: 0, day_change: 0, day_change_pct: 0, exposure_pct: 0, trading_blocked: false },
-        positions: [], orders: [],
+      availability: {
+        account: 'fresh',
+        positions: 'fresh',
+        orders: 'fresh',
+        clock: 'fresh',
       },
-      engine: { status: 'paused', operational_status: 'paused', accepting_new_orders: false, reason: '用户暂停', last_heartbeat: null },
+      portfolio: {
+        as_of: '2026-07-15T01:05:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: false,
+        account: {
+          equity: 100000,
+          last_equity: 100000,
+          cash: 100000,
+          buying_power: 200000,
+          market_value: 0,
+          day_change: 0,
+          day_change_pct: 0,
+          exposure_pct: 0,
+          trading_blocked: false,
+        },
+        positions: [],
+        orders: [],
+      },
+      engine: {
+        status: 'paused',
+        operational_status: 'paused',
+        accepting_new_orders: false,
+        reason: '用户暂停',
+        last_heartbeat: null,
+      },
       events: [],
       signals: [],
     })
@@ -110,17 +161,54 @@ describe('Dashboard snapshot consistency', () => {
 
   it('hides money values when the broker snapshot fails its consistency check', async () => {
     api.mockResolvedValue({
-      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
-      account: { equity: '7041418' }, positions: [], orders: [], clock: { is_open: true },
-      portfolio: { as_of: '2026-11-12T14:45:00Z', source: 'alpaca', paper: true, status: 'suspect', errors: [],
-        checks: ['净值 7,041,418.00 与现金+持仓市值 102,426.00 不一致'], market_open: true,
-        account: { equity: 7041418, last_equity: 101000, cash: 83426, buying_power: 90000, market_value: 19000, day_change: 0, day_change_pct: 6871, exposure_pct: 0, trading_blocked: false },
-        positions: [], orders: [] },
-      engine: { status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok', last_heartbeat: null },
-      events: [], signals: [],
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
+      account: { equity: '7041418' },
+      positions: [],
+      orders: [],
+      clock: { is_open: true },
+      portfolio: {
+        as_of: '2026-11-12T14:45:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'suspect',
+        errors: [],
+        checks: ['净值 7,041,418.00 与现金+持仓市值 102,426.00 不一致'],
+        market_open: true,
+        account: {
+          equity: 7041418,
+          last_equity: 101000,
+          cash: 83426,
+          buying_power: 90000,
+          market_value: 19000,
+          day_change: 0,
+          day_change_pct: 6871,
+          exposure_pct: 0,
+          trading_blocked: false,
+        },
+        positions: [],
+        orders: [],
+      },
+      engine: {
+        status: 'running',
+        operational_status: 'active',
+        accepting_new_orders: true,
+        reason: 'ok',
+        last_heartbeat: null,
+      },
+      events: [],
+      signals: [],
     })
     renderPage()
-    expect(await screen.findByText('账户数据核对未通过，金额暂不显示')).toBeInTheDocument()
+    expect(
+      await screen.findByText('账户数据核对未通过，金额暂不显示'),
+    ).toBeInTheDocument()
     expect(screen.queryByText(/7,041,418\.00/)).toBeInTheDocument()
     expect(screen.queryByText('US$7041418.00')).not.toBeInTheDocument()
     expect(screen.getByText('持仓数据暂不可用')).toBeInTheDocument()
@@ -128,20 +216,81 @@ describe('Dashboard snapshot consistency', () => {
 
   it('localizes order types, order statuses, signal statuses, and event categories in Chinese', async () => {
     api.mockResolvedValue({
-      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
       account: null,
       positions: [],
       orders: [],
       clock: { is_open: true },
       portfolio: {
-        as_of: '2026-11-12T14:45:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: true,
-        account: { equity: 100000, last_equity: 100000, cash: 80000, buying_power: 160000, market_value: 20000, day_change: 0, day_change_pct: 0, exposure_pct: 20, trading_blocked: false },
+        as_of: '2026-11-12T14:45:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: true,
+        account: {
+          equity: 100000,
+          last_equity: 100000,
+          cash: 80000,
+          buying_power: 160000,
+          market_value: 20000,
+          day_change: 0,
+          day_change_pct: 0,
+          exposure_pct: 20,
+          trading_blocked: false,
+        },
         positions: [],
-        orders: [{ id: 'ord-12345678', parent_order_id: null, symbol: 'NVDA', side: 'buy', type: 'limit', status: 'partially_filled', qty: 10, filled_qty: 4, limit_price: 120, stop_price: null, submitted_at: '2026-11-12T14:40:00Z', strategy_name: '趋势策略' }],
+        orders: [
+          {
+            id: 'ord-12345678',
+            parent_order_id: null,
+            symbol: 'NVDA',
+            side: 'buy',
+            type: 'limit',
+            status: 'partially_filled',
+            qty: 10,
+            filled_qty: 4,
+            limit_price: 120,
+            stop_price: null,
+            submitted_at: '2026-11-12T14:40:00Z',
+            strategy_name: '趋势策略',
+          },
+        ],
       },
-      engine: { status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok', last_heartbeat: null },
-      events: [{ id: 9, level: 'warning', category: 'risk', message: '触发仓位检查', created_at: '2026-11-12T14:41:00Z' }],
-      signals: [{ symbol: 'SPY', action: 'buy', price: 500, reason: '均线突破', status: 'submitted', created_at: '2026-11-12T14:42:00Z' }],
+      engine: {
+        status: 'running',
+        operational_status: 'active',
+        accepting_new_orders: true,
+        reason: 'ok',
+        last_heartbeat: null,
+      },
+      events: [
+        {
+          id: 9,
+          level: 'warning',
+          category: 'risk',
+          message: '触发仓位检查',
+          created_at: '2026-11-12T14:41:00Z',
+        },
+      ],
+      signals: [
+        {
+          symbol: 'SPY',
+          action: 'buy',
+          price: 500,
+          reason: '均线突破',
+          status: 'submitted',
+          created_at: '2026-11-12T14:42:00Z',
+        },
+      ],
     })
     renderPage()
     expect(await screen.findByText('限价单')).toBeInTheDocument()
@@ -175,7 +324,14 @@ describe('Dashboard unconfigured onboarding', () => {
       positions: null,
       orders: null,
       clock: null,
-      portfolio: { as_of: '2026-12-22T02:00:00Z', source: 'alpaca', paper: true, status: 'unavailable', errors: ['券商未配置'], checks: [] },
+      portfolio: {
+        as_of: '2026-12-22T02:00:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'unavailable',
+        errors: ['券商未配置'],
+        checks: [],
+      },
       engine: {
         status: 'paused',
         operational_status: 'paused',
@@ -190,12 +346,20 @@ describe('Dashboard unconfigured onboarding', () => {
 
     renderPage()
 
-    expect(await screen.findByText('连接券商模拟账户，解锁行情与自动交易')).toBeInTheDocument()
+    expect(
+      await screen.findByText('连接券商模拟账户，解锁行情与自动交易'),
+    ).toBeInTheDocument()
     expect(screen.getByText('1. 连接模拟券商')).toBeInTheDocument()
     expect(screen.getByText('2. 复制策略并回测')).toBeInTheDocument()
     expect(screen.getByText('3. 启用策略并运行')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /配置券商连接/ })).toHaveAttribute('href', '/settings#broker-credentials')
-    expect(screen.getByRole('link', { name: '先浏览策略库' })).toHaveAttribute('href', '/strategies')
+    expect(screen.getByRole('link', { name: /配置券商连接/ })).toHaveAttribute(
+      'href',
+      '/settings#broker-credentials',
+    )
+    expect(screen.getByRole('link', { name: '先浏览策略库' })).toHaveAttribute(
+      'href',
+      '/strategies',
+    )
     expect(screen.queryByText('账户快照暂不可用')).not.toBeInTheDocument()
     expect(screen.queryByText('US$0.00')).not.toBeInTheDocument()
   })
@@ -205,17 +369,51 @@ describe('Dashboard live event stream badge', () => {
   afterEach(cleanup)
 
   const baseDashboard = {
-    connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
-    account: { equity: '100000', last_equity: '100000', buying_power: '200000' },
+    connection: {
+      configured: true,
+      connected: true,
+      state: 'connected',
+      paper: true,
+      feed: 'iex',
+      message: '正常',
+    },
+    account: {
+      equity: '100000',
+      last_equity: '100000',
+      buying_power: '200000',
+    },
     positions: [],
     orders: [],
     clock: { is_open: false },
     portfolio: {
-      as_of: '2026-07-15T01:05:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: false,
-      account: { equity: 100000, last_equity: 100000, cash: 100000, buying_power: 200000, market_value: 0, day_change: 0, day_change_pct: 0, exposure_pct: 0, trading_blocked: false },
-      positions: [], orders: [],
+      as_of: '2026-07-15T01:05:00Z',
+      source: 'alpaca',
+      paper: true,
+      status: 'ok',
+      errors: [],
+      checks: [],
+      market_open: false,
+      account: {
+        equity: 100000,
+        last_equity: 100000,
+        cash: 100000,
+        buying_power: 200000,
+        market_value: 0,
+        day_change: 0,
+        day_change_pct: 0,
+        exposure_pct: 0,
+        trading_blocked: false,
+      },
+      positions: [],
+      orders: [],
     },
-    engine: { status: 'paused', operational_status: 'paused', accepting_new_orders: false, reason: '用户暂停', last_heartbeat: null },
+    engine: {
+      status: 'paused',
+      operational_status: 'paused',
+      accepting_new_orders: false,
+      reason: '用户暂停',
+      last_heartbeat: null,
+    },
     events: [],
     signals: [],
   }
@@ -246,32 +444,89 @@ describe('Dashboard live event stream badge', () => {
 
   it('links fills and signals to performance attribution and strategy editor', async () => {
     api.mockResolvedValue({
-      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
-      account: { equity: '100000' }, positions: [], orders: [], clock: { is_open: true },
-      portfolio: {
-        as_of: '2026-11-12T14:45:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: true,
-        account: { equity: 100000, last_equity: 100000, cash: 100000, buying_power: 200000, market_value: 0, day_change: 0, day_change_pct: 0, exposure_pct: 0, trading_blocked: false },
-        positions: [], orders: [],
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
       },
-      engine: { status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok', last_heartbeat: null },
+      account: { equity: '100000' },
+      positions: [],
+      orders: [],
+      clock: { is_open: true },
+      portfolio: {
+        as_of: '2026-11-12T14:45:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: true,
+        account: {
+          equity: 100000,
+          last_equity: 100000,
+          cash: 100000,
+          buying_power: 200000,
+          market_value: 0,
+          day_change: 0,
+          day_change_pct: 0,
+          exposure_pct: 0,
+          trading_blocked: false,
+        },
+        positions: [],
+        orders: [],
+      },
+      engine: {
+        status: 'running',
+        operational_status: 'active',
+        accepting_new_orders: true,
+        reason: 'ok',
+        last_heartbeat: null,
+      },
       events: [],
-      fills: [{
-        order_id: 'ord-1', strategy_id: 'strat-1', strategy_name: '趋势策略', filled_at: '2026-11-12T14:45:00Z',
-        symbol: 'SPY', side: 'buy', qty: 10, price: 500, kind: 'entry', label: '开仓',
-      }],
-      signals: [{
-        symbol: 'QQQ', strategy_id: 'strat-2', strategy_name: '均线突破', action: 'buy', price: 420,
-        status: 'submitted', reason: '上穿均线', created_at: '2026-11-12T14:40:00Z',
-      }],
+      fills: [
+        {
+          order_id: 'ord-1',
+          strategy_id: 'strat-1',
+          strategy_name: '趋势策略',
+          filled_at: '2026-11-12T14:45:00Z',
+          symbol: 'SPY',
+          side: 'buy',
+          qty: 10,
+          price: 500,
+          kind: 'entry',
+          label: '开仓',
+        },
+      ],
+      signals: [
+        {
+          symbol: 'QQQ',
+          strategy_id: 'strat-2',
+          strategy_name: '均线突破',
+          action: 'buy',
+          price: 420,
+          status: 'submitted',
+          reason: '上穿均线',
+          created_at: '2026-11-12T14:40:00Z',
+        },
+      ],
     })
     renderPage()
     const fillPerfLink = await screen.findByRole('link', { name: '趋势策略' })
-    expect(fillPerfLink).toHaveAttribute('href', '/performance?strategy=strat-1')
+    expect(fillPerfLink).toHaveAttribute(
+      'href',
+      '/performance?strategy=strat-1',
+    )
     const fillEditLink = screen.getByRole('link', { name: '编辑' })
     expect(fillEditLink).toHaveAttribute('href', '/strategies/strat-1')
     const signalStratLink = screen.getByRole('link', { name: '均线突破' })
     expect(signalStratLink).toHaveAttribute('href', '/strategies/strat-2')
     const signalPerfLink = screen.getByRole('link', { name: '绩效' })
-    expect(signalPerfLink).toHaveAttribute('href', '/performance?strategy=strat-2')
+    expect(signalPerfLink).toHaveAttribute(
+      'href',
+      '/performance?strategy=strat-2',
+    )
   })
 })

@@ -5,9 +5,13 @@ import * as timeModule from '../time'
 
 vi.mock('recharts', () => ({
   Area: () => null,
-  AreaChart: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  AreaChart: ({ children }: { children?: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
   CartesianGrid: () => null,
-  ResponsiveContainer: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  ResponsiveContainer: ({ children }: { children?: React.ReactNode }) => (
+    <div>{children}</div>
+  ),
   Tooltip: () => null,
   XAxis: () => null,
   YAxis: () => null,

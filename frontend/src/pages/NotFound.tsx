@@ -14,7 +14,8 @@ export default function NotFound() {
       <p className="eyebrow">404 / NOT FOUND</p>
       <h1 className="not-found-title">页面不存在</h1>
       <p className="error-panel-message">
-        未找到路径 <code>{location.pathname}</code> 对应的控制台页面，链接可能已失效或地址有误。
+        未找到路径 <code>{location.pathname}</code>{' '}
+        对应的控制台页面，链接可能已失效或地址有误。
       </p>
       <div className="error-panel-actions">
         <Link to="/">

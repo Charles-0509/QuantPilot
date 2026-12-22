@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BacktestPriceChart from './BacktestPriceChart'
 import type { ChartFocus } from './backtestChartUtils'
@@ -40,7 +46,9 @@ vi.mock('lightweight-charts', () => ({
       setData: chartMocks.setDataVolume,
     }),
     priceScale: () => ({ applyOptions: vi.fn() }),
-    timeScale: () => ({ setVisibleLogicalRange: chartMocks.setVisibleLogicalRange }),
+    timeScale: () => ({
+      setVisibleLogicalRange: chartMocks.setVisibleLogicalRange,
+    }),
     subscribeCrosshairMove: vi.fn(),
     applyOptions: chartMocks.applyOptions,
     remove: chartMocks.remove,
@@ -65,7 +73,9 @@ function sampleBars() {
 }
 
 function wrap(ui: React.ReactElement) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
 }
 
@@ -143,7 +153,9 @@ describe('BacktestPriceChart', () => {
       reason: '止盈',
     }
     const onSelectSymbol = vi.fn()
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
 
     const { rerender } = render(
       <QueryClientProvider client={client}>
@@ -175,7 +187,8 @@ describe('BacktestPriceChart', () => {
         expect.objectContaining({ text: '止盈 186.50' }),
       ]),
     )
-    const rangeCallsBeforeToggle = chartMocks.setVisibleLogicalRange.mock.calls.length
+    const rangeCallsBeforeToggle =
+      chartMocks.setVisibleLogicalRange.mock.calls.length
     expect(rangeCallsBeforeToggle).toBe(1)
 
     // Toggle rejected signal markers on: markers update, zoom range is NOT reset
@@ -202,7 +215,9 @@ describe('BacktestPriceChart', () => {
         expect.arrayContaining([expect.objectContaining({ text: '风控拒绝' })]),
       )
     })
-    expect(chartMocks.setVisibleLogicalRange).toHaveBeenCalledTimes(rangeCallsBeforeToggle)
+    expect(chartMocks.setVisibleLogicalRange).toHaveBeenCalledTimes(
+      rangeCallsBeforeToggle,
+    )
 
     // Switching symbol tab invokes callback
     fireEvent.click(screen.getByRole('tab', { name: 'AAPL' }))

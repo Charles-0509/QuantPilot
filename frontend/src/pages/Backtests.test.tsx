@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Backtests from './Backtests'
@@ -12,7 +18,9 @@ vi.mock('../api', () => ({
   money: (value: unknown) => `$${value}`,
   number: (value: unknown) => String(value ?? 0),
 }))
-vi.mock('../components/EquityChart', () => ({ default: () => <div>equity-chart</div> }))
+vi.mock('../components/EquityChart', () => ({
+  default: () => <div>equity-chart</div>,
+}))
 
 const strategy = {
   id: 'strategy-1',
@@ -34,8 +42,20 @@ const strategy = {
     schedule: { session: 'regular', weekdays: [0, 1, 2, 3, 4] },
     entry: { type: 'group', op: 'AND', children: [] },
     exit: { type: 'group', op: 'AND', children: [] },
-    position: { mode: 'percent_equity', value: 10, allow_pyramiding: false, max_additions: 1 },
-    order: { type: 'market', limit_offset_bps: 10, time_in_force: 'day', stop_loss: null, take_profit: null, trailing_stop: null },
+    position: {
+      mode: 'percent_equity',
+      value: 10,
+      allow_pyramiding: false,
+      max_additions: 1,
+    },
+    order: {
+      type: 'market',
+      limit_offset_bps: 10,
+      time_in_force: 'day',
+      stop_loss: null,
+      take_profit: null,
+      trailing_stop: null,
+    },
     risk: { max_symbol_pct: 10, max_positions: 8, cooldown_bars: 1 },
   },
 }
@@ -46,7 +66,9 @@ function LocationSpy() {
 }
 
 function renderPage(url = '/backtests') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={client}>
@@ -61,11 +83,34 @@ const completedRun = {
   id: 'run-done',
   strategy_id: 'strategy-1',
   status: 'completed',
-  parameters: { symbols: ['SPY'], benchmark: 'SPY', data_feed: 'sip', strategy_version: 1, dataset_sha256: 'abc123' },
-  metrics: { total_return_pct: 18.42, max_drawdown_pct: -6.15, sharpe: 1.64, win_rate_pct: 62.5, cagr_pct: 18.42 },
+  parameters: {
+    symbols: ['SPY'],
+    benchmark: 'SPY',
+    data_feed: 'sip',
+    strategy_version: 1,
+    dataset_sha256: 'abc123',
+  },
+  metrics: {
+    total_return_pct: 18.42,
+    max_drawdown_pct: -6.15,
+    sharpe: 1.64,
+    win_rate_pct: 62.5,
+    cagr_pct: 18.42,
+  },
   equity_curve: [{ timestamp: '2026-01-01T00:00:00Z', equity: 100000 }],
   benchmark_curve: [{ timestamp: '2026-01-01T00:00:00Z', equity: 100000 }],
-  trades: [{ symbol: 'SPY', entry_time: '2026-01-02T00:00:00Z', exit_time: '2026-01-05T00:00:00Z', qty: 10, entry_price: 500, exit_price: 510, pnl: 100, reason: 'signal' }],
+  trades: [
+    {
+      symbol: 'SPY',
+      entry_time: '2026-01-02T00:00:00Z',
+      exit_time: '2026-01-05T00:00:00Z',
+      qty: 10,
+      entry_price: 500,
+      exit_price: 510,
+      pnl: 100,
+      reason: 'signal',
+    },
+  ],
   decisions: [],
   error: null,
   created_at: '2026-07-10T00:00:00Z',
@@ -81,12 +126,30 @@ describe('Backtests', () => {
       if (path === '/api/research/studies') return Promise.resolve([])
       if (path === '/api/backtests' && init?.method === 'POST') {
         return Promise.resolve({
-          id: 'run-1', strategy_id: 'strategy-1', status: 'queued', parameters: JSON.parse(String(init.body)), metrics: {}, error: null,
-          created_at: '2026-07-10T00:00:00Z', completed_at: null,
+          id: 'run-1',
+          strategy_id: 'strategy-1',
+          status: 'queued',
+          parameters: JSON.parse(String(init.body)),
+          metrics: {},
+          error: null,
+          created_at: '2026-07-10T00:00:00Z',
+          completed_at: null,
         })
       }
       if (path === '/api/backtests/run-1') {
-        return Promise.resolve({ id: 'run-1', strategy_id: 'strategy-1', status: 'queued', parameters: { symbols: ['GOOGL'], benchmark: 'QQQ' }, metrics: {}, equity_curve: [], benchmark_curve: [], trades: [], error: null, created_at: '2026-07-10T00:00:00Z', completed_at: null })
+        return Promise.resolve({
+          id: 'run-1',
+          strategy_id: 'strategy-1',
+          status: 'queued',
+          parameters: { symbols: ['GOOGL'], benchmark: 'QQQ' },
+          metrics: {},
+          equity_curve: [],
+          benchmark_curve: [],
+          trades: [],
+          error: null,
+          created_at: '2026-07-10T00:00:00Z',
+          completed_at: null,
+        })
       }
       if (path === '/api/backtests/run-done') {
         return Promise.resolve(completedRun)
@@ -102,14 +165,29 @@ describe('Backtests', () => {
 
   it('submits an overridden stock and selectable ETF benchmark', async () => {
     renderPage()
-    expect(await screen.findByRole('heading', { name: '回测实验室' })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByLabelText('回测标的')).toHaveValue('SPY'))
-    fireEvent.change(screen.getByLabelText('回测标的'), { target: { value: 'GOOGL' } })
-    fireEvent.change(screen.getByLabelText('对比基准'), { target: { value: 'QQQ' } })
+    expect(
+      await screen.findByRole('heading', { name: '回测实验室' }),
+    ).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByLabelText('回测标的')).toHaveValue('SPY'),
+    )
+    fireEvent.change(screen.getByLabelText('回测标的'), {
+      target: { value: 'GOOGL' },
+    })
+    fireEvent.change(screen.getByLabelText('对比基准'), {
+      target: { value: 'QQQ' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '运行回测' }))
 
-    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/backtests', expect.objectContaining({ method: 'POST' })))
-    const call = api.mock.calls.find(([path, init]) => path === '/api/backtests' && init?.method === 'POST')
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/backtests',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
+    const call = api.mock.calls.find(
+      ([path, init]) => path === '/api/backtests' && init?.method === 'POST',
+    )
     const payload = JSON.parse(call?.[1]?.body as string)
     expect(payload.symbols).toEqual(['GOOGL'])
     expect(payload.benchmark).toBe('QQQ')
@@ -117,45 +195,73 @@ describe('Backtests', () => {
 
   it('quick backtest selects the linked strategy instead of the first strategy', async () => {
     const original = api.getMockImplementation()!
-    api.mockImplementation((path: string, init?: RequestInit) => path === '/api/strategies'
-      ? Promise.resolve([strategy, { ...strategy, id: 'strategy-2', name: '第二策略', definition: { ...strategy.definition, symbols: ['AAPL', 'MSFT'] } }])
-      : original(path, init))
+    api.mockImplementation((path: string, init?: RequestInit) =>
+      path === '/api/strategies'
+        ? Promise.resolve([
+            strategy,
+            {
+              ...strategy,
+              id: 'strategy-2',
+              name: '第二策略',
+              definition: { ...strategy.definition, symbols: ['AAPL', 'MSFT'] },
+            },
+          ])
+        : original(path, init),
+    )
     renderPage('/backtests?strategy=strategy-2')
-    await waitFor(() => expect(screen.getByLabelText('选择策略')).toHaveValue('strategy-2'))
+    await waitFor(() =>
+      expect(screen.getByLabelText('选择策略')).toHaveValue('strategy-2'),
+    )
     expect(screen.getByLabelText('回测标的')).toHaveValue('AAPL, MSFT')
   })
 
   it('accepts an explicit quick-backtest symbol override', async () => {
     renderPage('/backtests?strategy=strategy-1&symbol=QQQ')
-    await waitFor(() => expect(screen.getByLabelText('回测标的')).toHaveValue('QQQ'))
+    await waitFor(() =>
+      expect(screen.getByLabelText('回测标的')).toHaveValue('QQQ'),
+    )
   })
 
   it('displays retryable ErrorPanel when backtest detail query fails instead of Empty', async () => {
-    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
     let detailCalls = 0
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/strategies') return Promise.resolve([strategy])
       if (path === '/api/backtests' && !init) {
-        return Promise.resolve([{
-          id: 'run-err',
-          strategy_id: 'strategy-1',
-          status: 'completed',
-          parameters: { symbols: ['SPY'], benchmark: 'SPY' },
-          metrics: { total_return_pct: 5 },
-          error: null,
-          created_at: '2026-07-10T00:00:00Z',
-          completed_at: '2026-07-10T00:01:00Z',
-        }])
+        return Promise.resolve([
+          {
+            id: 'run-err',
+            strategy_id: 'strategy-1',
+            status: 'completed',
+            parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+            metrics: { total_return_pct: 5 },
+            error: null,
+            created_at: '2026-07-10T00:00:00Z',
+            completed_at: '2026-07-10T00:01:00Z',
+          },
+        ])
       }
       if (path === '/api/backtests/run-err') {
         detailCalls += 1
-        if (detailCalls === 1) return Promise.reject(new Error('回测详情接口 500'))
+        if (detailCalls === 1)
+          return Promise.reject(new Error('回测详情接口 500'))
         return Promise.resolve({
           id: 'run-err',
           strategy_id: 'strategy-1',
           status: 'completed',
           parameters: { symbols: ['SPY'], benchmark: 'SPY' },
-          metrics: { total_return_pct: 5, max_drawdown_pct: -2, win_rate_pct: 60 },
+          metrics: {
+            total_return_pct: 5,
+            max_drawdown_pct: -2,
+            win_rate_pct: 60,
+          },
           equity_curve: [],
           benchmark_curve: [],
           trades: [],
@@ -179,9 +285,15 @@ describe('Backtests', () => {
 
   it('mounts only single backtest by default, collapses advanced params, and preserves query params across tab switches', async () => {
     renderPage('/backtests?strategy=strategy-1&symbol=QQQ')
-    expect(await screen.findByRole('tab', { name: '单次回测' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.queryByRole('heading', { name: '样本外检验' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '最近回测' })).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('tab', { name: '单次回测' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      screen.queryByRole('heading', { name: '样本外检验' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: '最近回测' }),
+    ).not.toBeInTheDocument()
     expect(screen.queryByLabelText('行情数据')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /高级参数/ }))
@@ -189,49 +301,79 @@ describe('Backtests', () => {
     expect(screen.getByLabelText('初始资金')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: '样本外研究' }))
-    expect(await screen.findByRole('heading', { name: '样本外检验' })).toBeInTheDocument()
-    expect(screen.getByTestId('location-search').textContent).toContain('strategy=strategy-1')
-    expect(screen.getByTestId('location-search').textContent).toContain('symbol=QQQ')
-    expect(screen.getByTestId('location-search').textContent).toContain('tab=research')
+    expect(
+      await screen.findByRole('heading', { name: '样本外检验' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('location-search').textContent).toContain(
+      'strategy=strategy-1',
+    )
+    expect(screen.getByTestId('location-search').textContent).toContain(
+      'symbol=QQQ',
+    )
+    expect(screen.getByTestId('location-search').textContent).toContain(
+      'tab=research',
+    )
   })
 
   it('selects a run from history tab, switches to run tab, and switches inner result tabs', async () => {
     const original = api.getMockImplementation()!
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/backtests' && !init) return Promise.resolve([completedRun])
+      if (path === '/api/backtests' && !init)
+        return Promise.resolve([completedRun])
       return original(path, init)
     })
 
     renderPage('/backtests?tab=history')
-    expect(await screen.findByRole('heading', { name: '最近回测' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '配置回测任务' })).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '最近回测' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('heading', { name: '配置回测任务' }),
+    ).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /双均线趋势/ }))
-    expect(await screen.findByRole('heading', { name: '配置回测任务' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '配置回测任务' }),
+    ).toBeInTheDocument()
     expect(screen.getByTestId('location-search').textContent).toBe('?tab=run')
     expect(await screen.findByText('equity-chart')).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: '绩效与情景' }))
-    expect(await screen.findByRole('heading', { name: '完整绩效指标' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '完整绩效指标' }),
+    ).toBeInTheDocument()
     expect(screen.queryByText('equity-chart')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('tab', { name: /交易与决策/ }))
-    expect(await screen.findByRole('heading', { name: '交易明细' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '交易明细' }),
+    ).toBeInTheDocument()
   })
 
   it('falls back cleanly to run tab on unknown tab query value', async () => {
     renderPage('/backtests?tab=unknown-tab')
-    expect(await screen.findByRole('tab', { name: '单次回测' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('heading', { name: '配置回测任务' })).toBeInTheDocument()
+    expect(
+      await screen.findByRole('tab', { name: '单次回测' }),
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(
+      screen.getByRole('heading', { name: '配置回测任务' }),
+    ).toBeInTheDocument()
   })
 
   it('pre-fills symbol from ?symbol= even when ?strategy= is absent', async () => {
     renderPage('/backtests?symbol=nvda')
-    await waitFor(() => expect(screen.getByLabelText('回测标的')).toHaveValue('NVDA'))
+    await waitFor(() =>
+      expect(screen.getByLabelText('回测标的')).toHaveValue('NVDA'),
+    )
   })
 
   it('syncs the active strategy selector with ResearchPanel', async () => {
-    const second = { ...strategy, id: 'strategy-2', name: '第二策略', definition: { ...strategy.definition, symbols: ['AAPL'] } }
+    const second = {
+      ...strategy,
+      id: 'strategy-2',
+      name: '第二策略',
+      definition: { ...strategy.definition, symbols: ['AAPL'] },
+    }
     api.mockImplementation((path: string) => {
       if (path === '/api/strategies') return Promise.resolve([strategy, second])
       if (path === '/api/backtests') return Promise.resolve([])
@@ -239,31 +381,65 @@ describe('Backtests', () => {
       return Promise.resolve([])
     })
     renderPage('/backtests')
-    await waitFor(() => expect(screen.getByLabelText('选择策略')).toHaveValue('strategy-1'))
-    fireEvent.change(screen.getByLabelText('选择策略'), { target: { value: 'strategy-2' } })
+    await waitFor(() =>
+      expect(screen.getByLabelText('选择策略')).toHaveValue('strategy-1'),
+    )
+    fireEvent.change(screen.getByLabelText('选择策略'), {
+      target: { value: 'strategy-2' },
+    })
     fireEvent.click(screen.getByRole('tab', { name: '样本外研究' }))
-    await waitFor(() => expect(screen.getByLabelText('研究策略')).toHaveValue('strategy-2'))
+    await waitFor(() =>
+      expect(screen.getByLabelText('研究策略')).toHaveValue('strategy-2'),
+    )
     expect(screen.getByText(/已同步当前策略：第二策略/)).toBeInTheDocument()
   })
 
   it('shows completed backtest handoff bar with edit, inline enable, trading, and research links for custom strategies', async () => {
     let enabled = false
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/strategies') return Promise.resolve([{ ...strategy, enabled }])
-      if (path === '/api/backtests') return Promise.resolve([{
-        id: 'run-done', strategy_id: 'strategy-1', status: 'completed',
-        parameters: { symbols: ['SPY'], benchmark: 'SPY' },
-        metrics: { total_return_pct: 18.42, max_drawdown_pct: -5.18, sharpe: 1.84, win_rate_pct: 61.5 },
-        error: null, created_at: '2026-07-10T00:00:00Z', completed_at: '2026-07-10T00:01:00Z',
-      }])
-      if (path === '/api/backtests/run-done') return Promise.resolve({
-        id: 'run-done', strategy_id: 'strategy-1', status: 'completed',
-        parameters: { symbols: ['SPY'], benchmark: 'SPY' },
-        metrics: { total_return_pct: 18.42, max_drawdown_pct: -5.18, sharpe: 1.84, win_rate_pct: 61.5 },
-        equity_curve: [], benchmark_curve: [], trades: [], error: null,
-        created_at: '2026-07-10T00:00:00Z', completed_at: '2026-07-10T00:01:00Z',
-      })
-      if (path === '/api/strategies/strategy-1/enable' && init?.method === 'POST') {
+      if (path === '/api/strategies')
+        return Promise.resolve([{ ...strategy, enabled }])
+      if (path === '/api/backtests')
+        return Promise.resolve([
+          {
+            id: 'run-done',
+            strategy_id: 'strategy-1',
+            status: 'completed',
+            parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+            metrics: {
+              total_return_pct: 18.42,
+              max_drawdown_pct: -5.18,
+              sharpe: 1.84,
+              win_rate_pct: 61.5,
+            },
+            error: null,
+            created_at: '2026-07-10T00:00:00Z',
+            completed_at: '2026-07-10T00:01:00Z',
+          },
+        ])
+      if (path === '/api/backtests/run-done')
+        return Promise.resolve({
+          id: 'run-done',
+          strategy_id: 'strategy-1',
+          status: 'completed',
+          parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+          metrics: {
+            total_return_pct: 18.42,
+            max_drawdown_pct: -5.18,
+            sharpe: 1.84,
+            win_rate_pct: 61.5,
+          },
+          equity_curve: [],
+          benchmark_curve: [],
+          trades: [],
+          error: null,
+          created_at: '2026-07-10T00:00:00Z',
+          completed_at: '2026-07-10T00:01:00Z',
+        })
+      if (
+        path === '/api/strategies/strategy-1/enable' &&
+        init?.method === 'POST'
+      ) {
         enabled = true
         return Promise.resolve({ ...strategy, enabled: true })
       }
@@ -272,13 +448,30 @@ describe('Backtests', () => {
     })
 
     renderPage('/backtests')
-    expect(await screen.findByText('下一步操作 · 双均线趋势')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /编辑策略/ })).toHaveAttribute('href', '/strategies/strategy-1')
-    expect(screen.getByRole('link', { name: /前往自动交易/ })).toHaveAttribute('href', '/trading?strategy=strategy-1')
-    expect(screen.getByRole('link', { name: /跳到样本外检验/ })).toHaveAttribute('href', '#oos-section')
+    expect(
+      await screen.findByText('下一步操作 · 双均线趋势'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /编辑策略/ })).toHaveAttribute(
+      'href',
+      '/strategies/strategy-1',
+    )
+    expect(screen.getByRole('link', { name: /前往自动交易/ })).toHaveAttribute(
+      'href',
+      '/trading?strategy=strategy-1',
+    )
+    expect(
+      screen.getByRole('link', { name: /跳到样本外检验/ }),
+    ).toHaveAttribute('href', '#oos-section')
 
     fireEvent.click(screen.getByRole('button', { name: /启用模拟交易/ }))
-    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/strategies/strategy-1/enable', expect.objectContaining({ method: 'POST' })))
-    expect(await screen.findByRole('button', { name: /停止模拟交易/ })).toBeInTheDocument()
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/strategies/strategy-1/enable',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
+    expect(
+      await screen.findByRole('button', { name: /停止模拟交易/ }),
+    ).toBeInTheDocument()
   })
 })

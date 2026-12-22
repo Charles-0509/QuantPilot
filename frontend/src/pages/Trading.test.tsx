@@ -12,8 +12,16 @@ vi.mock('../api', () => ({
 }))
 
 function renderPage(url = '/trading') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}><Trading /></QueryClientProvider></MemoryRouter>)
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <QueryClientProvider client={client}>
+        <Trading />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
 }
 
 describe('Trading operational status', () => {
@@ -24,27 +32,34 @@ describe('Trading operational status', () => {
 
   it('shows enabled strategies as waiting and exposes an orders error while the engine is degraded', async () => {
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({
-        status: 'running',
-        operational_status: 'degraded',
-        accepting_new_orders: false,
-        reason: 'Alpaca 连接不稳定，正在自动重试',
-        last_heartbeat: '2026-07-15T01:05:00Z',
-      })
-      if (path === '/api/strategies') return Promise.resolve([{
-        id: 'strategy-1',
-        name: '测试策略',
-        enabled: true,
-        definition: { symbols: ['SPY'], timeframe: '15Min' },
-      }])
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          operational_status: 'degraded',
+          accepting_new_orders: false,
+          reason: 'Alpaca 连接不稳定，正在自动重试',
+          last_heartbeat: '2026-07-15T01:05:00Z',
+        })
+      if (path === '/api/strategies')
+        return Promise.resolve([
+          {
+            id: 'strategy-1',
+            name: '测试策略',
+            enabled: true,
+            definition: { symbols: ['SPY'], timeframe: '15Min' },
+          },
+        ])
       if (path.startsWith('/api/signals')) return Promise.resolve([])
-      if (path.startsWith('/api/portfolio')) return Promise.reject(new Error('暂时无法确认开放订单'))
+      if (path.startsWith('/api/portfolio'))
+        return Promise.reject(new Error('暂时无法确认开放订单'))
       return Promise.resolve({})
     })
 
     renderPage()
 
-    expect(await screen.findByText('引擎已开启 · 连接不稳定')).toBeInTheDocument()
+    expect(
+      await screen.findByText('引擎已开启 · 连接不稳定'),
+    ).toBeInTheDocument()
     expect(screen.getByText('策略反应堆等待连接稳定')).toBeInTheDocument()
     expect(screen.getByText('已启用 · 等待中')).toBeInTheDocument()
     expect(screen.getByText('SPY / 15分钟')).toBeInTheDocument()
@@ -55,9 +70,25 @@ describe('Trading operational status', () => {
 
   it('shows the actual partial fill instead of only submitted status', async () => {
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'paused', operational_status: 'paused', reason: '执行安全隔离' })
-      if (path.startsWith('/api/signals')) return Promise.resolve([{ id: 's', symbol: 'SPY', action: 'buy', price: 100,
-        status: 'submitted', execution_status: 'partially_filled_canceled', filled_qty: 12, reason: '突破' }])
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: '执行安全隔离',
+        })
+      if (path.startsWith('/api/signals'))
+        return Promise.resolve([
+          {
+            id: 's',
+            symbol: 'SPY',
+            action: 'buy',
+            price: 100,
+            status: 'submitted',
+            execution_status: 'partially_filled_canceled',
+            filled_qty: 12,
+            reason: '突破',
+          },
+        ])
       return Promise.resolve([])
     })
     renderPage()
@@ -69,38 +100,51 @@ describe('Trading operational status', () => {
     let strategyCalls = 0
     let signalCalls = 0
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'running', reason: '正常' })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          operational_status: 'running',
+          reason: '正常',
+        })
       if (path === '/api/strategies') {
         strategyCalls += 1
-        if (strategyCalls === 1) return Promise.reject(new Error('策略接口 500'))
-        return Promise.resolve([{
-          id: 'strategy-1',
-          name: '恢复后的策略',
-          enabled: true,
-          is_template: false,
-          definition: { symbols: ['SPY'], timeframe: '15Min' },
-        }])
+        if (strategyCalls === 1)
+          return Promise.reject(new Error('策略接口 500'))
+        return Promise.resolve([
+          {
+            id: 'strategy-1',
+            name: '恢复后的策略',
+            enabled: true,
+            is_template: false,
+            definition: { symbols: ['SPY'], timeframe: '15Min' },
+          },
+        ])
       }
       if (path.startsWith('/api/signals')) {
         signalCalls += 1
         if (signalCalls === 1) return Promise.reject(new Error('信号接口 500'))
-        return Promise.resolve([{
-          id: 'sig-1',
-          symbol: 'QQQ',
-          action: 'buy',
-          price: 450,
-          status: 'filled',
-          filled_qty: 5,
-          reason: '突破',
-        }])
+        return Promise.resolve([
+          {
+            id: 'sig-1',
+            symbol: 'QQQ',
+            action: 'buy',
+            price: 450,
+            status: 'filled',
+            filled_qty: 5,
+            reason: '突破',
+          },
+        ])
       }
-      if (path.startsWith('/api/portfolio')) return Promise.resolve({ positions: [], open_orders: [] })
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({ positions: [], open_orders: [] })
       return Promise.resolve([])
     })
 
     renderPage()
 
-    expect(await screen.findByText('暂时无法加载已启用策略')).toBeInTheDocument()
+    expect(
+      await screen.findByText('暂时无法加载已启用策略'),
+    ).toBeInTheDocument()
     expect(screen.getByText('暂时无法加载信号记录')).toBeInTheDocument()
     expect(screen.queryByText('没有启用策略')).not.toBeInTheDocument()
     expect(screen.queryByText('尚无信号记录')).not.toBeInTheDocument()
@@ -115,13 +159,34 @@ describe('Trading operational status', () => {
 
   it('links enabled strategies to editor and performance, and empty state to strategies library', async () => {
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok' })
-      if (path === '/api/strategies') return Promise.resolve([{
-        id: 'strategy-1', name: '测试策略', enabled: true, is_template: false,
-        definition: { symbols: ['SPY'], timeframe: '15Min' },
-      }])
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          operational_status: 'active',
+          accepting_new_orders: true,
+          reason: 'ok',
+        })
+      if (path === '/api/strategies')
+        return Promise.resolve([
+          {
+            id: 'strategy-1',
+            name: '测试策略',
+            enabled: true,
+            is_template: false,
+            definition: { symbols: ['SPY'], timeframe: '15Min' },
+          },
+        ])
       if (path.startsWith('/api/signals')) return Promise.resolve([])
-      if (path.startsWith('/api/portfolio')) return Promise.resolve({ status: 'ok', as_of: 'now', source: 'alpaca', paper: true, errors: [], checks: [], orders: [] })
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({
+          status: 'ok',
+          as_of: 'now',
+          source: 'alpaca',
+          paper: true,
+          errors: [],
+          checks: [],
+          orders: [],
+        })
       return Promise.resolve([])
     })
     renderPage('/trading?strategy=strategy-1')
@@ -132,7 +197,12 @@ describe('Trading operational status', () => {
 
     cleanup()
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'paused', operational_status: 'paused', reason: 'ok' })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: 'ok',
+        })
       if (path === '/api/strategies') return Promise.resolve([])
       return Promise.resolve([])
     })

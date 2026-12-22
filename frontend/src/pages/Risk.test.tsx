@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -35,7 +41,9 @@ function LocationSpy() {
 }
 
 function renderRisk(url = '/risk') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return {
     client,
     ...render(
@@ -65,49 +73,114 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     ['disabled', 'info-callout', '未启用'],
     ['paused', 'warning-callout', '已暂停'],
     ['cooldown', 'warning-callout', '冷却中'],
-  ] as const)('renders cash sweep %s state with %s and localized order status', async (state, expectedClass, expectedLabel) => {
-    api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'running', broker: 'alpaca', paper: true, control_context: 'ctx-1' })
-      if (path === '/api/portfolio') return Promise.resolve({ status: 'ok', source: 'alpaca', paper: true, as_of: '2026-12-21T00:00:00Z', errors: [], checks: [], account: { equity: 100000 } })
-      if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
-      if (path === '/api/cash-sweep/status') return Promise.resolve({
-        state,
-        reason: '状态说明',
-        until: null,
-        last_rotation_at: null,
-        min_trade_usd: 1000,
-        recent_orders: [{ reference: 'ref-1', created_at: '2026-12-21T00:00:00Z', symbol: 'SGOV', side: 'buy', qty: 10, filled_qty: 10, status: 'filled', reason: null }],
+  ] as const)(
+    'renders cash sweep %s state with %s and localized order status',
+    async (state, expectedClass, expectedLabel) => {
+      api.mockImplementation((path: string) => {
+        if (path === '/api/engine')
+          return Promise.resolve({
+            status: 'running',
+            broker: 'alpaca',
+            paper: true,
+            control_context: 'ctx-1',
+          })
+        if (path === '/api/portfolio')
+          return Promise.resolve({
+            status: 'ok',
+            source: 'alpaca',
+            paper: true,
+            as_of: '2026-12-21T00:00:00Z',
+            errors: [],
+            checks: [],
+            account: { equity: 100000 },
+          })
+        if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
+        if (path === '/api/cash-sweep/status')
+          return Promise.resolve({
+            state,
+            reason: '状态说明',
+            until: null,
+            last_rotation_at: null,
+            min_trade_usd: 1000,
+            recent_orders: [
+              {
+                reference: 'ref-1',
+                created_at: '2026-12-21T00:00:00Z',
+                symbol: 'SGOV',
+                side: 'buy',
+                qty: 10,
+                filled_qty: 10,
+                status: 'filled',
+                reason: null,
+              },
+            ],
+          })
+        return Promise.resolve([])
       })
-      return Promise.resolve([])
-    })
 
-    renderRisk('/risk?tab=cash')
+      renderRisk('/risk?tab=cash')
 
-    const toggle = await screen.findByRole('switch', { name: '启用自动现金管理' })
-    expect(toggle).toHaveAttribute('aria-checked', 'true')
+      const toggle = await screen.findByRole('switch', {
+        name: '启用自动现金管理',
+      })
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
 
-    const statusLabel = await screen.findByText(`当前执行状态：${expectedLabel}`)
-    expect(statusLabel.closest('div')).toHaveClass(expectedClass)
+      const statusLabel = await screen.findByText(
+        `当前执行状态：${expectedLabel}`,
+      )
+      expect(statusLabel.closest('div')).toHaveClass(expectedClass)
 
-    const explanatory = screen.getByText(/冷却结束后，系统按可用现金和风控上限计算买入量/)
-    expect(explanatory).toHaveClass('info-callout')
+      const explanatory = screen.getByText(
+        /冷却结束后，系统按可用现金和风控上限计算买入量/,
+      )
+      expect(explanatory).toHaveClass('info-callout')
 
-    expect(screen.getByText(/SGOV 买入 10 \/ 10 股 · 已成交/)).toBeInTheDocument()
-  })
+      expect(
+        screen.getByText(/SGOV 买入 10 \/ 10 股 · 已成交/),
+      ).toBeInTheDocument()
+    },
+  )
 
   it('displays clean error messages without raw Error: prefix on save failure', async () => {
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/risk-settings' && init?.method === 'PUT') return Promise.reject(new Error('风控参数超出允许范围'))
+      if (path === '/api/risk-settings' && init?.method === 'PUT')
+        return Promise.reject(new Error('风控参数超出允许范围'))
       if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
-      if (path === '/api/engine') return Promise.resolve({ status: 'paused', broker: 'alpaca', paper: true, control_context: 'ctx-1' })
-      if (path === '/api/portfolio') return Promise.resolve({ status: 'ok', source: 'alpaca', paper: true, as_of: '2026-12-21T00:00:00Z', errors: [], checks: [], account: { equity: 100000 } })
-      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '已关闭', until: null, last_rotation_at: null, min_trade_usd: 1000 })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'ctx-1',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          status: 'ok',
+          source: 'alpaca',
+          paper: true,
+          as_of: '2026-12-21T00:00:00Z',
+          errors: [],
+          checks: [],
+          account: { equity: 100000 },
+        })
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({
+          state: 'disabled',
+          reason: '已关闭',
+          until: null,
+          last_rotation_at: null,
+          min_trade_usd: 1000,
+        })
       return Promise.resolve([])
     })
 
     renderRisk('/risk')
     fireEvent.click(await screen.findByRole('button', { name: '保存风控参数' }))
-    await waitFor(() => expect(screen.getAllByText('风控参数超出允许范围').length).toBeGreaterThan(0))
+    await waitFor(() =>
+      expect(
+        screen.getAllByText('风控参数超出允许范围').length,
+      ).toBeGreaterThan(0),
+    )
     expect(screen.queryByText(/^Error:/)).not.toBeInTheDocument()
   })
 
@@ -116,15 +189,35 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     let resolveSave: ((value: unknown) => void) | undefined
 
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'running', broker: 'alpaca', paper: true, control_context: 'ctx-1' })
-      if (path === '/api/portfolio') return Promise.resolve({ equity: 100000, cash: 50000, positions: [], open_orders: [] })
-      if (path === '/api/risk-settings' && !init) return Promise.resolve({ ...baseRisk, max_symbol_pct: serverMaxSymbol })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'ctx-1',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          equity: 100000,
+          cash: 50000,
+          positions: [],
+          open_orders: [],
+        })
+      if (path === '/api/risk-settings' && !init)
+        return Promise.resolve({ ...baseRisk, max_symbol_pct: serverMaxSymbol })
       if (path === '/api/risk-settings' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body))
         serverMaxSymbol = body.max_symbol_pct
-        return new Promise((resolve) => { resolveSave = resolve })
+        return new Promise((resolve) => {
+          resolveSave = resolve
+        })
       }
-      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '未启用', recent_orders: [] })
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({
+          state: 'disabled',
+          reason: '未启用',
+          recent_orders: [],
+        })
       return Promise.resolve([])
     })
 
@@ -140,36 +233,83 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     expect(screen.getByLabelText('单只股票最大仓位 %')).toHaveValue(35)
 
     fireEvent.click(screen.getByRole('button', { name: '保存风控参数' }))
-    expect(await screen.findByRole('button', { name: '正在保存...' })).toBeDisabled()
+    expect(
+      await screen.findByRole('button', { name: '正在保存...' }),
+    ).toBeDisabled()
 
     resolveSave?.({ ...baseRisk, max_symbol_pct: 35 })
-    await waitFor(() => expect(screen.getAllByText('全局风控参数已保存').length).toBeGreaterThan(0))
+    await waitFor(() =>
+      expect(screen.getAllByText('全局风控参数已保存').length).toBeGreaterThan(
+        0,
+      ),
+    )
   })
 
   it('hides cash management tab on IBKR accounts and falls back to limits if ?tab=cash is requested', async () => {
     api.mockImplementation((path: string) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'paused', broker: 'ibkr', paper: true, control_context: 'ibkr-ctx' })
-      if (path === '/api/risk-settings') return Promise.resolve({ ...baseRisk, cash_sweep_enabled: false })
-      if (path === '/api/portfolio') return Promise.resolve({ as_of: '2026-12-21T00:00:00Z', source: 'ibkr', paper: true, status: 'ok', errors: [], checks: [] })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          broker: 'ibkr',
+          paper: true,
+          control_context: 'ibkr-ctx',
+        })
+      if (path === '/api/risk-settings')
+        return Promise.resolve({ ...baseRisk, cash_sweep_enabled: false })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          as_of: '2026-12-21T00:00:00Z',
+          source: 'ibkr',
+          paper: true,
+          status: 'ok',
+          errors: [],
+          checks: [],
+        })
       return Promise.resolve([])
     })
 
     renderRisk('/risk?tab=cash')
-    expect(await screen.findByRole('heading', { name: '全局风险参数' })).toBeInTheDocument()
-    expect(screen.queryByRole('tab', { name: '现金管理' })).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('heading', { name: '全局风险参数' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('tab', { name: '现金管理' }),
+    ).not.toBeInTheDocument()
   })
 
   it('scopes global risk limit saves so unsaved cash sweep edits are never submitted', async () => {
     let serverSettings = { ...baseRisk, cash_sweep_enabled: false }
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/engine') return Promise.resolve({ status: 'paused', broker: 'alpaca', paper: true, control_context: 'alpaca-ctx' })
-      if (path === '/api/risk-settings' && !init) return Promise.resolve(serverSettings)
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'alpaca-ctx',
+        })
+      if (path === '/api/risk-settings' && !init)
+        return Promise.resolve(serverSettings)
       if (path === '/api/risk-settings' && init?.method === 'PUT') {
         serverSettings = JSON.parse(String(init.body))
         return Promise.resolve(serverSettings)
       }
-      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '未启用', until: null, last_rotation_at: null, min_trade_usd: 500 })
-      if (path === '/api/portfolio') return Promise.resolve({ as_of: '2026-12-21T00:00:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [] })
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({
+          state: 'disabled',
+          reason: '未启用',
+          until: null,
+          last_rotation_at: null,
+          min_trade_usd: 500,
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          as_of: '2026-12-21T00:00:00Z',
+          source: 'alpaca',
+          paper: true,
+          status: 'ok',
+          errors: [],
+          checks: [],
+        })
       return Promise.resolve([])
     })
 
@@ -177,17 +317,30 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     fireEvent.click(await screen.findByRole('tab', { name: '现金管理' }))
     expect(screen.getByTestId('location-search').textContent).toBe('?tab=cash')
 
-    const toggle = await screen.findByRole('switch', { name: '启用自动现金管理' })
+    const toggle = await screen.findByRole('switch', {
+      name: '启用自动现金管理',
+    })
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-checked', 'true')
 
     fireEvent.click(screen.getByRole('tab', { name: '全局风控' }))
-    expect(screen.getByTestId('location-search').textContent).toBe('?tab=limits')
-    fireEvent.change(screen.getByLabelText('单只股票最大仓位 %'), { target: { value: '15' } })
+    expect(screen.getByTestId('location-search').textContent).toBe(
+      '?tab=limits',
+    )
+    fireEvent.change(screen.getByLabelText('单只股票最大仓位 %'), {
+      target: { value: '15' },
+    })
     fireEvent.click(screen.getByRole('button', { name: '保存风控参数' }))
 
-    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/risk-settings', expect.objectContaining({ method: 'PUT' })))
-    const putCall = api.mock.calls.find(([path, init]) => path === '/api/risk-settings' && init?.method === 'PUT')
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/risk-settings',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    )
+    const putCall = api.mock.calls.find(
+      ([path, init]) => path === '/api/risk-settings' && init?.method === 'PUT',
+    )
     const submitted = JSON.parse(String(putCall?.[1]?.body))
     expect(submitted.max_symbol_pct).toBe(15)
     expect(submitted.cash_sweep_enabled).toBe(false)

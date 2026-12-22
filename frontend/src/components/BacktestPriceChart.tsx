@@ -13,7 +13,11 @@ import {
 } from 'lightweight-charts'
 import { Eye, EyeOff, X } from 'lucide-react'
 import { api, ApiError } from '../api'
-import { formatShanghaiChartTick, formatShanghaiDateTime, formatTradingDate } from '../time'
+import {
+  formatShanghaiChartTick,
+  formatShanghaiDateTime,
+  formatTradingDate,
+} from '../time'
 import type { BacktestDecision } from '../types'
 import type { Bar } from './market/indicators'
 import { Card, Empty, ErrorPanel, Loading } from './UI'
@@ -79,43 +83,70 @@ export default function BacktestPriceChart({
 
   const barsQuery = useQuery({
     queryKey: ['backtest-bars', runId, activeSymbol],
-    queryFn: () => api<Bar[]>(`/api/backtests/${runId}/bars?symbol=${encodeURIComponent(activeSymbol)}`),
+    queryFn: () =>
+      api<Bar[]>(
+        `/api/backtests/${runId}/bars?symbol=${encodeURIComponent(activeSymbol)}`,
+      ),
     enabled: Boolean(runId && activeSymbol && hasSnapshot && !isOptionRun),
     retry: false,
     staleTime: Infinity,
   })
 
-  const normalizedBars = useMemo(() => normalizeBars(barsQuery.data || []), [barsQuery.data])
-  const barTimes = useMemo(() => normalizedBars.map((bar) => Number(bar.unix)), [normalizedBars])
+  const normalizedBars = useMemo(
+    () => normalizeBars(barsQuery.data || []),
+    [barsQuery.data],
+  )
+  const barTimes = useMemo(
+    () => normalizedBars.map((bar) => Number(bar.unix)),
+    [normalizedBars],
+  )
   const indexByTime = useMemo(
     () => new Map(normalizedBars.map((bar, idx) => [bar.unix, idx])),
     [normalizedBars],
   )
   const indexRef = useRef(indexByTime)
-  indexRef.current = indexByTime
 
   const effectiveTimeframe = timeframe || normalizedBars[0]?.timeframe || '1Day'
   const daily = effectiveTimeframe === '1Day'
   const dailyRef = useRef(daily)
-  dailyRef.current = daily
+
+  useEffect(() => {
+    indexRef.current = indexByTime
+    dailyRef.current = daily
+  }, [indexByTime, daily])
 
   const markers = useMemo(
-    () => buildChartMarkers(normalizedBars, trades, decisions, activeSymbol, showSignalMarkers),
+    () =>
+      buildChartMarkers(
+        normalizedBars,
+        trades,
+        decisions,
+        activeSymbol,
+        showSignalMarkers,
+      ),
     [normalizedBars, trades, decisions, activeSymbol, showSignalMarkers],
   )
 
   const nonFilledCount = useMemo(
     () =>
       (decisions || []).filter(
-        (d) => d.symbol.trim().toUpperCase() === activeSymbol.trim().toUpperCase() && d.status !== 'filled',
+        (d) =>
+          d.symbol.trim().toUpperCase() === activeSymbol.trim().toUpperCase() &&
+          d.status !== 'filled',
       ).length,
     [decisions, activeSymbol],
   )
 
   const missingSnapshot =
-    !hasSnapshot || (barsQuery.error instanceof ApiError && barsQuery.error.status === 404)
+    !hasSnapshot ||
+    (barsQuery.error instanceof ApiError && barsQuery.error.status === 404)
 
-  const chartReady = !isOptionRun && !missingSnapshot && !barsQuery.isLoading && !barsQuery.error && normalizedBars.length > 0
+  const chartReady =
+    !isOptionRun &&
+    !missingSnapshot &&
+    !barsQuery.isLoading &&
+    !barsQuery.error &&
+    normalizedBars.length > 0
 
   // Create and destroy lightweight-charts instance when chart canvas mounts/unmounts.
   useEffect(() => {
@@ -168,10 +199,15 @@ export default function BacktestPriceChart({
       lastValueVisible: false,
       priceLineVisible: false,
     })
-    chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } })
+    chart
+      .priceScale('volume')
+      .applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } })
 
     chart.subscribeCrosshairMove((param) => {
-      const idx = param.time === undefined ? undefined : indexRef.current.get(param.time as UTCTimestamp)
+      const idx =
+        param.time === undefined
+          ? undefined
+          : indexRef.current.get(param.time as UTCTimestamp)
       setHoverIndex(idx ?? null)
     })
 
@@ -209,18 +245,26 @@ export default function BacktestPriceChart({
       normalizedBars.map((bar) => ({
         time: bar.unix,
         value: bar.volume,
-        color: bar.close >= bar.open ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.35)',
+        color:
+          bar.close >= bar.open
+            ? 'rgba(16, 185, 129, 0.35)'
+            : 'rgba(244, 63, 94, 0.35)',
       })),
     )
     setHoverIndex(null)
 
     if (fittedViewKeyRef.current !== viewKey) {
       const focusMatchesSymbol =
-        selectedFocus && selectedFocus.symbol.trim().toUpperCase() === activeSymbol.trim().toUpperCase()
+        selectedFocus &&
+        selectedFocus.symbol.trim().toUpperCase() ===
+          activeSymbol.trim().toUpperCase()
       if (!focusMatchesSymbol) {
         const range =
           normalizedBars.length > 150
-            ? { from: normalizedBars.length - 150, to: normalizedBars.length + 4 }
+            ? {
+                from: normalizedBars.length - 150,
+                to: normalizedBars.length + 4,
+              }
             : { from: 0, to: Math.max(normalizedBars.length - 1, 1) + 4 }
         chartRef.current?.timeScale().setVisibleLogicalRange(range)
       }
@@ -256,7 +300,8 @@ export default function BacktestPriceChart({
 
     if (
       !selectedFocus ||
-      selectedFocus.symbol.trim().toUpperCase() !== activeSymbol.trim().toUpperCase() ||
+      selectedFocus.symbol.trim().toUpperCase() !==
+        activeSymbol.trim().toUpperCase() ||
       !barTimes.length
     ) {
       return
@@ -284,7 +329,9 @@ export default function BacktestPriceChart({
             lineWidth: 1,
             lineStyle: LineStyle.Dashed,
             axisLabelVisible: true,
-            title: selectedFocus.reason || (selectedFocus.side === 'short' ? '平空' : '离场'),
+            title:
+              selectedFocus.reason ||
+              (selectedFocus.side === 'short' ? '平空' : '离场'),
           }),
         )
       }
@@ -322,7 +369,11 @@ export default function BacktestPriceChart({
         <div className="backtest-chart-title-group">
           <h2>K线与交易标记</h2>
           {symbols.length > 0 && (
-            <div className="segmented backtest-symbol-tabs" role="tablist" aria-label="回测标的K线切换">
+            <div
+              className="segmented backtest-symbol-tabs"
+              role="tablist"
+              aria-label="回测标的K线切换"
+            >
               {symbols.map((sym) => (
                 <button
                   key={sym}
@@ -340,7 +391,10 @@ export default function BacktestPriceChart({
         </div>
         <div className="backtest-chart-controls">
           {selectedFocus && (
-            <div className="selected-focus-pill" data-testid="selected-focus-pill">
+            <div
+              className="selected-focus-pill"
+              data-testid="selected-focus-pill"
+            >
               <span>{formatFocusSummary(selectedFocus)}</span>
               {onClearFocus && (
                 <button
@@ -363,7 +417,8 @@ export default function BacktestPriceChart({
             >
               {showSignalMarkers ? <Eye size={14} /> : <EyeOff size={14} />}
               <span>
-                显示风控拒绝信号{nonFilledCount > 0 ? ` (${nonFilledCount})` : ''}
+                显示风控拒绝信号
+                {nonFilledCount > 0 ? ` (${nonFilledCount})` : ''}
               </span>
             </button>
           )}
@@ -399,7 +454,16 @@ export default function BacktestPriceChart({
               <div className="market-legend backtest-ohlc-legend">
                 <div className="market-legend-row">
                   <span>
-                    开 <b className={displayBar.close >= displayBar.open ? 'positive' : 'negative'}>{displayBar.open.toFixed(2)}</b>
+                    开{' '}
+                    <b
+                      className={
+                        displayBar.close >= displayBar.open
+                          ? 'positive'
+                          : 'negative'
+                      }
+                    >
+                      {displayBar.open.toFixed(2)}
+                    </b>
                   </span>
                   <span>
                     高 <b className="positive">{displayBar.high.toFixed(2)}</b>
@@ -408,7 +472,16 @@ export default function BacktestPriceChart({
                     低 <b className="negative">{displayBar.low.toFixed(2)}</b>
                   </span>
                   <span>
-                    收 <b className={displayBar.close >= displayBar.open ? 'positive' : 'negative'}>{displayBar.close.toFixed(2)}</b>
+                    收{' '}
+                    <b
+                      className={
+                        displayBar.close >= displayBar.open
+                          ? 'positive'
+                          : 'negative'
+                      }
+                    >
+                      {displayBar.close.toFixed(2)}
+                    </b>
                   </span>
                   <span>
                     成交量 <b>{compactVolume(displayBar.volume)}</b>
@@ -416,7 +489,11 @@ export default function BacktestPriceChart({
                 </div>
               </div>
             )}
-            <div ref={containerRef} className="backtest-chart-canvas" data-testid="backtest-chart-canvas" />
+            <div
+              ref={containerRef}
+              className="backtest-chart-canvas"
+              data-testid="backtest-chart-canvas"
+            />
           </div>
         )}
       </div>

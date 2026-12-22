@@ -1,31 +1,26 @@
-import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes, type PropsWithChildren, type ReactNode } from 'react'
-import { AlertTriangle, LoaderCircle, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react'
-import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
+import {
+  forwardRef,
+  type ButtonHTMLAttributes,
+  type HTMLAttributes,
+  type PropsWithChildren,
+  type ReactNode,
+} from 'react'
+import {
+  AlertTriangle,
+  LoaderCircle,
+  RefreshCw,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react'
+import { Link, useInRouterContext } from 'react-router-dom'
 import { formatErrorMessage } from '../errors'
+import { useUrlTab } from './urlTab'
 
 export type SubTabItem<T extends string = string> = {
   id: T
   label: string
   badge?: ReactNode
   hidden?: boolean
-}
-
-export function useUrlTab<T extends string>(
-  validTabs: readonly T[],
-  defaultTab: T,
-  paramName = 'tab',
-): [T, (next: T) => void] {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const raw = searchParams.get(paramName)
-  const activeTab = raw && (validTabs as readonly string[]).includes(raw) ? (raw as T) : defaultTab
-
-  const setTab = (next: T) => {
-    const nextParams = new URLSearchParams(searchParams)
-    nextParams.set(paramName, next)
-    setSearchParams(nextParams)
-  }
-
-  return [activeTab, setTab]
 }
 
 export function SubTabs<T extends string>({
@@ -49,7 +44,10 @@ export function SubTabs<T extends string>({
 }) {
   const visibleTabs = tabs.filter((tab) => !tab.hidden)
   const validIds = visibleTabs.map((tab) => tab.id)
-  const fallbackTab = defaultTab && validIds.includes(defaultTab) ? defaultTab : (validIds[0] as T)
+  const fallbackTab =
+    defaultTab && validIds.includes(defaultTab)
+      ? defaultTab
+      : (validIds[0] as T)
   const isControlled = value !== undefined && onChange !== undefined
 
   if (isControlled) {
@@ -148,8 +146,16 @@ function SubTabsView<T extends string>({
   )
 }
 
-export function Card({ children, className = '', ...props }: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
-  return <section className={`glass-card ${className}`} {...props}>{children}</section>
+export function Card({
+  children,
+  className = '',
+  ...props
+}: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
+  return (
+    <section className={`glass-card ${className}`} {...props}>
+      {children}
+    </section>
+  )
 }
 
 export function PageHeader({
@@ -178,18 +184,29 @@ export function PageHeader({
 export function Badge({
   children,
   tone = 'neutral',
-}: PropsWithChildren<{ tone?: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }>) {
+}: PropsWithChildren<{
+  tone?: 'success' | 'warning' | 'danger' | 'info' | 'neutral'
+}>) {
   return <span className={`badge badge-${tone}`}>{children}</span>
 }
 
 export const Button = forwardRef<
   HTMLButtonElement,
   PropsWithChildren<
-    ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' }
+    ButtonHTMLAttributes<HTMLButtonElement> & {
+      variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
+    }
   >
->(function Button({ children, variant = 'primary', className = '', ...props }, ref) {
+>(function Button(
+  { children, variant = 'primary', className = '', ...props },
+  ref,
+) {
   return (
-    <button ref={ref} className={`button button-${variant} ${className}`} {...props}>
+    <button
+      ref={ref}
+      className={`button button-${variant} ${className}`}
+      {...props}
+    >
       {children}
     </button>
   )
@@ -263,21 +280,29 @@ export function ErrorPanel({
 }) {
   const inRouter = useInRouterContext()
   const formatted = formatErrorMessage(error !== undefined ? error : message)
-  const centered = layout === 'centered' || (layout !== 'inline' && Boolean(onRetry || secondaryAction))
+  const centered =
+    layout === 'centered' ||
+    (layout !== 'inline' && Boolean(onRetry || secondaryAction))
 
   const secondaryNode = secondaryAction ? (
     secondaryAction.to ? (
       inRouter ? (
         <Link to={secondaryAction.to} onClick={secondaryAction.onClick}>
-          <Button type="button" variant="ghost">{secondaryAction.label}</Button>
+          <Button type="button" variant="ghost">
+            {secondaryAction.label}
+          </Button>
         </Link>
       ) : (
         <a href={secondaryAction.to} onClick={secondaryAction.onClick}>
-          <Button type="button" variant="ghost">{secondaryAction.label}</Button>
+          <Button type="button" variant="ghost">
+            {secondaryAction.label}
+          </Button>
         </a>
       )
     ) : (
-      <Button type="button" variant="ghost" onClick={secondaryAction.onClick}>{secondaryAction.label}</Button>
+      <Button type="button" variant="ghost" onClick={secondaryAction.onClick}>
+        {secondaryAction.label}
+      </Button>
     )
   ) : null
 
@@ -299,7 +324,10 @@ export function ErrorPanel({
                 onClick={onRetry}
                 disabled={retrying}
               >
-                <RefreshCw size={14} className={retrying ? 'spin' : undefined} />
+                <RefreshCw
+                  size={14}
+                  className={retrying ? 'spin' : undefined}
+                />
                 {retrying ? '正在重试...' : retryLabel}
               </Button>
             )}
@@ -321,7 +349,15 @@ export function ErrorPanel({
   )
 }
 
-export function Empty({ title, detail, action }: { title: string; detail?: string; action?: ReactNode }) {
+export function Empty({
+  title,
+  detail,
+  action,
+}: {
+  title: string
+  detail?: string
+  action?: ReactNode
+}) {
   return (
     <div className="empty-state">
       <div className="empty-orb" />
@@ -353,7 +389,9 @@ export function Callout({
   className = '',
   children,
   ...props
-}: PropsWithChildren<HTMLAttributes<HTMLDivElement> & { variant?: CalloutVariant }>) {
+}: PropsWithChildren<
+  HTMLAttributes<HTMLDivElement> & { variant?: CalloutVariant }
+>) {
   return (
     <div className={`${variant}-callout ${className}`.trim()} {...props}>
       {children}

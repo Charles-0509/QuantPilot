@@ -159,4 +159,3 @@ export function operationLabel(operation?: string | null): string {
   if (!operation) return '—'
   return OPERATION_LABELS[operation.trim().toLowerCase()] ?? operation
 }
-

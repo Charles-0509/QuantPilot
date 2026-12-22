@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,15 +34,29 @@ const makeStrategy = (overrides: Record<string, unknown> = {}) => ({
     schedule: { session: 'regular', weekdays: [0, 1, 2, 3, 4] },
     entry: { type: 'group', op: 'AND', children: [] },
     exit: { type: 'group', op: 'AND', children: [] },
-    position: { mode: 'percent_equity', value: 10, allow_pyramiding: false, max_additions: 1 },
-    order: { type: 'market', limit_offset_bps: 10, time_in_force: 'day', stop_loss: null, take_profit: null, trailing_stop: null },
+    position: {
+      mode: 'percent_equity',
+      value: 10,
+      allow_pyramiding: false,
+      max_additions: 1,
+    },
+    order: {
+      type: 'market',
+      limit_offset_bps: 10,
+      time_in_force: 'day',
+      stop_loss: null,
+      take_profit: null,
+      trailing_stop: null,
+    },
     risk: { max_symbol_pct: 10, max_positions: 8, cooldown_bars: 1 },
   },
   ...overrides,
 })
 
 function renderPage() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(
     <ToastProvider>
       <MemoryRouter>
@@ -84,7 +104,10 @@ describe('Strategies reliability and mutation guards', () => {
 
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/strategies') return Promise.resolve([s1, s2])
-      if (path === '/api/strategies/strat-1/enable' && init?.method === 'POST') {
+      if (
+        path === '/api/strategies/strat-1/enable' &&
+        init?.method === 'POST'
+      ) {
         return new Promise((resolve) => {
           resolveEnable = resolve
         })
@@ -99,11 +122,15 @@ describe('Strategies reliability and mutation guards', () => {
     fireEvent.click(enableButtons[0])
     fireEvent.click(enableButtons[0])
 
-    expect(await screen.findByRole('button', { name: '正在启用...' })).toBeDisabled()
+    expect(
+      await screen.findByRole('button', { name: '正在启用...' }),
+    ).toBeDisabled()
     // Second card remains enabled
     expect(screen.getByRole('button', { name: '启用' })).not.toBeDisabled()
 
-    const enableCalls = api.mock.calls.filter(([path]) => path === '/api/strategies/strat-1/enable')
+    const enableCalls = api.mock.calls.filter(
+      ([path]) => path === '/api/strategies/strat-1/enable',
+    )
     expect(enableCalls).toHaveLength(1)
 
     resolveEnable?.({ ...s1, enabled: true })
@@ -111,7 +138,11 @@ describe('Strategies reliability and mutation guards', () => {
   })
 
   it('surfaces mutation errors as a floating toast', async () => {
-    const tpl = makeStrategy({ id: 'tpl-1', name: '突破模板', is_template: true })
+    const tpl = makeStrategy({
+      id: 'tpl-1',
+      name: '突破模板',
+      is_template: true,
+    })
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/strategies') return Promise.resolve([tpl])
       if (path === '/api/strategies/tpl-1/clone' && init?.method === 'POST') {
@@ -125,7 +156,9 @@ describe('Strategies reliability and mutation guards', () => {
     fireEvent.click(screen.getByRole('button', { name: '复制并编辑' }))
 
     await waitFor(() => {
-      expect(screen.getByRole('alert')).toHaveTextContent('复制策略失败：配额已满')
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '复制策略失败：配额已满',
+      )
     })
   })
 })

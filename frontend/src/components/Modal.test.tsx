@@ -12,14 +12,18 @@ describe('Modal', () => {
       const [open, setOpen] = useState(false)
       return (
         <div>
-          <button type="button" onClick={() => setOpen(true)}>打开弹窗</button>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开弹窗
+          </button>
           <Modal
             open={open}
             onClose={() => setOpen(false)}
             title="测试弹窗"
             footer={
               <>
-                <button type="button" onClick={() => setOpen(false)}>取消操作</button>
+                <button type="button" onClick={() => setOpen(false)}>
+                  取消操作
+                </button>
                 <button type="button">确定操作</button>
               </>
             }
@@ -128,7 +132,9 @@ describe('ConfirmDialog', () => {
       const [open, setOpen] = useState(true)
       return (
         <>
-          <button type="button" onClick={() => setOpen(true)}>重新打开</button>
+          <button type="button" onClick={() => setOpen(true)}>
+            重新打开
+          </button>
           <ConfirmDialog
             open={open}
             onClose={() => setOpen(false)}
@@ -150,11 +156,15 @@ describe('ConfirmDialog', () => {
 
     render(<Harness />)
 
-    expect(screen.getAllByText('IBKR 真实账户').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByText('IBKR 真实账户').length).toBeGreaterThanOrEqual(
+      2,
+    )
     expect(screen.getByText('3 笔开放订单')).toBeInTheDocument()
 
     const input = screen.getByLabelText('请输入“确认撤单”以继续')
-    const confirmBtn = screen.getByRole('button', { name: '确认撤销全部开放订单' })
+    const confirmBtn = screen.getByRole('button', {
+      name: '确认撤销全部开放订单',
+    })
     expect(input).toHaveFocus()
     expect(confirmBtn).toBeDisabled()
 
@@ -173,11 +183,17 @@ describe('ConfirmDialog', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '重新打开' }))
     expect(screen.getByLabelText('请输入“确认撤单”以继续')).toHaveValue('')
-    expect(screen.getByRole('button', { name: '确认撤销全部开放订单' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: '确认撤销全部开放订单' }),
+    ).toBeDisabled()
 
     // Typing exact phrase again and clicking confirm invokes onConfirm
-    fireEvent.change(screen.getByLabelText('请输入“确认撤单”以继续'), { target: { value: '确认撤单' } })
-    fireEvent.click(screen.getByRole('button', { name: '确认撤销全部开放订单' }))
+    fireEvent.change(screen.getByLabelText('请输入“确认撤单”以继续'), {
+      target: { value: '确认撤单' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: '确认撤销全部开放订单' }),
+    )
     expect(onConfirm).toHaveBeenCalledTimes(1)
   })
 })

@@ -32,7 +32,11 @@ export type DecisionFocus = {
 
 export type ChartFocus = TradeFocus | DecisionFocus
 
-export type NormalizedBar = Bar & { unix: UTCTimestamp; timeframe?: string; symbol?: string }
+export type NormalizedBar = Bar & {
+  unix: UTCTimestamp
+  timeframe?: string
+  symbol?: string
+}
 
 const ACTION_LABELS: Record<string, string> = {
   buy: '买入',
@@ -56,7 +60,9 @@ export function isOptionSymbol(symbol: string): boolean {
   return OCC_OPTION_RE.test(symbol.trim().toUpperCase())
 }
 
-export function toUnixSeconds(value: string | number | Date | undefined | null): number | null {
+export function toUnixSeconds(
+  value: string | number | Date | undefined | null,
+): number | null {
   if (value == null || value === '') return null
   const ms = parseUtcDate(value).getTime()
   if (Number.isNaN(ms)) return null
@@ -75,7 +81,10 @@ export function normalizeBars(bars: Bar[]): NormalizedBar[] {
 }
 
 /** Binary search for exact match or closest bar index in a sorted array of unix timestamps. */
-export function findNearestBarIndex(barTimes: number[], targetSeconds: number): number {
+export function findNearestBarIndex(
+  barTimes: number[],
+  targetSeconds: number,
+): number {
   if (!barTimes.length) return -1
   let lo = 0
   let hi = barTimes.length - 1
@@ -88,7 +97,10 @@ export function findNearestBarIndex(barTimes: number[], targetSeconds: number): 
   }
   if (lo <= 0) return 0
   if (lo >= barTimes.length) return barTimes.length - 1
-  return Math.abs(barTimes[lo] - targetSeconds) < Math.abs(barTimes[lo - 1] - targetSeconds) ? lo : lo - 1
+  return Math.abs(barTimes[lo] - targetSeconds) <
+    Math.abs(barTimes[lo - 1] - targetSeconds)
+    ? lo
+    : lo - 1
 }
 
 function formatPriceShort(value: unknown): string {
@@ -124,10 +136,19 @@ export function buildChartMarkers(
   if (!bars.length || !symbol) return []
   const targetSymbol = symbol.trim().toUpperCase()
   const barTimes = bars.map((bar) => Number(bar.unix))
-  const items: Array<{ time: UTCTimestamp; order: number; marker: SeriesMarker<Time> }> = []
+  const items: Array<{
+    time: UTCTimestamp
+    order: number
+    marker: SeriesMarker<Time>
+  }> = []
 
   for (const trade of trades) {
-    if (String(trade.symbol || '').trim().toUpperCase() !== targetSymbol) continue
+    if (
+      String(trade.symbol || '')
+        .trim()
+        .toUpperCase() !== targetSymbol
+    )
+      continue
     const side = String(trade.side || 'long')
     const isShort = side === 'short'
 
@@ -185,7 +206,9 @@ export function buildChartMarkers(
       const time = bars[idx].unix
       const isRejected = decision.status === 'rejected'
       const position: 'aboveBar' | 'belowBar' =
-        decision.action === 'sell' || decision.action === 'short' ? 'aboveBar' : 'belowBar'
+        decision.action === 'sell' || decision.action === 'short'
+          ? 'aboveBar'
+          : 'belowBar'
       items.push({
         time,
         order: 2,
@@ -194,27 +217,42 @@ export function buildChartMarkers(
           position,
           shape: 'circle',
           color: isRejected ? '#f43f5e' : '#f59e0b',
-          text: isRejected ? '风控拒绝' : DECISION_STATUS_LABELS[decision.status] || '未成交',
+          text: isRejected
+            ? '风控拒绝'
+            : DECISION_STATUS_LABELS[decision.status] || '未成交',
         },
       })
     }
   }
 
-  items.sort((a, b) => (a.time === b.time ? a.order - b.order : Number(a.time) - Number(b.time)))
+  items.sort((a, b) =>
+    a.time === b.time ? a.order - b.order : Number(a.time) - Number(b.time),
+  )
   return items.map((item) => item.marker)
 }
 
-export function computeFocusRange(barTimes: number[], focus: ChartFocus): { from: number; to: number } | null {
+export function computeFocusRange(
+  barTimes: number[],
+  focus: ChartFocus,
+): { from: number; to: number } | null {
   if (!barTimes.length) return null
 
   if (focus.kind === 'trade') {
     const entrySec = toUnixSeconds(focus.entryTime)
     const exitSec = toUnixSeconds(focus.exitTime)
-    const startIdx = entrySec != null ? findNearestBarIndex(barTimes, entrySec) : -1
-    const endIdx = exitSec != null ? findNearestBarIndex(barTimes, exitSec) : startIdx
+    const startIdx =
+      entrySec != null ? findNearestBarIndex(barTimes, entrySec) : -1
+    const endIdx =
+      exitSec != null ? findNearestBarIndex(barTimes, exitSec) : startIdx
     if (startIdx < 0 && endIdx < 0) return null
-    const lo = Math.min(startIdx >= 0 ? startIdx : endIdx, endIdx >= 0 ? endIdx : startIdx)
-    const hi = Math.max(startIdx >= 0 ? startIdx : endIdx, endIdx >= 0 ? endIdx : startIdx)
+    const lo = Math.min(
+      startIdx >= 0 ? startIdx : endIdx,
+      endIdx >= 0 ? endIdx : startIdx,
+    )
+    const hi = Math.max(
+      startIdx >= 0 ? startIdx : endIdx,
+      endIdx >= 0 ? endIdx : startIdx,
+    )
     const span = Math.max(1, hi - lo)
     const pad = Math.max(10, Math.ceil(span * 0.45))
     return {
@@ -223,7 +261,9 @@ export function computeFocusRange(barTimes: number[], focus: ChartFocus): { from
     }
   }
 
-  const targetSec = toUnixSeconds(focus.fillTime || focus.signalTime) ?? toUnixSeconds(focus.signalTime)
+  const targetSec =
+    toUnixSeconds(focus.fillTime || focus.signalTime) ??
+    toUnixSeconds(focus.signalTime)
   if (targetSec == null) return null
   const centerIdx = findNearestBarIndex(barTimes, targetSec)
   if (centerIdx < 0) return null
@@ -248,6 +288,7 @@ export function formatFocusSummary(focus: ChartFocus): string {
   const actionLabel = ACTION_LABELS[focus.action] || focus.action
   const statusLabel = DECISION_STATUS_LABELS[focus.status] || focus.status
   const price = focus.fillPrice ?? focus.signalPrice
-  const pricePart = price != null && Number.isFinite(price) ? ` ${money(price)}` : ''
+  const pricePart =
+    price != null && Number.isFinite(price) ? ` ${money(price)}` : ''
   return `已定位: ${focus.symbol} ${actionLabel}${pricePart} · ${statusLabel} (${formatTime(focus.fillTime || focus.signalTime)})`
 }

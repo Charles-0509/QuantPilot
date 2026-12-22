@@ -19,6 +19,7 @@ Two drawdowns are reported (checklist 05):
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from typing import Any
@@ -102,15 +103,19 @@ def mark_to_market(trades: list[dict[str, Any]], open_lots: list[dict[str, Any]]
     today = today or datetime.now(ET).date()
     segments = []
     for trade in trades:
+        exit_time = trade["exit_time"]
         segments.append({"symbol": trade["symbol"], "qty": trade["qty"], "entry_price": trade["entry_price"],
                          "sign": -1 if trade["side"] == "short" else 1, "mult": multiplier(trade["symbol"]),
-                         "entry_time": trade["entry_time"], "exit_time": trade["exit_time"], "pnl": trade["pnl"],
-                         "entry_fee": trade.get("entry_fee", 0.0)})
+                         "entry_time": trade["entry_time"], "exit_time": exit_time,
+                         "entry_day": _et_date(trade["entry_time"]),
+                         "exit_day": _et_date(exit_time) if exit_time is not None else None,
+                         "pnl": trade["pnl"], "entry_fee": trade.get("entry_fee", 0.0)})
     for lot in open_lots:
         segments.append({"symbol": lot["symbol"], "qty": lot["qty"], "entry_price": lot["entry_price"],
                          "sign": -1 if lot["side"] == "short" else 1, "mult": multiplier(lot["symbol"]),
-                         "entry_time": lot["entry_time"], "exit_time": None, "pnl": 0.0,
-                         "entry_fee": lot.get("entry_fee", 0.0)})
+                         "entry_time": lot["entry_time"], "exit_time": None,
+                         "entry_day": _et_date(lot["entry_time"]), "exit_day": None,
+                         "pnl": 0.0, "entry_fee": lot.get("entry_fee", 0.0)})
     if not segments:
         return {"curve": [], "capital_base": None, "max_drawdown_pct": None, "complete": True, "missing": []}
     # Capital base: peak cost of simultaneously open lots.
@@ -125,39 +130,107 @@ def mark_to_market(trades: list[dict[str, Any]], open_lots: list[dict[str, Any]]
         running += delta
         peak = max(peak, running)
     base = peak
-    start = min(_et_date(seg["entry_time"]) for seg in segments)
-    event_days = {_et_date(seg["entry_time"]) for seg in segments} | {
-        _et_date(seg["exit_time"]) for seg in segments if seg["exit_time"] is not None}
+    start = min(seg["entry_day"] for seg in segments)
+    event_days = {seg["entry_day"] for seg in segments} | {
+        seg["exit_day"] for seg in segments if seg["exit_day"] is not None}
     end = today if open_lots else max(event_days)
-    dates = sorted(set(trading_dates(start, end)) | event_days)
-    if open_lots and today not in dates and prices:
-        dates.append(today)
+    date_set = set(trading_dates(start, end)) | event_days
+    dates = sorted(date_set)
+    extra_today = False
+    if open_lots and today not in date_set and prices:
+        if not dates or today > dates[-1]:
+            dates.append(today)
+        else:
+            extra_today = True
+
+    close_lookup: dict[str, tuple[list[date], list[float]]] = {}
+    for symbol in {seg["symbol"] for seg in segments}:
+        series = closes.get(symbol)
+        if series is not None and not series.empty:
+            if not series.index.is_monotonic_increasing:
+                series = series.sort_index(kind="mergesort")
+            close_lookup[symbol] = (list(series.index), [float(v) for v in series.values])
+
+    def _resolve_mark(symbol: str, day: date) -> tuple[float | None, bool]:
+        if day == today and prices.get(symbol):
+            return float(prices[symbol]), True
+        pair = close_lookup.get(symbol)
+        if pair is not None:
+            close_dates, close_values = pair
+            idx = bisect_right(close_dates, day) - 1
+            if idx >= 0:
+                return close_values[idx], close_dates[idx] == day
+        return None, False
+
+    def _evaluate_active(day: date, active_map: dict[str, Any]) -> tuple[float, bool]:
+        unrealized, complete = 0.0, True
+        for symbol, active_segs in active_map.items():
+            mark, exact = _resolve_mark(symbol, day)
+            if not exact:
+                missing.add(symbol)
+                complete = False
+            segs = active_segs.values() if isinstance(active_segs, dict) else active_segs
+            if mark is None:
+                for seg in segs:
+                    unrealized -= seg["entry_fee"]
+            else:
+                for seg in segs:
+                    unrealized += (mark - seg["entry_price"]) * seg["qty"] * seg["sign"] * seg["mult"] - seg["entry_fee"]
+        return unrealized, complete
+
+    exits_by_day = sorted(
+        ((seg["exit_day"], seg["pnl"]) for seg in segments if seg["exit_day"] is not None),
+        key=lambda item: item[0],
+    )
+    entry_events: list[tuple[date, int, dict[str, Any]]] = []
+    deact_events: list[tuple[date, int, str]] = []
+    for seg_id, seg in enumerate(segments):
+        if seg["exit_day"] is None or seg["entry_day"] < seg["exit_day"]:
+            entry_events.append((seg["entry_day"], seg_id, seg))
+            if seg["exit_day"] is not None:
+                deact_events.append((seg["exit_day"], seg_id, seg["symbol"]))
+    entry_events.sort(key=lambda item: item[0])
+    deact_events.sort(key=lambda item: item[0])
+
+    exit_idx = entry_idx = deact_idx = 0
+    num_exits, num_entries, num_deacts = len(exits_by_day), len(entry_events), len(deact_events)
+    realized = 0.0
+    active_by_symbol: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
+
     curve, missing = [], set()
     for day in dates:
-        realized = sum(seg["pnl"] for seg in segments
-                       if seg["exit_time"] is not None and _et_date(seg["exit_time"]) <= day)
-        unrealized, complete = 0.0, True
-        for seg in segments:
-            if _et_date(seg["entry_time"]) > day:
-                continue
-            if seg["exit_time"] is not None and _et_date(seg["exit_time"]) <= day:
-                continue
-            series = closes.get(seg["symbol"])
-            mark, exact = None, False
-            if day == today and prices.get(seg["symbol"]):
-                mark, exact = float(prices[seg["symbol"]]), True
-            elif series is not None and not series.empty:
-                known = series.loc[series.index <= day]
-                if not known.empty:
-                    mark, exact = float(known.iloc[-1]), known.index[-1] == day
-            if not exact:
-                missing.add(seg["symbol"])
-            if mark is None:
-                mark = seg["entry_price"]
-            complete = complete and exact
-            unrealized += (mark - seg["entry_price"]) * seg["qty"] * seg["sign"] * seg["mult"] - seg["entry_fee"]
+        while exit_idx < num_exits and exits_by_day[exit_idx][0] <= day:
+            realized += exits_by_day[exit_idx][1]
+            exit_idx += 1
+        while entry_idx < num_entries and entry_events[entry_idx][0] <= day:
+            _, seg_id, seg = entry_events[entry_idx]
+            active_by_symbol[seg["symbol"]][seg_id] = seg
+            entry_idx += 1
+        while deact_idx < num_deacts and deact_events[deact_idx][0] <= day:
+            _, seg_id, symbol = deact_events[deact_idx]
+            bucket = active_by_symbol.get(symbol)
+            if bucket is not None:
+                bucket.pop(seg_id, None)
+                if not bucket:
+                    del active_by_symbol[symbol]
+            deact_idx += 1
+        unrealized, complete = _evaluate_active(day, active_by_symbol)
         curve.append({"date": day.isoformat(), "equity": base + realized + unrealized,
                       "realized": realized, "unrealized": unrealized, "complete": complete})
+
+    if extra_today:
+        realized_today = sum(
+            seg["pnl"] for seg in segments
+            if seg["exit_day"] is not None and seg["exit_day"] <= today
+        )
+        active_today: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for seg in segments:
+            if seg["entry_day"] <= today and (seg["exit_day"] is None or seg["exit_day"] > today):
+                active_today[seg["symbol"]].append(seg)
+        unrealized_today, complete_today = _evaluate_active(today, active_today)
+        curve.append({"date": today.isoformat(), "equity": base + realized_today + unrealized_today,
+                      "realized": realized_today, "unrealized": unrealized_today, "complete": complete_today})
+
     worst = 0.0
     high = base
     for point in curve:

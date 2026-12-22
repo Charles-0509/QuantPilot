@@ -9,8 +9,10 @@ import { Badge, Callout, Card, Empty, ErrorPanel, Loading, PageHeader, StatCard 
 import { OrdersTable, PositionsTable, SnapshotNotice, portfolioReady } from '../components/PortfolioPanels'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import { ProtectionPanel } from '../components/RiskActions'
+import { useWsStatus } from '../components/Shell'
 
 export default function Dashboard() {
+  const wsStatus = useWsStatus()
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
@@ -134,7 +136,14 @@ export default function Dashboard() {
           </Card>
         </div>
         <Card>
-          <div className="card-header"><div><h2>系统事件流</h2><p>连接、风控、订单和引擎事件</p></div><span className="system-pulse"><span /> LIVE</span></div>
+          <div className="card-header">
+            <div><h2>系统事件流</h2><p>连接、风控、订单和引擎事件</p></div>
+            {wsStatus === 'connected'
+              ? <span className="system-pulse"><span /> LIVE</span>
+              : wsStatus === 'reconnecting'
+                ? <span className="system-pulse system-pulse-reconnecting"><span /> 重连中</span>
+                : <span className="system-pulse system-pulse-offline"><span /> 离线</span>}
+          </div>
           {data.events.length ? <div className="timeline">{data.events.map((event, index) => <div className="timeline-item" key={`${event.created_at}-${index}`}>
             <div className={`timeline-node ${event.level}`} />
             <div className="timeline-content"><strong>{event.message}</strong><p>{eventCategoryLabel(event.category)} · {formatTime(event.created_at)}{event.id && ` · #${event.id}`}</p></div>

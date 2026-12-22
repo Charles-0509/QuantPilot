@@ -62,7 +62,7 @@ function GroupEditor({
   return <div className={`condition-group ${depth ? 'nested' : ''}`}>
     <div className="condition-group-header">
       <div className="condition-group-actions"><Braces size={15} color="#a775ff" /><select disabled={disabled} value={value.op} onChange={(e) => onChange({ ...value, op: e.target.value as 'AND' | 'OR' })}><option value="AND">全部满足 AND</option><option value="OR">任一满足 OR</option></select>
-        <button type="button" disabled={disabled} className={`badge ${value.negate ? 'badge-warning' : 'badge-neutral'}`} onClick={() => onChange({ ...value, negate: !value.negate })}>{value.negate ? '已取反 NOT' : '取反'}</button></div>
+        <button type="button" disabled={disabled} aria-pressed={value.negate} className={`badge ${value.negate ? 'badge-warning' : 'badge-neutral'}`} onClick={() => onChange({ ...value, negate: !value.negate })}>{value.negate ? '已取反 NOT' : '取反'}</button></div>
       <div className="condition-group-actions">
         <Button type="button" variant="ghost" disabled={disabled} onClick={() => onChange({ ...value, children: [...value.children, defaultCondition()] })}><Plus size={13} />条件</Button>
         {depth < 3 && <Button type="button" variant="ghost" disabled={disabled} onClick={() => onChange({ ...value, children: [...value.children, { type: 'group', op: 'AND', negate: false, children: [defaultCondition()] }] })}><GitBranchPlus size={13} />分组</Button>}

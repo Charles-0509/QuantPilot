@@ -218,7 +218,7 @@ export default function Risk() {
               disabled={!supportsSweep && !form.cash_sweep_enabled}
               onChange={(checked) => { setCashNotice(''); setForm({ ...form, cash_sweep_enabled: checked }) }}
             />
-            <div className="form-grid">
+            <div className="form-grid-responsive">
               <Field label="现金管理标的 (默认 SGOV)">
                 <input
                   type="text"

@@ -1,15 +1,15 @@
 import type { ConnectionState, ConnectionStatus, DataAvailability, EngineOperationalStatus, EngineStatus } from './types'
 
-export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
+type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
-export type ConnectionPresentation = {
+type ConnectionPresentation = {
   state: ConnectionState
   label: string
   tone: StatusTone
   dotClass: string
 }
 
-export function connectionState(status?: Partial<ConnectionStatus>): ConnectionState {
+function connectionState(status?: Partial<ConnectionStatus>): ConnectionState {
   if (status?.state) return status.state
   if (!status) return 'unknown'
   if (!status.configured) return 'unconfigured'
@@ -43,7 +43,7 @@ export function connectionPresentation(
   return { state: 'unknown', label: `${broker} 状态未知`, tone: 'neutral', dotClass: 'unknown' }
 }
 
-export type EnginePresentation = {
+type EnginePresentation = {
   operationalStatus: EngineOperationalStatus
   label: string
   title: string
@@ -115,10 +115,6 @@ export function dataAvailable(value: DataAvailability | undefined, fallback: boo
   if (value === false || value === 'unavailable') return false
   if (value === true || value === 'fresh' || value === 'stale') return true
   return fallback
-}
-
-export function dataStale(value: DataAvailability | undefined): boolean {
-  return value === 'stale'
 }
 
 export function errorCategoryLabel(value?: string | null): string {

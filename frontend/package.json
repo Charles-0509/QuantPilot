@@ -10,7 +10,6 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.66.0",
-    "es-module-lexer": "^1.5.4",
     "lightweight-charts": "^4.2.2",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

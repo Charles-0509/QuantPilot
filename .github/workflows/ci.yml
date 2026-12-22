@@ -98,3 +98,15 @@ jobs:
           PY
       - name: Container startup smoke test and packaging parity
         run: ./scripts/docker_smoke_test.sh quantpilot:ci
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check shell script syntax
+        run: |
+          bash -n scripts/install.sh
+          bash -n scripts/quan
+          bash -n scripts/docker_smoke_test.sh
+      - name: Lint shell scripts with ShellCheck
+        run: shellcheck scripts/install.sh scripts/quan scripts/docker_smoke_test.sh

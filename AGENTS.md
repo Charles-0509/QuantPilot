@@ -1,10 +1,14 @@
 # AGENTS.md
 
-Canonical local verification commands for contributors and coding agents working on QuantPilot. These commands mirror `.github/workflows/ci.yml`.
+Canonical local verification commands for contributors and coding agents working on QuantPilot. Every check below mirrors `.github/workflows/ci.yml`.
 
-## Backend (Python 3.12 + uv)
+## Runtime & Tooling Baseline
 
-Backend dependencies are declared in `pyproject.toml` (`requires-python = ">=3.12,<3.13"`) and locked in `uv.lock`.
+- Python: `3.12` (dependencies locked in `uv.lock`; Ruff and pytest configured in `pyproject.toml`)
+- Node.js: `22` (frontend workspace in `frontend/`)
+- Pre-commit hooks: `.pre-commit-config.yaml` (`pre-commit install` / `pre-commit run --all-files`)
+
+## Backend Checks (Python 3.12 + uv)
 
 ```bash
 uv sync --frozen
@@ -12,15 +16,22 @@ PYTHONPATH=backend uv run ruff check backend/app --select E9,F63,F7,F82,F401,F84
 PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
 ```
 
-When changing dependencies in `pyproject.toml`, refresh the lockfile and commit both files together (`uv lock`).
+When changing dependencies in `pyproject.toml`, refresh the lockfile (`uv lock`) and commit both files together.
 
-## Frontend (Node 22)
+## Frontend Checks (Node 22)
 
 ```bash
 cd frontend
 npm ci
 npm test -- --run
 npm run build
+```
+
+## Shell Script Checks
+
+```bash
+bash -n scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
+shellcheck scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
 ```
 
 ## Docker Build and Startup Smoke Test
@@ -31,3 +42,8 @@ npm run build
 docker build -t quantpilot:local .
 ./scripts/docker_smoke_test.sh quantpilot:local
 ```
+
+## Guardrails
+
+- Do not bypass pre-commit hooks (`--no-verify`) or add `continue-on-error` to CI checks.
+- Do not suppress ShellCheck rules to hide warnings; fix the underlying shell issue instead.

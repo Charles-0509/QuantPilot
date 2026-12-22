@@ -10,11 +10,11 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time as datetime_time, timedelta, timezone
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Iterator
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings
@@ -80,6 +80,7 @@ TIMEFRAME_SECONDS = {
 EVALUATION_INTERVAL_SECONDS = 15
 CLOSED_MARKET_INTERVAL_SECONDS = 60
 RECONCILE_INTERVAL_SECONDS = 60
+RECONCILE_DB_BATCH_SIZE = 500
 RISK_SNAPSHOT_INTERVAL_SECONDS = 60
 CONNECTION_ERROR_LOG_INTERVAL_SECONDS = 300
 INSUFFICIENT_DATA_LOG_INTERVAL_SECONDS = 300
@@ -664,6 +665,87 @@ class TradingEngine:
         value = str(order.get("side", "")).lower()
         return "sell" if "sell" in value else "buy"
 
+    @staticmethod
+    def _chunked(
+        values: list[str], chunk_size: int = RECONCILE_DB_BATCH_SIZE
+    ) -> Iterator[list[str]]:
+        for index in range(0, len(values), chunk_size):
+            yield values[index : index + chunk_size]
+
+    @staticmethod
+    def _extract_leg_ids(raw_payload: dict[str, Any] | None) -> list[str]:
+        raw = raw_payload or {}
+        if isinstance(raw.get("order"), dict):
+            raw = raw["order"]
+        leg_ids: list[str] = []
+        for leg in raw.get("legs") or []:
+            if isinstance(leg, dict):
+                leg_id = str(leg.get("id") or "")
+                if leg_id:
+                    leg_ids.append(leg_id)
+        return leg_ids
+
+    def _preload_order_records(
+        self, db, order_ids: set[str]
+    ) -> dict[str, OrderRecord]:
+        records_by_id: dict[str, OrderRecord] = {}
+        if not order_ids:
+            return records_by_id
+        for chunk in self._chunked(sorted(order_ids)):
+            for record in db.scalars(
+                select(OrderRecord).where(
+                    OrderRecord.user_id == self.user_id,
+                    OrderRecord.id.in_(chunk),
+                )
+            ):
+                records_by_id[record.id] = record
+        return records_by_id
+
+    def _preload_auxiliary_intents(
+        self, db, records_by_id: dict[str, OrderRecord]
+    ) -> dict[str, AuxiliaryIntent]:
+        intents_by_client_id: dict[str, AuxiliaryIntent] = {}
+        client_ids = sorted(
+            {
+                record.client_order_id
+                for record in records_by_id.values()
+                if record.purpose and record.client_order_id
+            }
+        )
+        if not client_ids:
+            return intents_by_client_id
+        for chunk in self._chunked(client_ids):
+            for intent in db.scalars(
+                select(AuxiliaryIntent).where(
+                    AuxiliaryIntent.user_id == self.user_id,
+                    AuxiliaryIntent.client_order_id.in_(chunk),
+                )
+            ):
+                intents_by_client_id[intent.client_order_id] = intent
+        return intents_by_client_id
+
+    def _historical_parents_with_legs(
+        self, db, symbols: list[str]
+    ) -> list[OrderRecord]:
+        if not symbols:
+            return []
+        parents: list[OrderRecord] = []
+        for chunk in self._chunked(symbols):
+            parents.extend(
+                db.scalars(
+                    select(OrderRecord).where(
+                        OrderRecord.user_id == self.user_id,
+                        OrderRecord.strategy_id.is_not(None),
+                        OrderRecord.symbol.in_(chunk),
+                        or_(
+                            func.json_array_length(OrderRecord.raw, "$.legs") > 0,
+                            func.json_array_length(OrderRecord.raw, "$.order.legs") > 0,
+                        ),
+                    )
+                ).all()
+            )
+        return parents
+
     def _parent_record_for_leg(self, db, order):
         """Recover ownership from exact broker leg IDs, never from symbol alone."""
         order_id = str(order.get('id') or '')
@@ -681,14 +763,25 @@ class TradingEngine:
                 return parent
         return None
 
-    def _register_order_legs(self, db, parent, order):
+    def _register_order_legs(
+        self,
+        db,
+        parent,
+        order,
+        *,
+        records_by_id: dict[str, OrderRecord] | None = None,
+        intents_by_client_id: dict[str, AuxiliaryIntent] | None = None,
+    ):
         if not parent.strategy_id:
             return
         for leg in order.get('legs') or []:
             leg_id = str(leg.get('id') or '')
             if not leg_id or leg_id == parent.id:
                 continue
-            record = db.scalar(select(OrderRecord).where(OrderRecord.id == leg_id, OrderRecord.user_id == self.user_id))
+            if records_by_id is not None:
+                record = records_by_id.get(leg_id)
+            else:
+                record = db.scalar(select(OrderRecord).where(OrderRecord.id == leg_id, OrderRecord.user_id == self.user_id))
             if record is None:
                 record = OrderRecord(id=leg_id, user_id=self.user_id, strategy_id=parent.strategy_id,
                     signal_id=parent.signal_id, client_order_id=str(leg.get('client_order_id') or f'leg-{leg_id}'),
@@ -698,6 +791,8 @@ class TradingEngine:
                     raw={**leg, 'parent_order_id': parent.id})
                 db.add(record)
                 db.flush()
+                if records_by_id is not None:
+                    records_by_id[record.id] = record
             elif record.strategy_id is None:
                 # A leg update can arrive before the parent POST is persisted.
                 # Exact nested broker IDs establish its owner when the parent arrives.
@@ -708,23 +803,39 @@ class TradingEngine:
                 raise RuntimeError("保护子单归属与父单不一致")
             record.account_scope = parent.account_scope
             order_state.observe(record, leg, parent=parent.id)
-            self._apply_fill_delta(db, record, leg)
+            self._apply_fill_delta(
+                db,
+                record,
+                leg,
+                records_by_id=records_by_id,
+                intents_by_client_id=intents_by_client_id,
+            )
 
     @staticmethod
     def _is_ambiguous_order_error(exc: Exception) -> bool:
         return isinstance(exc, AlpacaAmbiguousOrderError)
 
     def _apply_fill_delta(
-        self, db, record: OrderRecord, order: dict[str, Any]
+        self,
+        db,
+        record: OrderRecord,
+        order: dict[str, Any],
+        *,
+        records_by_id: dict[str, OrderRecord] | None = None,
+        intents_by_client_id: dict[str, AuxiliaryIntent] | None = None,
     ) -> None:
         if record.account_scope is None:
             record.account_scope = order_state.account_scope(self.alpaca)
         elif record.account_scope != order_state.account_scope(self.alpaca):
             raise RuntimeError("订单所属账户与当前连接不一致")
         if record.purpose and record.client_order_id:
-            intent = db.get(AuxiliaryIntent, record.client_order_id)
+            intent = (
+                intents_by_client_id.get(record.client_order_id)
+                if intents_by_client_id is not None
+                else db.get(AuxiliaryIntent, record.client_order_id)
+            )
             if (intent and intent.user_id == self.user_id and intent.account_scope == record.account_scope
-                    and intent.order_id == record.id):
+                    and intent.order_id == record.id and intent.status != record.status):
                 intent.status = record.status
         new_filled_qty = as_float(order.get("filled_qty"))
         if not math.isfinite(new_filled_qty) or new_filled_qty <= record.filled_qty:
@@ -1291,10 +1402,14 @@ class TradingEngine:
         external_fills: dict[str, str] = {}
         with SessionLocal() as db:
             flat = self._flatten_orders(orders)
-            by_id = {record.id: record for record in db.scalars(select(OrderRecord).where(
-                OrderRecord.user_id == self.user_id,
-                OrderRecord.id.in_([str(row["id"]) for row in flat if row.get("id")])
-            ))}
+            order_ids: set[str] = set()
+            for row in flat:
+                if row.get("id"):
+                    order_ids.add(str(row["id"]))
+                for leg_id in self._extract_leg_ids(row):
+                    order_ids.add(leg_id)
+            by_id = self._preload_order_records(db, order_ids)
+            intents_by_client_id = self._preload_auxiliary_intents(db, by_id)
             for order in flat:
                 record = by_id.get(str(order.get("id") or ""))
                 if record is not None:
@@ -1303,9 +1418,21 @@ class TradingEngine:
                         and as_float(order.get('filled_qty')) > record.filled_qty):
                         external_fills[record.symbol] = record.id
                     order_state.observe(record, order)
-                    self._apply_fill_delta(db, record, order)
+                    self._apply_fill_delta(
+                        db,
+                        record,
+                        order,
+                        records_by_id=by_id,
+                        intents_by_client_id=intents_by_client_id,
+                    )
                     if order.get("legs") and record.strategy_id:
-                        self._register_order_legs(db, record, order)
+                        self._register_order_legs(
+                            db,
+                            record,
+                            order,
+                            records_by_id=by_id,
+                            intents_by_client_id=intents_by_client_id,
+                        )
             db.commit()
         return external_fills
 
@@ -1473,7 +1600,7 @@ class TradingEngine:
                 order for order in observed_orders
                 if order.get("parent_order_id") in groups and as_float(order.get("filled_qty")) > 0
             ])
-            external_fills = self._sync_audit_fills(observed_orders)
+            external_fills = await asyncio.to_thread(self._sync_audit_fills, observed_orders)
             violations = self._audit_long_only_invariants(positions, open_orders)
             violations.update({symbol: 'REST 对账检测到未由 QuantPilot 跟踪的卖出增量'
                                for symbol in external_fills})
@@ -1503,7 +1630,7 @@ class TradingEngine:
                 for symbol in hard:
                     details[symbol].pop('kind', None)
                 return hard, details
-            self._protection_snapshot = self.protection_status(open_orders, positions)
+            self._protection_snapshot = await asyncio.to_thread(self.protection_status, open_orders, positions)
             self._last_protection_check = datetime.now(timezone.utc)
             if not violations:
                 return {}, details
@@ -5211,6 +5338,293 @@ class TradingEngine:
             visit(order)
         return flattened
 
+    def _reconcile_orders_db(
+        self,
+        orders: list[dict[str, Any]],
+        confirmed_missing: set[str],
+        lookup_failures: dict[str, Exception],
+        reconciliation_now: datetime,
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+        recovered_pending: list[tuple[str, str]] = []
+        expired_pending: list[tuple[str, str]] = []
+        external_sell_fills: list[tuple[str, str]] = []
+        with SessionLocal() as db:
+            pending_signals = db.scalars(
+                select(Signal).where(
+                    Signal.user_id == self.user_id,
+                    Signal.status.in_(UNRESOLVED_ORDER_STATUSES),
+                )
+            ).all()
+            pending_by_client_id = {
+                str(signal.payload.get("client_order_id")): signal
+                for signal in pending_signals
+                if signal.payload and signal.payload.get("client_order_id")
+            }
+
+            order_ids_to_load: set[str] = set()
+            for order in orders:
+                order_id = str(order.get("id") or "")
+                if order_id and order_id != "None":
+                    order_ids_to_load.add(order_id)
+                parent_id = str(order.get("parent_order_id") or "")
+                if parent_id and parent_id != "None":
+                    order_ids_to_load.add(parent_id)
+                for leg_id in self._extract_leg_ids(order):
+                    if leg_id != "None":
+                        order_ids_to_load.add(leg_id)
+
+            records_by_id = self._preload_order_records(db, order_ids_to_load)
+            intents_by_client_id = self._preload_auxiliary_intents(db, records_by_id)
+
+            leg_to_parent: dict[str, OrderRecord] = {}
+            for preloaded in records_by_id.values():
+                if preloaded.strategy_id:
+                    for leg_id in self._extract_leg_ids(preloaded.raw):
+                        leg_to_parent.setdefault(leg_id, preloaded)
+            for order in orders:
+                order_id = str(order.get("id") or "")
+                if not order_id or order_id == "None":
+                    continue
+                parent_record = records_by_id.get(order_id)
+                if parent_record is not None and parent_record.strategy_id:
+                    for leg_id in self._extract_leg_ids(order):
+                        leg_to_parent.setdefault(leg_id, parent_record)
+
+            scanned_leg_symbols: set[str] = set()
+            unlinked_symbols: set[str] = set()
+            for order in orders:
+                order_id = str(order.get("id") or "")
+                if not order_id or order_id == "None":
+                    continue
+                record = records_by_id.get(order_id)
+                if record is None:
+                    client_order_id = str(order.get("client_order_id") or "")
+                    if client_order_id and client_order_id in pending_by_client_id:
+                        continue
+                if record is None or record.strategy_id is None:
+                    parent_id = str(order.get("parent_order_id") or "")
+                    parent = records_by_id.get(parent_id) if parent_id else None
+                    if parent is None:
+                        parent = leg_to_parent.get(order_id)
+                    if parent is None:
+                        symbol = str(order.get("symbol") or "").upper()
+                        if symbol:
+                            unlinked_symbols.add(symbol)
+
+            if unlinked_symbols:
+                sorted_symbols = sorted(unlinked_symbols)
+                scanned_leg_symbols.update(sorted_symbols)
+                for candidate in self._historical_parents_with_legs(db, sorted_symbols):
+                    records_by_id.setdefault(candidate.id, candidate)
+                    for leg_id in self._extract_leg_ids(candidate.raw):
+                        leg_to_parent.setdefault(leg_id, candidate)
+
+            for order in orders:
+                order_id = str(order.get("id"))
+                if not order_id or order_id == "None":
+                    continue
+                record = records_by_id.get(order_id)
+                if record is None:
+                    client_order_id = str(order.get("client_order_id") or "")
+                    pending_signal = pending_by_client_id.get(client_order_id)
+                    if pending_signal is not None:
+                        payload = pending_signal.payload or {}
+                        record = OrderRecord(
+                            user_id=self.user_id,
+                            id=order_id,
+                            client_order_id=client_order_id,
+                            strategy_id=pending_signal.strategy_id,
+                            signal_id=pending_signal.id,
+                            purpose=execution_scope.ROLE_ENTRY if pending_signal.action in ENTRY_ACTIONS
+                            else execution_scope.ROLE_EXIT,
+                            symbol=str(
+                                order.get("symbol") or pending_signal.symbol
+                            ).upper(),
+                            side=self._order_side(order),
+                            order_type=str(order.get("type") or "market"),
+                            qty=as_float(order.get("qty") or payload.get("qty"))
+                            or None,
+                            notional=(
+                                as_float(payload.get("notional")) or None
+                                if pending_signal.action == "buy"
+                                else None
+                            ),
+                            status=str(order.get("status", "accepted")),
+                            filled_qty=0.0,
+                            raw=order,
+                        )
+                        db.add(record)
+                        db.flush()
+                        records_by_id[record.id] = record
+                        if record.strategy_id:
+                            for leg_id in self._extract_leg_ids(order):
+                                leg_to_parent.setdefault(leg_id, record)
+                        remote_status = str(order.get("status", "accepted")).lower()
+                        pending_signal.status = (
+                            "rejected"
+                            if remote_status in {"rejected", "expired"}
+                            else "submitted"
+                        )
+                        reconciled_payload = {
+                            **payload,
+                            "reconciled_order_id": order_id,
+                        }
+                        reconciled_payload.pop("next_attempt_at", None)
+                        pending_signal.payload = reconciled_payload
+                        recovered_pending.append(
+                            (pending_signal.symbol, client_order_id)
+                        )
+                        pending_by_client_id.pop(client_order_id, None)
+
+                parent = None
+                if record is None or record.strategy_id is None:
+                    parent_id = str(order.get("parent_order_id") or "")
+                    parent = records_by_id.get(parent_id) if parent_id else None
+                    if parent is None:
+                        parent = leg_to_parent.get(order_id)
+                    if parent is None:
+                        symbol = str(order.get("symbol") or "").upper()
+                        if symbol and symbol not in scanned_leg_symbols:
+                            scanned_leg_symbols.add(symbol)
+                            for candidate in self._historical_parents_with_legs(db, [symbol]):
+                                records_by_id.setdefault(candidate.id, candidate)
+                                for leg_id in self._extract_leg_ids(candidate.raw):
+                                    leg_to_parent.setdefault(leg_id, candidate)
+                            parent = leg_to_parent.get(order_id)
+                    if parent is not None and parent.strategy_id and record is not None:
+                        record.strategy_id = parent.strategy_id
+                        record.signal_id = parent.signal_id
+                        record.filled_qty = 0.0
+                    elif parent is not None and record is None:
+                        record = OrderRecord(
+                            user_id=self.user_id,
+                            id=order_id,
+                            client_order_id=str(
+                                order.get("client_order_id") or f"leg-{order_id[:20]}"
+                            ),
+                            strategy_id=parent.strategy_id,
+                            signal_id=parent.signal_id,
+                            symbol=str(order.get("symbol") or parent.symbol),
+                            side=self._order_side(order),
+                            order_type=str(order.get("type") or "bracket_leg"),
+                            qty=as_float(order.get("qty")) or None,
+                            notional=None,
+                            status=str(order.get("status", "accepted")),
+                            raw=order,
+                        )
+                        db.add(record)
+                        db.flush()
+                        records_by_id[record.id] = record
+                if record is None:
+                    client_order_id = str(order.get("client_order_id") or "")
+                    if (not client_order_id.startswith("qp-") or
+                            (self._new_external_execution(order) and not self._has_local_client_intent(db, client_order_id))):
+                        record = OrderRecord(
+                            user_id=self.user_id,
+                            id=order_id,
+                            client_order_id=(
+                                client_order_id or f"external-{order_id}"
+                            ),
+                            strategy_id=None,
+                            signal_id=None,
+                            symbol=str(order.get("symbol") or "").upper(),
+                            side=self._order_side(order),
+                            order_type=str(order.get("type") or "external"),
+                            qty=as_float(order.get("qty")) or None,
+                            notional=None,
+                            status=str(order.get("status", "unknown")),
+                            filled_qty=0.0 if self._new_external_execution(order) else as_float(order.get("filled_qty")),
+                            filled_avg_price=(
+                                as_float(order.get("filled_avg_price")) or None
+                            ),
+                            raw=order,
+                        )
+                        db.add(record)
+                        db.flush()
+                        records_by_id[record.id] = record
+                if record:
+                    previous_filled_qty = record.filled_qty
+                    order_state.observe(record, order, parent=parent.id if parent else None)
+                    self._apply_fill_delta(
+                        db,
+                        record,
+                        order,
+                        records_by_id=records_by_id,
+                        intents_by_client_id=intents_by_client_id,
+                    )
+                    self._register_order_legs(
+                        db,
+                        record,
+                        order,
+                        records_by_id=records_by_id,
+                        intents_by_client_id=intents_by_client_id,
+                    )
+                    is_sweep = record.purpose == execution_scope.ROLE_CASH_EXIT
+                    if (
+                        record.strategy_id is None
+                        and not is_sweep
+                        and record.side == "sell"
+                        and record.filled_qty > previous_filled_qty
+                    ):
+                        external_sell_fills.append((record.symbol, record.id))
+
+            for pending_signal in pending_by_client_id.values():
+                payload = pending_signal.payload or {}
+                lookup_error = lookup_failures.get(pending_signal.id)
+                if lookup_error is not None:
+                    attempts = int(payload.get("attempts") or 0) + 1
+                    delay = min(300, 15 * (2 ** min(attempts - 1, 4)))
+                    pending_signal.payload = {
+                        **payload,
+                        "error": str(lookup_error),
+                        "attempts": attempts,
+                        "last_attempt_at": reconciliation_now.isoformat(),
+                        "next_attempt_at": (
+                            reconciliation_now + timedelta(seconds=delay)
+                        ).isoformat(),
+                    }
+                    continue
+                if pending_signal.id not in confirmed_missing:
+                    continue
+                if pending_signal.status == "pending_submission":
+                    # A paused engine is allowed to discover an order that a
+                    # pre-crash POST already created, but a confirmed 404 is
+                    # not permission to submit. Keep the durable intent for
+                    # the next explicit engine resume.
+                    pending_signal.payload = {
+                        **payload,
+                        "last_reconciliation_at": reconciliation_now.isoformat(),
+                        "reconciliation_resolution": "not_found_without_submission",
+                    }
+                    continue
+                misses = int(payload.get("reconciliation_misses") or 0) + 1
+                pending_signal.payload = {
+                    **payload,
+                    "reconciliation_misses": misses,
+                    "last_reconciliation_at": reconciliation_now.isoformat(),
+                }
+                created_at = pending_signal.created_at
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=timezone.utc)
+                if (
+                    misses >= PENDING_RECONCILIATION_MIN_MISSES
+                    and reconciliation_now - created_at
+                    >= timedelta(seconds=PENDING_RECONCILIATION_TIMEOUT_SECONDS)
+                ):
+                    pending_signal.status = "rejected"
+                    pending_signal.payload = {
+                        **pending_signal.payload,
+                        "reconciliation_resolution": "not_found",
+                    }
+                    expired_pending.append(
+                        (
+                            pending_signal.symbol,
+                            str(payload.get("client_order_id") or ""),
+                        )
+                    )
+            db.commit()
+        return recovered_pending, expired_pending, external_sell_fills
+
     async def reconcile_orders(self) -> None:
         if not self.alpaca.configured:
             return
@@ -5284,209 +5698,13 @@ class TradingEngine:
                     orders.extend(self._flatten_orders([recovered]))
                     order_client_ids.add(client_order_id)
 
-            recovered_pending: list[tuple[str, str]] = []
-            expired_pending: list[tuple[str, str]] = []
-            external_sell_fills: list[tuple[str, str]] = []
-            with SessionLocal() as db:
-                pending_signals = db.scalars(
-                    select(Signal).where(
-                        Signal.user_id == self.user_id,
-                        Signal.status.in_(UNRESOLVED_ORDER_STATUSES),
-                    )
-                ).all()
-                pending_by_client_id = {
-                    str(signal.payload.get("client_order_id")): signal
-                    for signal in pending_signals
-                    if signal.payload and signal.payload.get("client_order_id")
-                }
-                for order in orders:
-                    order_id = str(order.get("id"))
-                    if not order_id or order_id == "None":
-                        continue
-                    record = db.scalar(
-                        select(OrderRecord).where(
-                            OrderRecord.id == order_id,
-                            OrderRecord.user_id == self.user_id,
-                        )
-                    )
-                    if record is None:
-                        client_order_id = str(order.get("client_order_id") or "")
-                        pending_signal = pending_by_client_id.get(client_order_id)
-                        if pending_signal is not None:
-                            payload = pending_signal.payload or {}
-                            record = OrderRecord(
-                                user_id=self.user_id,
-                                id=order_id,
-                                client_order_id=client_order_id,
-                                strategy_id=pending_signal.strategy_id,
-                                signal_id=pending_signal.id,
-                                purpose=execution_scope.ROLE_ENTRY if pending_signal.action in ENTRY_ACTIONS
-                                else execution_scope.ROLE_EXIT,
-                                symbol=str(
-                                    order.get("symbol") or pending_signal.symbol
-                                ).upper(),
-                                side=self._order_side(order),
-                                order_type=str(order.get("type") or "market"),
-                                qty=as_float(order.get("qty") or payload.get("qty"))
-                                or None,
-                                notional=(
-                                    as_float(payload.get("notional")) or None
-                                    if pending_signal.action == "buy"
-                                    else None
-                                ),
-                                status=str(order.get("status", "accepted")),
-                                filled_qty=0.0,
-                                raw=order,
-                            )
-                            db.add(record)
-                            db.flush()
-                            remote_status = str(order.get("status", "accepted")).lower()
-                            pending_signal.status = (
-                                "rejected"
-                                if remote_status in {"rejected", "expired"}
-                                else "submitted"
-                            )
-                            reconciled_payload = {
-                                **payload,
-                                "reconciled_order_id": order_id,
-                            }
-                            reconciled_payload.pop("next_attempt_at", None)
-                            pending_signal.payload = reconciled_payload
-                            recovered_pending.append(
-                                (pending_signal.symbol, client_order_id)
-                            )
-                            pending_by_client_id.pop(client_order_id, None)
-
-                    parent = None
-                    if record is None or record.strategy_id is None:
-                        parent_id = str(order.get("parent_order_id") or "")
-                        parent = db.scalar(
-                            select(OrderRecord).where(
-                                OrderRecord.id == parent_id,
-                                OrderRecord.user_id == self.user_id,
-                            )
-                        ) if parent_id else None
-                        if parent is None:
-                            parent = self._parent_record_for_leg(db, order)
-                        if parent is not None and parent.strategy_id and record is not None:
-                            record.strategy_id = parent.strategy_id
-                            record.signal_id = parent.signal_id
-                            record.filled_qty = 0.0
-                        elif parent is not None and record is None:
-                            record = OrderRecord(
-                                user_id=self.user_id,
-                                id=order_id,
-                                client_order_id=str(
-                                    order.get("client_order_id") or f"leg-{order_id[:20]}"
-                                ),
-                                strategy_id=parent.strategy_id,
-                                signal_id=parent.signal_id,
-                                symbol=str(order.get("symbol") or parent.symbol),
-                                side=self._order_side(order),
-                                order_type=str(order.get("type") or "bracket_leg"),
-                                qty=as_float(order.get("qty")) or None,
-                                notional=None,
-                                status=str(order.get("status", "accepted")),
-                                raw=order,
-                            )
-                            db.add(record)
-                            db.flush()
-                    if record is None:
-                        client_order_id = str(order.get("client_order_id") or "")
-                        parent_id = str(order.get("parent_order_id") or "")
-                        if (not client_order_id.startswith("qp-") or
-                                (self._new_external_execution(order) and not self._has_local_client_intent(db, client_order_id))):
-                            record = OrderRecord(
-                                user_id=self.user_id,
-                                id=order_id,
-                                client_order_id=(
-                                    client_order_id or f"external-{order_id}"
-                                ),
-                                strategy_id=None,
-                                signal_id=None,
-                                symbol=str(order.get("symbol") or "").upper(),
-                                side=self._order_side(order),
-                                order_type=str(order.get("type") or "external"),
-                                qty=as_float(order.get("qty")) or None,
-                                notional=None,
-                                status=str(order.get("status", "unknown")),
-                                filled_qty=0.0 if self._new_external_execution(order) else as_float(order.get("filled_qty")),
-                                filled_avg_price=(
-                                    as_float(order.get("filled_avg_price")) or None
-                                ),
-                                raw=order,
-                            )
-                            db.add(record)
-                            db.flush()
-                    if record:
-                        previous_filled_qty = record.filled_qty
-                        order_state.observe(record, order, parent=parent.id if parent else None)
-                        self._apply_fill_delta(db, record, order)
-                        self._register_order_legs(db, record, order)
-                        is_sweep = record.purpose == execution_scope.ROLE_CASH_EXIT
-                        if (
-                            record.strategy_id is None
-                            and not is_sweep
-                            and record.side == "sell"
-                            and record.filled_qty > previous_filled_qty
-                        ):
-                            external_sell_fills.append((record.symbol, record.id))
-
-                for pending_signal in pending_by_client_id.values():
-                    payload = pending_signal.payload or {}
-                    lookup_error = lookup_failures.get(pending_signal.id)
-                    if lookup_error is not None:
-                        attempts = int(payload.get("attempts") or 0) + 1
-                        delay = min(300, 15 * (2 ** min(attempts - 1, 4)))
-                        pending_signal.payload = {
-                            **payload,
-                            "error": str(lookup_error),
-                            "attempts": attempts,
-                            "last_attempt_at": reconciliation_now.isoformat(),
-                            "next_attempt_at": (
-                                reconciliation_now + timedelta(seconds=delay)
-                            ).isoformat(),
-                        }
-                        continue
-                    if pending_signal.id not in confirmed_missing:
-                        continue
-                    if pending_signal.status == "pending_submission":
-                        # A paused engine is allowed to discover an order that a
-                        # pre-crash POST already created, but a confirmed 404 is
-                        # not permission to submit. Keep the durable intent for
-                        # the next explicit engine resume.
-                        pending_signal.payload = {
-                            **payload,
-                            "last_reconciliation_at": reconciliation_now.isoformat(),
-                            "reconciliation_resolution": "not_found_without_submission",
-                        }
-                        continue
-                    misses = int(payload.get("reconciliation_misses") or 0) + 1
-                    pending_signal.payload = {
-                        **payload,
-                        "reconciliation_misses": misses,
-                        "last_reconciliation_at": reconciliation_now.isoformat(),
-                    }
-                    created_at = pending_signal.created_at
-                    if created_at.tzinfo is None:
-                        created_at = created_at.replace(tzinfo=timezone.utc)
-                    if (
-                        misses >= PENDING_RECONCILIATION_MIN_MISSES
-                        and reconciliation_now - created_at
-                        >= timedelta(seconds=PENDING_RECONCILIATION_TIMEOUT_SECONDS)
-                    ):
-                        pending_signal.status = "rejected"
-                        pending_signal.payload = {
-                            **pending_signal.payload,
-                            "reconciliation_resolution": "not_found",
-                        }
-                        expired_pending.append(
-                            (
-                                pending_signal.symbol,
-                                str(payload.get("client_order_id") or ""),
-                            )
-                        )
-                db.commit()
+            recovered_pending, expired_pending, external_sell_fills = await asyncio.to_thread(
+                self._reconcile_orders_db,
+                orders,
+                confirmed_missing,
+                lookup_failures,
+                reconciliation_now,
+            )
             newly_quarantined: set[str] = set()
             for symbol, order_id in external_sell_fills:
                 if self._activate_execution_incident(

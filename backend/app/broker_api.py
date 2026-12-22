@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
+from . import database
 from .config import get_settings
 from .dependencies import ActiveRuntime, CurrentUserId, DbSession
 from .models import BrokerSettings, BrokerLiveChallenge, EventLog, RiskSettings
@@ -45,29 +46,35 @@ def market_data_status(runtime: ActiveRuntime):
 @router.put("/market-data")
 async def set_market_data_source(
     payload: MarketDataSourceUpdate,
-    db: DbSession,
     runtime: ActiveRuntime,
     user_id: CurrentUserId,
 ):
     """Only bar/quote reads move; orders, positions and account stay on the broker."""
     async with _configuration_lock:
-        current = db.get(BrokerSettings, user_id)
-        if current is None:
-            current = BrokerSettings(user_id=user_id)
-            db.add(current)
-        if payload.source == 'alpaca' and current.broker == 'ibkr' and not build_alpaca(runtime.alpaca.settings, user_id).configured:
-            raise HTTPException(status_code=422, detail='请先在设置页填写 Alpaca 密钥（免费账户即可），才能使用 Alpaca 行情')
-        current.market_data_source = payload.source
-        db.add(EventLog(user_id=user_id, category='broker', level='info',
-                        message=f"行情来源改为 {'Alpaca 免费行情' if payload.source == 'alpaca' else 'IBKR 行情'}",
-                        details={'source': payload.source}))
-        db.commit()
-        db.refresh(current)
-        if current.broker == 'ibkr':
-            client = with_market_data(runtime.alpaca.settings, user_id, current,
-                                      build_ibkr(runtime.alpaca.settings, current))
+        def _save_source():
+            with database.SessionLocal() as db:
+                current = db.get(BrokerSettings, user_id)
+                if current is None:
+                    current = BrokerSettings(user_id=user_id)
+                    db.add(current)
+                if payload.source == 'alpaca' and current.broker == 'ibkr' and not build_alpaca(runtime.alpaca.settings, user_id).configured:
+                    raise HTTPException(status_code=422, detail='请先在设置页填写 Alpaca 密钥（免费账户即可），才能使用 Alpaca 行情')
+                current.market_data_source = payload.source
+                db.add(EventLog(user_id=user_id, category='broker', level='info',
+                                message=f"行情来源改为 {'Alpaca 免费行情' if payload.source == 'alpaca' else 'IBKR 行情'}",
+                                details={'source': payload.source}))
+                db.commit()
+                db.refresh(current)
+                client = None
+                if current.broker == 'ibkr':
+                    client = with_market_data(runtime.alpaca.settings, user_id, current,
+                                              build_ibkr(runtime.alpaca.settings, current))
+                return current.market_data_source, client
+
+        configured_source, client = await asyncio.to_thread(_save_source)
+        if client is not None:
             await runtime.replace_broker(client)
-    return {**market_data_info(runtime.alpaca), "configured_source": current.market_data_source}
+    return {**market_data_info(runtime.alpaca), "configured_source": configured_source}
 
 
 @router.get("/config")
@@ -145,52 +152,56 @@ def live_challenge(
 @router.put("/config")
 async def change_broker(
     payload: BrokerConfigUpdate,
-    db: DbSession,
     runtime: ActiveRuntime,
     user_id: CurrentUserId,
 ):
     values = target_values(payload)
-    current = db.get(BrokerSettings, user_id)
-    revision = current.revision if current else 0
-    if values["revision"] != revision:
-        raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新操作")
-    values["revision"] += 1
     live = values["broker"] == "ibkr" and values["trading_mode"] == "live"
-    now = datetime.now(timezone.utc)
     token_hash = hashlib.sha256(payload.challenge_token.encode()).hexdigest()
-    if live:
-        if payload.confirmation_text != LIVE_CONFIRMATION_TEXT:
-            raise HTTPException(status_code=422, detail="启用真实账户前必须准确输入“我同意并确认”")
-        challenge = db.get(BrokerLiveChallenge, token_hash)
-        if (
-            challenge is None
-            or challenge.user_id != user_id
-            or challenge.used_at is not None
-            or challenge.revision != revision
-            or challenge.context_hash != context_hash(values)
-            or challenge.expires_at.replace(tzinfo=timezone.utc) <= now
-        ):
-            raise HTTPException(
-                status_code=409, detail="真实账户确认已失效或不属于当前配置，请重新打开风险确认弹窗"
-            )
-    if values["broker"] == "ibkr" and values["ibkr_account_id"]:
-        other = db.scalar(
-            select(BrokerSettings.user_id).where(
-                BrokerSettings.user_id != user_id,
-                BrokerSettings.broker == "ibkr",
-                (BrokerSettings.ibkr_gateway_url == values["ibkr_gateway_url"])
-                | (BrokerSettings.ibkr_account_id == values["ibkr_account_id"]),
-            )
-        )
-        if other is not None:
-            raise HTTPException(
-                status_code=409, detail="此网关或账户已由其他用户使用，请使用独立IBKR网关和账户"
-            )
-    try:
-        async with _configuration_lock, runtime.engine.connection_reconfiguration(
-            "券商/账户配置已更新，请核对后手动启动引擎"
-        ):
-            db.expire_all()
+
+    def _preflight() -> int:
+        with database.SessionLocal() as db:
+            current = db.get(BrokerSettings, user_id)
+            revision = current.revision if current else 0
+            if values["revision"] != revision:
+                raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新操作")
+            next_values = {**values, "revision": revision + 1}
+            now = datetime.now(timezone.utc)
+            if live:
+                if payload.confirmation_text != LIVE_CONFIRMATION_TEXT:
+                    raise HTTPException(status_code=422, detail="启用真实账户前必须准确输入“我同意并确认”")
+                challenge = db.get(BrokerLiveChallenge, token_hash)
+                if (
+                    challenge is None
+                    or challenge.user_id != user_id
+                    or challenge.used_at is not None
+                    or challenge.revision != revision
+                    or challenge.context_hash != context_hash(next_values)
+                    or challenge.expires_at.replace(tzinfo=timezone.utc) <= now
+                ):
+                    raise HTTPException(
+                        status_code=409, detail="真实账户确认已失效或不属于当前配置，请重新打开风险确认弹窗"
+                    )
+            if values["broker"] == "ibkr" and values["ibkr_account_id"]:
+                other = db.scalar(
+                    select(BrokerSettings.user_id).where(
+                        BrokerSettings.user_id != user_id,
+                        BrokerSettings.broker == "ibkr",
+                        (BrokerSettings.ibkr_gateway_url == values["ibkr_gateway_url"])
+                        | (BrokerSettings.ibkr_account_id == values["ibkr_account_id"]),
+                    )
+                )
+                if other is not None:
+                    raise HTTPException(
+                        status_code=409, detail="此网关或账户已由其他用户使用，请使用独立IBKR网关和账户"
+                    )
+            return revision
+
+    revision = await asyncio.to_thread(_preflight)
+    values["revision"] = revision + 1
+
+    def _recheck_locked() -> None:
+        with database.SessionLocal() as db:
             current = db.get(BrokerSettings, user_id)
             if (current.revision if current else 0) != revision:
                 raise HTTPException(status_code=409, detail="连接配置已变化，请重新确认")
@@ -201,17 +212,12 @@ async def change_broker(
                     (BrokerSettings.ibkr_account_id == values['ibkr_account_id']),
                 )) is not None:
                     raise HTTPException(status_code=409, detail='此网关或账户已由其他用户使用')
-                probe = IBKRService(
-                    runtime.alpaca.settings,
-                    gateway_url=values["ibkr_gateway_url"],
-                    account_id=values["ibkr_account_id"],
-                    trading_mode=values["trading_mode"],
-                    verify_tls=values["ibkr_verify_tls"],
-                )
-                await asyncio.to_thread(probe.select_account)
-                await asyncio.to_thread(probe.get_account)
+
+    def _commit_and_build():
+        with database.SessionLocal() as db:
+            current = db.get(BrokerSettings, user_id)
+            now = datetime.now(timezone.utc)
             if live:
-                now = datetime.now(timezone.utc)
                 consumed = db.execute(
                     update(BrokerLiveChallenge)
                     .where(
@@ -254,19 +260,36 @@ async def change_broker(
             db.commit()
             db.refresh(current)
             if values["broker"] == "ibkr":
-                client = with_market_data(runtime.alpaca.settings, user_id, current,
-                                          build_ibkr(runtime.alpaca.settings, current))
-            else:
-                # Current config already points to Alpaca; the factory loads only this user's keys.
-                client = UserRuntimeManager(runtime.alpaca.settings)._build(user_id).alpaca
+                return with_market_data(runtime.alpaca.settings, user_id, current,
+                                        build_ibkr(runtime.alpaca.settings, current))
+            # Current config already points to Alpaca; the factory loads only this user's keys.
+            return UserRuntimeManager(runtime.alpaca.settings)._build(user_id).alpaca
+
+    def _read_config():
+        with database.SessionLocal() as db:
+            return broker_config(db=db, user_id=user_id)
+
+    try:
+        async with _configuration_lock, runtime.engine.connection_reconfiguration(
+            "券商/账户配置已更新，请核对后手动启动引擎"
+        ):
+            await asyncio.to_thread(_recheck_locked)
+            if values["broker"] == "ibkr" and values["ibkr_account_id"]:
+                probe = IBKRService(
+                    runtime.alpaca.settings,
+                    gateway_url=values["ibkr_gateway_url"],
+                    account_id=values["ibkr_account_id"],
+                    trading_mode=values["trading_mode"],
+                    verify_tls=values["ibkr_verify_tls"],
+                )
+                await asyncio.to_thread(probe.select_account)
+                await asyncio.to_thread(probe.get_account)
+            client = await asyncio.to_thread(_commit_and_build)
             await runtime.replace_broker(client)
     except ConnectionReconfigurationBlockedError as exc:
-        db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except IBKRError as exc:
-        db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
-        db.rollback()
         raise HTTPException(status_code=409, detail='此IBKR网关或账户已被使用，请刷新后使用独立连接') from exc
-    return broker_config(db=db, user_id=user_id)
+    return await asyncio.to_thread(_read_config)

@@ -18,6 +18,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, defer
 
 from . import __version__ as APP_VERSION
+from . import database
 from .database import SessionLocal, get_db as get_db
 from .dependencies import (
     ActiveEngine,
@@ -31,6 +32,12 @@ from .dependencies import (
     get_runtime as get_runtime,
     require_session as require_session,
 )
+
+_DEFAULT_SESSION_LOCAL = SessionLocal
+
+
+def _session_local():
+    return SessionLocal if SessionLocal is not _DEFAULT_SESSION_LOCAL else database.SessionLocal
 from .models import (
     AuxiliaryIntent,
     BacktestRun,
@@ -208,17 +215,19 @@ def connection_config(alpaca: AlpacaClient,
 
 
 async def rebuild_market_data(runtime: UserRuntime, user_id: int) -> None:
-    with SessionLocal() as db:
-        broker_settings = db.get(BrokerSettings, user_id)
-    client = with_market_data(runtime.alpaca.settings, user_id, broker_settings,
-                              build_ibkr(runtime.alpaca.settings, broker_settings))
+    def _build_client():
+        with _session_local()() as db:
+            broker_settings = db.get(BrokerSettings, user_id)
+        return with_market_data(runtime.alpaca.settings, user_id, broker_settings,
+                                build_ibkr(runtime.alpaca.settings, broker_settings))
+
+    client = await asyncio.to_thread(_build_client)
     await runtime.replace_broker(client)
 
 
 @router.put("/connection/config", response_model=ConnectionConfigRead)
 async def update_connection_config(
     payload: ConnectionConfigUpdate,
-    db: DbSession,
     alpaca: AlpacaClient,
     engine: ActiveEngine,
     runtime: ActiveRuntime = None,
@@ -243,21 +252,8 @@ async def update_connection_config(
     except Exception as exc:
         raise HTTPException(status_code=500, detail="无法安全保存本机 Alpaca 配置") from exc
 
-    if data_only:
-        # IBKR executes; these keys only feed bars/quotes, so trading is not paused.
-        saved = db.scalar(select(ConnectionConfig).where(ConnectionConfig.user_id == user_id))
-        if saved is None:
-            db.add(ConnectionConfig(user_id=user_id, api_key_cipher=api_key_cipher,
-                                    api_secret_cipher=api_secret_cipher, data_feed="iex"))
-        else:
-            saved.api_key_cipher, saved.api_secret_cipher, saved.data_feed = api_key_cipher, api_secret_cipher, "iex"
-        db.commit()
-        await rebuild_market_data(runtime, user_id)
-        return data_keys_client(runtime.alpaca, user_id).connection_config()
-
-    reason = "Alpaca 连接配置已更新，请检查后重新启动引擎"
-    try:
-        async with engine.connection_reconfiguration(reason):
+    def _save_connection_config():
+        with _session_local()() as db:
             saved = db.scalar(
                 select(ConnectionConfig).where(ConnectionConfig.user_id == user_id)
             )
@@ -275,13 +271,25 @@ async def update_connection_config(
                 saved.data_feed = "iex"
             db.commit()
             db.refresh(saved)
+            return saved.updated_at
+
+    if data_only:
+        # IBKR executes; these keys only feed bars/quotes, so trading is not paused.
+        await asyncio.to_thread(_save_connection_config)
+        await rebuild_market_data(runtime, user_id)
+        return await asyncio.to_thread(lambda: data_keys_client(runtime.alpaca, user_id).connection_config())
+
+    reason = "Alpaca 连接配置已更新，请检查后重新启动引擎"
+    try:
+        async with engine.connection_reconfiguration(reason):
+            updated_at = await asyncio.to_thread(_save_connection_config)
             await asyncio.to_thread(
                 alpaca.configure,
                 api_key_id,
                 api_secret_key,
                 feed="iex",
                 source="web",
-                updated_at=saved.updated_at,
+                updated_at=updated_at,
             )
             engine.reset_connection()
     except ConnectionReconfigurationBlockedError as exc:
@@ -291,28 +299,28 @@ async def update_connection_config(
 
 @router.delete("/connection/config", response_model=ConnectionConfigRead)
 async def delete_connection_config(
-    db: DbSession,
     alpaca: AlpacaClient,
     engine: ActiveEngine,
     runtime: ActiveRuntime,
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
-    if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca':
-        saved = db.scalar(select(ConnectionConfig).where(ConnectionConfig.user_id == user_id))
-        if saved is not None:
-            db.delete(saved)
-            db.commit()
-        await rebuild_market_data(runtime, user_id)
-        return data_keys_client(runtime.alpaca, user_id).connection_config()
-    reason = "已移除网页 Alpaca 配置，请检查后重新启动引擎"
-    try:
-        async with engine.connection_reconfiguration(reason):
+    def _delete_connection_config() -> None:
+        with _session_local()() as db:
             saved = db.scalar(
                 select(ConnectionConfig).where(ConnectionConfig.user_id == user_id)
             )
             if saved is not None:
                 db.delete(saved)
                 db.commit()
+
+    if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca':
+        await asyncio.to_thread(_delete_connection_config)
+        await rebuild_market_data(runtime, user_id)
+        return await asyncio.to_thread(lambda: data_keys_client(runtime.alpaca, user_id).connection_config())
+    reason = "已移除网页 Alpaca 配置，请检查后重新启动引擎"
+    try:
+        async with engine.connection_reconfiguration(reason):
+            await asyncio.to_thread(_delete_connection_config)
             if user_id == 1:
                 await asyncio.to_thread(alpaca.configure_from_env)
             else:
@@ -586,13 +594,18 @@ def delete_watchlist_group(group_id: int, db: DbSession,
 
 
 @router.post("/watchlist/items")
-async def add_watchlist_item(payload: WatchlistItemCreate, db: DbSession,
+async def add_watchlist_item(payload: WatchlistItemCreate,
                              alpaca: AlpacaClient,
                              user_id: CurrentUserId) -> list[dict[str, Any]]:
-    group = owned_group(db, user_id, payload.group_id)
-    if db.get(WatchlistItem, (user_id, payload.symbol)) is not None:
-        raise HTTPException(status_code=409, detail=f"{payload.symbol} 已在自选列表中")
-    ensure_subscription_limit(db, user_id, extra=payload.symbol)
+    def _validate_target() -> int:
+        with _session_local()() as db:
+            group = owned_group(db, user_id, payload.group_id)
+            if db.get(WatchlistItem, (user_id, payload.symbol)) is not None:
+                raise HTTPException(status_code=409, detail=f"{payload.symbol} 已在自选列表中")
+            ensure_subscription_limit(db, user_id, extra=payload.symbol)
+            return group.id
+
+    group_id = await asyncio.to_thread(_validate_target)
     if alpaca.configured:
         try:
             asset = await asyncio.to_thread(alpaca.get_asset, payload.symbol)
@@ -600,10 +613,15 @@ async def add_watchlist_item(payload: WatchlistItemCreate, db: DbSession,
             raise HTTPException(status_code=422, detail=f"无法确认股票代码 {payload.symbol}，请检查拼写或稍后重试") from exc
         if not asset.get("tradable", True):
             raise HTTPException(status_code=422, detail=f"{payload.symbol} 当前不可交易")
-    count = len(db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.group_id == group.id)).all())
-    db.add(WatchlistItem(user_id=user_id, symbol=payload.symbol, group_id=group.id, position=count))
-    db.commit()
-    return watchlist_groups_view(db, user_id)
+
+    def _insert_item() -> list[dict[str, Any]]:
+        with _session_local()() as db:
+            count = len(db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.group_id == group_id)).all())
+            db.add(WatchlistItem(user_id=user_id, symbol=payload.symbol, group_id=group_id, position=count))
+            db.commit()
+            return watchlist_groups_view(db, user_id)
+
+    return await asyncio.to_thread(_insert_item)
 
 
 @router.patch("/watchlist/items/{symbol}")
@@ -854,25 +872,28 @@ def enable_strategy(
 @router.post("/strategies/{strategy_id}/disable", response_model=StrategyRead)
 async def disable_strategy(
     strategy_id: str,
-    db: DbSession,
     engine: ActiveEngine,
     user_id: CurrentUserId,
-) -> Strategy:
+) -> StrategyRead:
     try:
         await engine.disable_strategy(strategy_id)
     except KeyError:
         raise HTTPException(status_code=404, detail="策略不存在")
     except StrategyExecutionActiveError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    db.expire_all()
-    strategy = db.scalar(
-        select(Strategy).where(
-            Strategy.id == strategy_id, Strategy.owner_user_id == user_id
-        )
-    )
-    if strategy is None:  # pragma: no cover - protected by the engine gate
-        raise HTTPException(status_code=404, detail="策略不存在")
-    return strategy
+
+    def _read_strategy() -> StrategyRead:
+        with _session_local()() as db:
+            strategy = db.scalar(
+                select(Strategy).where(
+                    Strategy.id == strategy_id, Strategy.owner_user_id == user_id
+                )
+            )
+            if strategy is None:  # pragma: no cover - protected by the engine gate
+                raise HTTPException(status_code=404, detail="策略不存在")
+            return StrategyRead.model_validate(strategy)
+
+    return await asyncio.to_thread(_read_strategy)
 
 
 @router.get("/strategies/{strategy_id}/versions", response_model=list[StrategyVersionRead])
@@ -975,18 +996,25 @@ async def execute_backtest_job(
     alpaca: AlpacaService,
 ) -> None:
     async with backtest_semaphore:
-        with SessionLocal() as db:
-            run = db.scalar(
-                select(BacktestRun).where(
-                    BacktestRun.id == run_id, BacktestRun.user_id == user_id
+        def _mark_running() -> tuple[dict[str, Any], dict[str, Any]] | None:
+            with _session_local()() as db:
+                run = db.scalar(
+                    select(BacktestRun).where(
+                        BacktestRun.id == run_id, BacktestRun.user_id == user_id
+                    )
                 )
-            )
-            if run is None:
-                return
-            run.status = "running"
-            frozen_parameters = deepcopy(run.parameters)
-            frozen_risk = frozen_parameters.get('risk_settings', {})
-            db.commit()
+                if run is None:
+                    return None
+                run.status = "running"
+                frozen_parameters = deepcopy(run.parameters)
+                frozen_risk = frozen_parameters.get('risk_settings', {})
+                db.commit()
+                return frozen_parameters, frozen_risk
+
+        started = await asyncio.to_thread(_mark_running)
+        if started is None:
+            return
+        frozen_parameters, frozen_risk = started
         await websocket_manager.broadcast(user_id, "backtest", {"id": run_id, "status": "running"})
 
         definition = RuleDefinition.model_validate(definition_data)
@@ -1105,41 +1133,54 @@ async def execute_backtest_job(
 
         try:
             metrics, equity, benchmark, trades, artifact, metadata = await asyncio.to_thread(execute)
-            with SessionLocal() as db:
-                run = db.scalar(
-                    select(BacktestRun).where(
-                        BacktestRun.id == run_id, BacktestRun.user_id == user_id
+
+            def _save_completed() -> bool:
+                with _session_local()() as db:
+                    run = db.scalar(
+                        select(BacktestRun).where(
+                            BacktestRun.id == run_id, BacktestRun.user_id == user_id
+                        )
                     )
-                )
-                if run is None:
-                    return
-                run.status = "completed"
-                run.decisions = metadata.pop('decisions', None) or []
-                run.parameters = {**frozen_parameters, **metadata, 'strategy_definition': definition_data}
-                db.add(BacktestArtifact(run_id=run.id, content=artifact))
-                run.metrics = metrics
-                run.equity_curve = equity
-                run.benchmark_curve = benchmark
-                run.trades = trades
-                run.error = None
-                run.completed_at = utcnow()
-                db.commit()
+                    if run is None:
+                        return False
+                    run.status = "completed"
+                    run.decisions = metadata.pop('decisions', None) or []
+                    run.parameters = {**frozen_parameters, **metadata, 'strategy_definition': definition_data}
+                    db.add(BacktestArtifact(run_id=run.id, content=artifact))
+                    run.metrics = metrics
+                    run.equity_curve = equity
+                    run.benchmark_curve = benchmark
+                    run.trades = trades
+                    run.error = None
+                    run.completed_at = utcnow()
+                    db.commit()
+                    return True
+
+            if not await asyncio.to_thread(_save_completed):
+                return
             await websocket_manager.broadcast(
                 user_id, "backtest", {"id": run_id, "status": "completed"}
             )
         except Exception as exc:
-            with SessionLocal() as db:
-                run = db.scalar(
-                    select(BacktestRun).where(
-                        BacktestRun.id == run_id, BacktestRun.user_id == user_id
+            error_message = str(exc)
+
+            def _save_failed() -> bool:
+                with _session_local()() as db:
+                    run = db.scalar(
+                        select(BacktestRun).where(
+                            BacktestRun.id == run_id, BacktestRun.user_id == user_id
+                        )
                     )
-                )
-                if run is None:
-                    return
-                run.status = "failed"
-                run.error = str(exc)
-                run.completed_at = utcnow()
-                db.commit()
+                    if run is None:
+                        return False
+                    run.status = "failed"
+                    run.error = error_message
+                    run.completed_at = utcnow()
+                    db.commit()
+                    return True
+
+            if not await asyncio.to_thread(_save_failed):
+                return
             await websocket_manager.broadcast(
                 user_id,
                 "backtest",
@@ -1148,7 +1189,7 @@ async def execute_backtest_job(
 
 
 @router.post("/backtests", response_model=BacktestSummaryRead, status_code=202)
-async def create_backtest(
+def create_backtest(
     payload: BacktestRequest,
     background_tasks: BackgroundTasks,
     db: DbSession,
@@ -1344,7 +1385,7 @@ def _owned_study(db: Session, study_id: str, user_id: int, *deferred: Any) -> Re
 
 
 def _load_study_frames(study_id: str) -> dict[str, pd.DataFrame]:
-    with SessionLocal() as db:
+    with _session_local()() as db:
         artifact = db.get(ResearchArtifact, study_id)
         if artifact is None:
             raise ValueError("研究快照不存在")
@@ -1371,13 +1412,18 @@ async def _study_job(study_id: str, work) -> None:
         try:
             await asyncio.to_thread(work)
         except Exception as exc:
-            with SessionLocal() as db:
-                study = db.get(ResearchStudy, study_id)
-                if study is not None:
-                    study.error = str(exc)[:500]
-                    study.status = {"preparing": "failed", "evaluating": "frozen",
-                                    "training": "exploring"}.get(study.status, study.status)
-                    db.commit()
+            error_message = str(exc)[:500]
+
+            def _record_study_error() -> None:
+                with _session_local()() as db:
+                    study = db.get(ResearchStudy, study_id)
+                    if study is not None:
+                        study.error = error_message
+                        study.status = {"preparing": "failed", "evaluating": "frozen",
+                                        "training": "exploring"}.get(study.status, study.status)
+                        db.commit()
+
+            await asyncio.to_thread(_record_study_error)
 
 
 @router.get("/research/studies")
@@ -1410,9 +1456,9 @@ def get_study(study_id: str, db: DbSession, user_id: CurrentUserId) -> dict[str,
 
 
 @router.post("/research/studies", status_code=202)
-async def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks,
-                       db: DbSession, alpaca: AlpacaClient,
-                       user_id: CurrentUserId) -> dict[str, Any]:
+def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks,
+                 db: DbSession, alpaca: AlpacaClient,
+                 user_id: CurrentUserId) -> dict[str, Any]:
     strategy = db.scalar(select(Strategy).where(
         Strategy.id == payload.strategy_id,
         (Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id)))
@@ -1455,7 +1501,7 @@ async def create_study(payload: ResearchStudyCreate, background_tasks: Backgroun
         base = definition.model_dump(mode="json")
         result = research.run_window(base, frames, payload.train_start, payload.train_end, params)
         trial = research.make_trial("原始参数", "base", base, result, digest)
-        with SessionLocal() as session:
+        with _session_local()() as session:
             session.add(ResearchArtifact(study_id=study_id, content=content))
             row = session.get(ResearchStudy, study_id)
             row.trials = [trial]
@@ -1469,8 +1515,8 @@ async def create_study(payload: ResearchStudyCreate, background_tasks: Backgroun
 
 
 @router.post("/research/studies/{study_id}/trials", status_code=202)
-async def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: BackgroundTasks,
-                     db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
+def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: BackgroundTasks,
+               db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status != "exploring":
         raise HTTPException(status_code=409, detail="参数已冻结或研究未就绪，不能再在训练期试验")
@@ -1503,7 +1549,7 @@ async def add_trials(study_id: str, payload: ResearchTrialRequest, background_ta
                                           research.run_window(definition, frames, train_start, train_end, params),
                                           params.get("dataset_sha256", ""))
                       for label, definition in variants]
-        with SessionLocal() as session:
+        with _session_local()() as session:
             row = session.get(ResearchStudy, study_id)
             if row.status != "training":
                 return
@@ -1530,8 +1576,8 @@ def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: DbSession,
 
 
 @router.post("/research/studies/{study_id}/evaluate", status_code=202)
-async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSession,
-                         user_id: CurrentUserId) -> dict[str, Any]:
+def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSession,
+                   user_id: CurrentUserId) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status == "evaluated":
         raise HTTPException(status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）")
@@ -1567,7 +1613,7 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: D
             if frozen_trial and frozen_trial["kind"] == "base" else research.stability(trials, params.get("base_trial_id")),
             "intrabar_scenarios": (oos.metrics or {}).get("intrabar_scenarios"),
         }
-        with SessionLocal() as session:
+        with _session_local()() as session:
             row = session.get(ResearchStudy, study_id)
             row.report = report
             row.status = "evaluated"
@@ -1729,7 +1775,7 @@ async def monitoring_summary(
     snapshot = await engine.portfolio_snapshot() if include_portfolio else None
 
     def read() -> dict[str, Any]:
-        with SessionLocal() as db:
+        with _session_local()() as db:
             settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
             connection_info = connection(alpaca)
             status = engine_status(db, alpaca, engine, user_id)
@@ -1783,7 +1829,7 @@ async def performance_strategies(
     portfolio_snapshot = await engine.portfolio_snapshot()
 
     def read() -> dict[str, Any]:
-        with SessionLocal() as db:
+        with _session_local()() as db:
             prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []
                       if portfolio_snapshot["status"] == "ok" and row.get("current_price")}
             closes, closes_status = performance_daily_closes(alpaca, db, user_id)
@@ -1926,18 +1972,21 @@ def delete_ai_settings(db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
 
 
 @router.post("/ai/strategy-draft")
-async def ai_strategy_draft(payload: StrategyDraftRequest, db: DbSession,
+async def ai_strategy_draft(payload: StrategyDraftRequest,
                             alpaca: AlpacaClient,
                             user_id: CurrentUserId) -> dict[str, Any]:
-    row = db.get(LlmSettings, user_id)
-    if row is None:
-        raise HTTPException(status_code=409, detail="请先在设置页配置大模型服务")
-    try:
-        api_key = decrypt_credential(row.api_key_cipher, alpaca.settings)
-    except CredentialDecryptionError as exc:
-        raise HTTPException(status_code=409, detail="大模型 API Key 无法解密，请重新保存") from exc
-    provider, base_url, model = row.provider, row.base_url, row.model
-    db.close()
+    def _load_llm() -> tuple[str, str, str, str]:
+        with _session_local()() as db:
+            row = db.get(LlmSettings, user_id)
+            if row is None:
+                raise HTTPException(status_code=409, detail="请先在设置页配置大模型服务")
+            try:
+                api_key = decrypt_credential(row.api_key_cipher, alpaca.settings)
+            except CredentialDecryptionError as exc:
+                raise HTTPException(status_code=409, detail="大模型 API Key 无法解密，请重新保存") from exc
+            return row.provider, row.base_url, row.model, api_key
+
+    provider, base_url, model, api_key = await asyncio.to_thread(_load_llm)
     try:
         return await draft_strategy(payload.text, provider=provider, base_url=base_url, model=model,
                                     api_key=api_key, current=payload.current_definition)
@@ -1946,20 +1995,23 @@ async def ai_strategy_draft(payload: StrategyDraftRequest, db: DbSession,
 
 
 @router.post("/ai/test")
-async def ai_test(payload: LlmSettingsUpdate, db: DbSession,
+async def ai_test(payload: LlmSettingsUpdate,
                   alpaca: AlpacaClient,
                   user_id: CurrentUserId) -> dict[str, Any]:
     """Test the form values; a blank key reuses the saved one without revealing it."""
     api_key = payload.api_key.strip()
     if not api_key:
-        row = db.get(LlmSettings, user_id)
-        if row is None:
-            raise HTTPException(status_code=422, detail="请填写 API Key")
-        try:
-            api_key = decrypt_credential(row.api_key_cipher, alpaca.settings)
-        except CredentialDecryptionError as exc:
-            raise HTTPException(status_code=409, detail="已保存的 API Key 无法解密，请重新填写") from exc
-    db.close()
+        def _load_api_key() -> str:
+            with _session_local()() as db:
+                row = db.get(LlmSettings, user_id)
+                if row is None:
+                    raise HTTPException(status_code=422, detail="请填写 API Key")
+                try:
+                    return decrypt_credential(row.api_key_cipher, alpaca.settings)
+                except CredentialDecryptionError as exc:
+                    raise HTTPException(status_code=409, detail="已保存的 API Key 无法解密，请重新填写") from exc
+
+        api_key = await asyncio.to_thread(_load_api_key)
     try:
         reply = await test_connection(provider=payload.provider, base_url=payload.base_url.strip(),
                                       model=payload.model.strip(), api_key=api_key)
@@ -2018,17 +2070,20 @@ async def cancel_orders(payload: AccountCancelAction, engine: ActiveEngine) -> A
 @router.post("/strategies/{strategy_id}/cancel-entries")
 async def cancel_strategy_entries(
     strategy_id: str,
-    db: DbSession,
     engine: ActiveEngine,
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
     """Cancel one strategy's unfilled entries; its protective orders stay active."""
-    strategy = db.scalar(select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id))
-    if strategy is None:
-        raise HTTPException(status_code=404, detail="策略不存在")
-    db.close()
+    def _strategy_name() -> str:
+        with _session_local()() as db:
+            strategy = db.scalar(select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id))
+            if strategy is None:
+                raise HTTPException(status_code=404, detail="策略不存在")
+            return strategy.name
+
+    strategy_name = await asyncio.to_thread(_strategy_name)
     try:
-        action_id = await engine.cancel_strategy_entries(strategy_id, f"用户撤销策略 {strategy.name} 未成交入场单")
+        action_id = await engine.cancel_strategy_entries(strategy_id, f"用户撤销策略 {strategy_name} 未成交入场单")
     except Exception as exc:
         raise service_error(exc) from exc
     return {"risk_action_id": action_id}
@@ -2073,18 +2128,21 @@ def get_risk_settings(
 @router.put("/risk-settings", response_model=RiskSettingsRead)
 async def update_risk_settings(
     payload: RiskSettingsUpdate,
-    db: DbSession,
     engine: ActiveEngine,
     user_id: CurrentUserId,
-) -> RiskSettings:
+) -> RiskSettingsRead:
     if payload.cash_sweep_enabled and not getattr(getattr(engine,'alpaca',None),'supports_cash_sweep',True):
         raise HTTPException(status_code=422,detail='当前IBKR适配不启用自动现金归集')
     await engine.update_risk_settings(payload.model_dump())
-    db.expire_all()
-    settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
-    if settings is None:  # pragma: no cover - runtime bootstrap guarantees it
-        raise HTTPException(status_code=404, detail="风险设置不存在")
-    return settings
+
+    def _read_settings() -> RiskSettingsRead:
+        with _session_local()() as db:
+            settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
+            if settings is None:  # pragma: no cover - runtime bootstrap guarantees it
+                raise HTTPException(status_code=404, detail="风险设置不存在")
+            return RiskSettingsRead.model_validate(settings)
+
+    return await asyncio.to_thread(_read_settings)
 
 
 @router.get("/events")
@@ -2158,60 +2216,64 @@ def signals(
 
 @router.get("/dashboard")
 async def dashboard(
-    db: DbSession,
     alpaca: AlpacaClient,
     engine: ActiveEngine,
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
     ready = portfolio_snapshot["status"] == "ok"
-    status = engine_status(db, alpaca, engine, user_id)
-    recent_events = db.scalars(
-        select(EventLog)
-        .where(EventLog.user_id == user_id)
-        .order_by(EventLog.created_at.desc())
-        .limit(12)
-    ).all()
-    recent_signals = db.scalars(
-        select(Signal)
-        .where(Signal.user_id == user_id)
-        .order_by(Signal.created_at.desc())
-        .limit(8)
-    ).all()
-    return {
-        "connection": connection(alpaca),
-        "account": portfolio_snapshot.get("account"),
-        "positions": portfolio_snapshot.get("positions"),
-        "orders": portfolio_snapshot.get("orders"),
-        "clock": ({"is_open": portfolio_snapshot["market_open"], "next_open": portfolio_snapshot.get("next_open"),
-                   "next_close": portfolio_snapshot.get("next_close")} if ready else None),
-        "availability": {key: "fresh" if ready else "unavailable" for key in ("account", "positions", "orders", "clock")},
-        "data_errors": {} if ready else {"account": "账户快照未通过核对"},
-        "snapshot_at": portfolio_snapshot["as_of"],
-        "portfolio": portfolio_snapshot,
-        "engine": status,
-        "events": [
-            {
-                "id": row.id, "level": row.level,
-                "category": row.category,
-                "message": row.message,
-                "created_at": row.created_at,
+
+    def read() -> dict[str, Any]:
+        with _session_local()() as db:
+            status = engine_status(db, alpaca, engine, user_id)
+            recent_events = db.scalars(
+                select(EventLog)
+                .where(EventLog.user_id == user_id)
+                .order_by(EventLog.created_at.desc())
+                .limit(12)
+            ).all()
+            recent_signals = db.scalars(
+                select(Signal)
+                .where(Signal.user_id == user_id)
+                .order_by(Signal.created_at.desc())
+                .limit(8)
+            ).all()
+            return {
+                "connection": connection(alpaca),
+                "account": portfolio_snapshot.get("account"),
+                "positions": portfolio_snapshot.get("positions"),
+                "orders": portfolio_snapshot.get("orders"),
+                "clock": ({"is_open": portfolio_snapshot["market_open"], "next_open": portfolio_snapshot.get("next_open"),
+                           "next_close": portfolio_snapshot.get("next_close")} if ready else None),
+                "availability": {key: "fresh" if ready else "unavailable" for key in ("account", "positions", "orders", "clock")},
+                "data_errors": {} if ready else {"account": "账户快照未通过核对"},
+                "snapshot_at": portfolio_snapshot["as_of"],
+                "portfolio": portfolio_snapshot,
+                "engine": status,
+                "events": [
+                    {
+                        "id": row.id, "level": row.level,
+                        "category": row.category,
+                        "message": row.message,
+                        "created_at": row.created_at,
+                    }
+                    for row in recent_events
+                ],
+                "signals": [
+                    {
+                        "id": row.id, "symbol": row.symbol,
+                        "action": row.action,
+                        "price": row.price,
+                        "reason": row.reason,
+                        "status": row.status,
+                        "created_at": row.created_at,
+                    }
+                    for row in recent_signals
+                ],
+                "fills": recent_fills(db, user_id, account=order_state.account_scope(alpaca)),
             }
-            for row in recent_events
-        ],
-        "signals": [
-            {
-                "id": row.id, "symbol": row.symbol,
-                "action": row.action,
-                "price": row.price,
-                "reason": row.reason,
-                "status": row.status,
-                "created_at": row.created_at,
-            }
-            for row in recent_signals
-        ],
-        "fills": recent_fills(db, user_id, account=order_state.account_scope(alpaca)),
-    }
+
+    return await asyncio.to_thread(read)
 
 
 def recent_fills(db: Session, user_id: int, limit: int = 12, *, account: str | None = None) -> list[dict[str, Any]]:

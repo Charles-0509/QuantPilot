@@ -70,7 +70,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
         db.add(ExecutionIncident(user_id=2, symbol="OTHER", status="active", reason="private"))
         db.commit()
         dashboard, monitor, snapshot = await asyncio.gather(
-            api.dashboard(db, broker, engine, 1), api.monitoring_summary(True, broker, engine, 1),
+            api.dashboard(broker, engine, 1), api.monitoring_summary(True, broker, engine, 1),
             api.portfolio(engine))
         assert snapshot["status"] == "ok" and "_raw" not in snapshot
         assert dashboard["portfolio"]["snapshot_id"] == monitor["snapshot_id"] == snapshot["snapshot_id"]

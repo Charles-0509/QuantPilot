@@ -121,14 +121,17 @@ class UserRuntimeManager:
         async with self._lock:
             runtime = self._runtimes.get(user_id)
             if runtime is None:
-                runtime = self._build(user_id)
+                runtime = await asyncio.to_thread(self._build, user_id)
                 self._runtimes[user_id] = runtime
                 await runtime.engine.start()
         return runtime
 
     async def start(self) -> None:
-        with SessionLocal() as db:
-            user_ids = db.scalars(select(AuthUser.id).where(AuthUser.is_active.is_(True))).all()
+        def _active_user_ids() -> list[int]:
+            with SessionLocal() as db:
+                return list(db.scalars(select(AuthUser.id).where(AuthUser.is_active.is_(True))).all())
+
+        user_ids = await asyncio.to_thread(_active_user_ids)
         for user_id in user_ids:
             await self.ensure(user_id)
 

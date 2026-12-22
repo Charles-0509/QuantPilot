@@ -1,7 +1,7 @@
 """Alpaca Paper activity reconciliation. The audit itself never writes to the ledger."""
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from decimal import Decimal
 from typing import Any
 
@@ -16,8 +16,8 @@ def read_fills(broker, start: datetime, end: datetime) -> list[dict]:
         raise ValueError("只能核对已连接的 Alpaca 模拟账户")
     if not start.tzinfo or not end.tzinfo or start >= end:
         raise ValueError("核对区间必须有时区且起止有效")
-    params = {"direction": "asc", "page_size": 100, "after": start.astimezone(timezone.utc).isoformat(),
-              "until": end.astimezone(timezone.utc).isoformat()}
+    params = {"direction": "asc", "page_size": 100, "after": start.astimezone(UTC).isoformat(),
+              "until": end.astimezone(UTC).isoformat()}
     seen = {}
     cursors = set()
     for _page in range(1000):

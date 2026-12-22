@@ -4,7 +4,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from fastapi import HTTPException, Request, Response, status
 from pwdlib import PasswordHash
@@ -31,7 +31,7 @@ _dummy_hash = password_hasher.hash("QuantPilot-dummy-password-value")
 def as_utc(value: datetime | None) -> datetime | None:
     if value is None:
         return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def normalize_username(value: str) -> str:

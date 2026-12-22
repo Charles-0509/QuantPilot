@@ -6,7 +6,7 @@ import os
 import re
 import time
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -648,7 +648,7 @@ async def get_market_quotes(request: Request, symbols: str = Query(default="", m
     if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", item) for item in requested):
         raise HTTPException(status_code=422, detail="股票代码格式不正确")
     if not alpaca.configured:
-        return {"as_of": datetime.now(timezone.utc), "errors": ["券商未配置"], "quotes": []}
+        return {"as_of": datetime.now(UTC), "errors": ["券商未配置"], "quotes": []}
     cache = await asyncio.to_thread(market_cache_for, request, alpaca)
     if cache is not None:
         return await asyncio.to_thread(cache.quotes, requested)
@@ -1227,7 +1227,7 @@ async def create_backtest(
             detail=f"{definition.timeframe} 回测区间最多支持 {max_days} 天，请缩短日期范围",
         )
     if definition.is_option:
-        start_utc = payload.start if payload.start.tzinfo else payload.start.replace(tzinfo=timezone.utc)
+        start_utc = payload.start if payload.start.tzinfo else payload.start.replace(tzinfo=UTC)
         if start_utc < OPTION_DATA_START.to_pydatetime():
             raise HTTPException(status_code=422, detail="期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后")
         if not getattr(alpaca, "supports_options", False) or not hasattr(alpaca, "get_option_contracts"):
@@ -1273,12 +1273,12 @@ def backtest_paper_comparison(
     if not run.decisions and not (run.parameters or {}).get("fill_model"):
         raise HTTPException(status_code=409, detail="此回测没有逐笔决策记录（旧版本回测），请重新运行")
     params = run.parameters or {}
-    start = datetime.fromisoformat(str(params["start"]).replace("Z", "+00:00"))
-    end = datetime.fromisoformat(str(params["end"]).replace("Z", "+00:00"))
+    start = datetime.fromisoformat(str(params["start"]))
+    end = datetime.fromisoformat(str(params["end"]))
     if start.tzinfo is None:
-        start = start.replace(tzinfo=timezone.utc)
+        start = start.replace(tzinfo=UTC)
     if end.tzinfo is None:
-        end = end.replace(tzinfo=timezone.utc)
+        end = end.replace(tzinfo=UTC)
     symbols = set(params.get("symbols") or [])
     signals = db.scalars(select(Signal).where(
         Signal.user_id == user_id, Signal.strategy_id == run.strategy_id,
@@ -1582,7 +1582,7 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
             stress.append({"label": label, "slippage_bps": params["slippage_bps"] * slip,
                            "extra_commission": extra, **research.summarize(result)})
         report = {
-            "evaluated_at": datetime.now(timezone.utc).isoformat(),
+            "evaluated_at": datetime.now(UTC).isoformat(),
             "dataset_sha256": params.get("dataset_sha256"),
             "frozen_definition_hash": research.definition_hash(frozen),
             "trial_count": len(trials),
@@ -1644,7 +1644,7 @@ def engine_status(
     ).all()
     connection = alpaca.connection_status()
     operational_status, accepting_new_orders, operational_reason = operational_engine_status(state.status, connection)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     heartbeat = order_state.parse_time(state.last_heartbeat)
     heartbeat_age = (now - heartbeat).total_seconds() if heartbeat else None
     pending = db.scalars(select(AuxiliaryIntent).where(
@@ -1752,8 +1752,8 @@ async def monitoring_summary(
             settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
             connection_info = connection(alpaca)
             status = engine_status(db, alpaca, engine, user_id)
-            now = datetime.now(timezone.utc)
-            day_start = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+            now = datetime.now(UTC)
+            day_start = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
             signals = db.execute(select(Signal.status, func.count()).where(
                 Signal.user_id == user_id, Signal.created_at >= day_start).group_by(Signal.status)).all()
             last_signal = db.scalar(select(func.max(Signal.created_at)).where(Signal.user_id == user_id))
@@ -1836,9 +1836,9 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
     if cached and cached[1] == symbols_key and now_monotonic - cached[0] < CLOSES_CACHE_SECONDS:
         return cached[2], cached[3]
     first = min(row[1] for row in rows)
-    first = first.replace(tzinfo=timezone.utc) if first.tzinfo is None else first
+    first = first.replace(tzinfo=UTC) if first.tzinfo is None else first
     start = first - timedelta(days=7)
-    end = datetime.now(timezone.utc)
+    end = datetime.now(UTC)
     stocks = sorted({row[0].upper() for row in rows if not is_option_symbol(row[0])})
     options = sorted({row[0].upper() for row in rows if is_option_symbol(row[0])})
     frames: dict[str, pd.DataFrame] = {}

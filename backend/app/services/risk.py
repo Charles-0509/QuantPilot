@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -59,9 +59,9 @@ class RiskManager:
         is refreshed by the engine throughout the session, including while the
         user has new entries paused.
         """
-        observed_at = now or datetime.now(timezone.utc)
+        observed_at = now or datetime.now(UTC)
         if observed_at.tzinfo is None:
-            observed_at = observed_at.replace(tzinfo=timezone.utc)
+            observed_at = observed_at.replace(tzinfo=UTC)
         equity = as_float(account.get("equity"))
         if equity <= 0 or not math.isfinite(equity):
             return
@@ -105,10 +105,10 @@ class RiskManager:
         if str(asset.get("status", "active")).lower() not in {"active", "assetstatus.active"}:
             return RiskDecision(False, f"{symbol} 资产状态不是 active")
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         timestamp = bar_timestamp
         if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=timezone.utc)
+            timestamp = timestamp.replace(tzinfo=UTC)
         if data_fresh is False or (data_fresh is None and (now - timestamp).total_seconds() > max_data_age_seconds):
             return RiskDecision(False, "行情数据已过期，拒绝下单")
 

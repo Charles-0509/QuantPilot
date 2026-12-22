@@ -20,9 +20,10 @@ import os
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
+from collections.abc import Callable, Iterable
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -45,7 +46,7 @@ WARM_TIMEFRAMES = ("15Min",)    # intraday frames kept warm for every watchlist 
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def market_active(now: datetime | None = None) -> bool:

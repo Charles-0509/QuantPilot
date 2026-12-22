@@ -24,8 +24,10 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt ruff
-      - name: Ruff (errors and unused code)
-        run: ruff check backend/app --select E9,F63,F7,F82,F401,F841
+      - name: Ruff (errors, unused code, and pyupgrade)
+        run: |
+          ruff check backend/app --select E9,F63,F7,F82,F401,F841
+          ruff check backend/app backend/tests scripts --select UP
       - name: Tests
         run: python -m pytest backend/tests -q -p no:cacheprovider
 

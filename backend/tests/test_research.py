@@ -8,6 +8,7 @@ from app import api as api_module
 from app.models import Strategy
 from app.services import research
 from tests.test_auth import auth_app, csrf_header, setup  # noqa: F401
+from datetime import UTC
 
 DEFINITION = {
     "name": "均线", "symbols": ["AAA", "BBB"], "timeframe": "1Day", "warmup_bars": 30,
@@ -107,12 +108,12 @@ def test_study_workflow_enforces_freeze_before_one_evaluation(client) -> None:
 
 def test_breakdown_lists_every_year_and_explains_single_symbol_strategies() -> None:
     from types import SimpleNamespace
-    from datetime import datetime, timezone
+    from datetime import datetime
     frames = {"AAA": wave(1.0), "SPY": wave(0.5)}
     result = SimpleNamespace(trades=[{"symbol": "AAA", "pnl": 500.0, "exit_time": "2025-06-02T05:00:00+00:00"}],
                              metrics={})
     report = research.breakdown(result, frames, {"initial_cash": 100_000, "benchmark": "SPY", "symbols": ["AAA"]},
-                                datetime(2024, 3, 1, tzinfo=timezone.utc), datetime(2025, 11, 1, tzinfo=timezone.utc))
+                                datetime(2024, 3, 1, tzinfo=UTC), datetime(2025, 11, 1, tzinfo=UTC))
     years = {row["year"]: row for row in report["years"]}
     assert set(years) == {2024, 2025}
     assert years[2024]["pnl"] == 0 and years[2024]["benchmark_pct"] is not None
@@ -120,7 +121,7 @@ def test_breakdown_lists_every_year_and_explains_single_symbol_strategies() -> N
 
 
 def test_training_claim_invalidates_parallel_freeze_request(tmp_path):
-    from datetime import datetime, timezone
+    from datetime import datetime
     from fastapi import HTTPException
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -129,7 +130,7 @@ def test_training_claim_invalidates_parallel_freeze_request(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'claim.db'}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, autoflush=False, expire_on_commit=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions() as db:
         db.add(ResearchStudy(id="test", user_id=1, strategy_id="s", status="exploring",
                              train_start=now, train_end=now, oos_end=now))

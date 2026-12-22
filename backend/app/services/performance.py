@@ -20,7 +20,7 @@ Two drawdowns are reported (checklist 05):
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -50,16 +50,16 @@ def _order_payload(record: OrderRecord) -> dict[str, Any]:
 def _fill_time(record: OrderRecord) -> datetime:
     if record.execution_at:
         stamp = record.execution_at
-        return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+        return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
     value = _order_payload(record).get("filled_at") or _order_payload(record).get("updated_at")
     parsed = None
     if value:
         try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(str(value))
         except ValueError:
             parsed = None
     parsed = parsed or record.submitted_at
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
 
 def exit_kind(record: OrderRecord, signal: Signal | None) -> str:

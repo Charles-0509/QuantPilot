@@ -13,8 +13,9 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import date, datetime, time as datetime_time, timedelta, timezone
-from typing import Any, Callable
+from datetime import date, datetime, time as datetime_time, timedelta, UTC
+from typing import Any
+from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -128,7 +129,7 @@ class _CircuitBreaker:
             self.consecutive_failures = 0
             self.open_until = 0.0
             self.half_open_probe = False
-            self.last_success_at = datetime.now(timezone.utc)
+            self.last_success_at = datetime.now(UTC)
             self.last_error = None
             self.last_error_category = None
 
@@ -148,7 +149,7 @@ class _CircuitBreaker:
         with self.lock:
             was_open = self.open_until > now
             self.consecutive_failures += 1
-            self.last_failure_at = datetime.now(timezone.utc)
+            self.last_failure_at = datetime.now(UTC)
             self.last_error = message
             self.last_error_category = category
             if self.half_open_probe or self.consecutive_failures >= self.threshold:
@@ -456,7 +457,7 @@ class AlpacaService:
         safe = self._safe_exception(exc)
         with self._health_lock:
             self._operation_failures[channel][operation] = {
-                "at": datetime.now(timezone.utc),
+                "at": datetime.now(UTC),
                 "category": self._error_category(exc),
                 "message": str(safe),
             }
@@ -845,7 +846,7 @@ class AlpacaService:
             trading_health["retry_after_seconds"], data_health["retry_after_seconds"]
         )
         if retry_after > 0:
-            retry_at = datetime.now(timezone.utc) + timedelta(
+            retry_at = datetime.now(UTC) + timedelta(
                 seconds=retry_after
             )
         latest_operation_failure = max(
@@ -1079,13 +1080,13 @@ class AlpacaService:
     ) -> dict[str, pd.DataFrame]:
         normalized_symbols = list(dict.fromkeys(symbol.strip().upper() for symbol in symbols))
         if end.tzinfo is None:
-            end = end.replace(tzinfo=timezone.utc)
+            end = end.replace(tzinfo=UTC)
         if start.tzinfo is None:
-            start = start.replace(tzinfo=timezone.utc)
+            start = start.replace(tzinfo=UTC)
         if feed == "sip" and self._sip_history_available is False:
             feed = "iex"
         if feed == "sip":
-            end = min(end, datetime.now(timezone.utc) - timedelta(minutes=SIP_HISTORY_DELAY_MINUTES))
+            end = min(end, datetime.now(UTC) - timedelta(minutes=SIP_HISTORY_DELAY_MINUTES))
         cache_key = (
             tuple(normalized_symbols),
             timeframe,
@@ -1212,7 +1213,7 @@ class AlpacaService:
             cached_snapshot = {
                 symbol: frame.copy() for symbol, frame in cached[1].items()
             }
-        end = datetime.now(timezone.utc)
+        end = datetime.now(UTC)
         start = end - timedelta(days=self._recent_window_days(timeframe, bars))
         if timeframe == "1Day" and cached_snapshot:
             latest = [

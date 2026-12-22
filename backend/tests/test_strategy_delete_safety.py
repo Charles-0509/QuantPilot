@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 import pytest
 from fastapi import HTTPException
@@ -49,7 +49,7 @@ def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(
                     unique_key="pending-delete-safety",
                     strategy_id=strategy.id,
                     symbol="SPY",
-                    bar_timestamp=datetime(2026, 7, 15, tzinfo=timezone.utc),
+                    bar_timestamp=datetime(2026, 7, 15, tzinfo=UTC),
                     action="buy",
                     price=100,
                     reason="test",

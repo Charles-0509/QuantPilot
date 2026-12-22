@@ -1,7 +1,7 @@
 """Dec 8/9: DAY bracket legs expired at the close and left positions unprotected overnight."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 import pandas as pd
 from sqlalchemy import create_engine, select
@@ -47,7 +47,7 @@ class Broker:
 
     def get_latest_quotes(self, symbols):
         return {"SPY": {"bid_price": self.bid, "ask_price": self.bid + .01,
-                        "timestamp": datetime.now(timezone.utc).isoformat()}}
+                        "timestamp": datetime.now(UTC).isoformat()}}
 
     def get_order_by_client_id(self, client_order_id):
         return self.by_client.get(client_order_id)
@@ -80,7 +80,7 @@ def setup(tmp_path, monkeypatch, broker, *, engine_status="running"):
         db.add(EngineState(user_id=1, status=engine_status, reason="t"))
         db.add(Strategy(id="s", owner_user_id=1, name="布林带均值回归", definition=DEFINITION, enabled=True))
         db.add(Signal(id="sig", user_id=1, unique_key="sig", strategy_id="s", symbol="SPY", action="buy",
-                      bar_timestamp=datetime(2026, 12, 9, 16, 45, tzinfo=timezone.utc), price=680, status="submitted"))
+                      bar_timestamp=datetime(2026, 12, 9, 16, 45, tzinfo=UTC), price=680, status="submitted"))
         db.add(OrderRecord(id="entry", user_id=1, client_order_id="qp-b-entry", strategy_id="s", signal_id="sig",
                            symbol="SPY", side="buy", order_type="market", qty=20, status="filled",
                            filled_qty=20, filled_avg_price=680.0))
@@ -157,9 +157,9 @@ def test_previous_session_bar_is_not_stalled_right_after_the_open():
     TradingEngine._record_evaluation(engine, strategy, "SPY", "15Min", "no_trigger",
                                      pd.Timestamp("2026-12-08T20:45Z").to_pydatetime())
     engine._evaluation_status[("s", "SPY")]["checked_at"] = "2026-12-09T14:30:30+00:00"
-    at_open = datetime(2026, 12, 9, 14, 31, tzinfo=timezone.utc)
+    at_open = datetime(2026, 12, 9, 14, 31, tzinfo=UTC)
     assert TradingEngine.evaluation_health(engine, True, at_open)["stalled"] == []
-    later = datetime(2026, 12, 9, 15, 20, tzinfo=timezone.utc)
+    later = datetime(2026, 12, 9, 15, 20, tzinfo=UTC)
     engine._evaluation_status[("s", "SPY")]["checked_at"] = "2026-12-09T15:19:00+00:00"
     assert TradingEngine.evaluation_health(engine, True, later)["stalled"] == ["n/SPY"]
 

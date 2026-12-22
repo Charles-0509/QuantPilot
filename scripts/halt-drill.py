@@ -25,7 +25,7 @@ import importlib.util
 import json
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +62,7 @@ def preflight(alpaca, user_id: int, *, require_open: bool = True) -> dict:
     if getattr(alpaca, "broker_name", "alpaca") != "alpaca" or not getattr(alpaca, "paper", True):
         raise RuntimeError("演练只获授权使用 Alpaca Paper")
     clock = alpaca.get_clock()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if require_open and (not clock.get("is_open") or utc(clock["next_close"]) - now < timedelta(minutes=35)):
         raise RuntimeError("需要常规开盘且距收盘至少35分钟")
     held = {str(p.get("symbol", "")).upper() for p in alpaca.get_positions_fresh()}
@@ -113,7 +113,7 @@ def submit_tracked(alpaca, run: dict, strategy_id: str, label: str, action: str,
     """Persist a pending signal, submit, and hand the broker answer to reconciliation."""
     prefix = {"buy": "qp-b", "sell": "qp-s"}[action]
     cid = client_id(prefix, run["run_id"], label)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {"intent_version": 1, "client_order_id": cid, "side": order.get("side", "buy" if action == "buy" else "sell"),
                "qty": order["qty"], "order_type": order.get("order_type", "market"), "drill": run["run_id"],
                # Keep reconciliation from declaring the order missing before submit returns.
@@ -224,7 +224,7 @@ def start(args, path):
     with api_session(args.user_id) as api:
         engine = api("GET", "/engine")
         run = {"run_id": args.run_id, "user_id": args.user_id, "phase": "preparing", "symbol": symbol, "price": price,
-               "started_at": datetime.now(timezone.utc).isoformat(), "engine_before": {
+               "started_at": datetime.now(UTC).isoformat(), "engine_before": {
                    "status": engine["status"], "reason": engine.get("reason")},
                "broker_account_id": str(alpaca.get_account().get("id") or ""), "orders": {}}
         save(path, run)
@@ -314,7 +314,7 @@ def finish(args, path):
                 restored = api("POST", "/engine/resume", {"reason": f"熔断演练 {run['run_id']} 结束，恢复原状态"})
     run["engine_restored"] = restored
     run["phase"] = "finished"
-    run["finished_at"] = datetime.now(timezone.utc).isoformat()
+    run["finished_at"] = datetime.now(UTC).isoformat()
     save(path, run)
     return run
 

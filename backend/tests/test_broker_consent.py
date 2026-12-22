@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from fastapi import HTTPException
@@ -178,7 +178,7 @@ async def test_confirmation_cannot_cross_context(context, kind):
         payload["ibkr_gateway_url"] = "https://127.0.0.1:5001/v1/api"
     if kind == "expired":
         challenge = db.scalar(select(BrokerLiveChallenge))
-        challenge.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        challenge.expires_at = datetime.now(UTC) - timedelta(seconds=1)
         db.commit()
     with pytest.raises(HTTPException) as exc:
         await broker_api.change_broker(

@@ -3,7 +3,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from app.models import RiskSettings, EngineState, OrderRecord
 from app.services import execution_scope, order_state
@@ -47,7 +47,7 @@ async def test_cash_sweep_liquidation_called_when_enabled(tmp_path, monkeypatch)
             return {"is_open": True}
 
         def get_latest_quotes(self, symbols):
-            return {"SGOV": {"bid_price": "100.5", "timestamp": datetime.now(timezone.utc).isoformat()}}
+            return {"SGOV": {"bid_price": "100.5", "timestamp": datetime.now(UTC).isoformat()}}
 
         def get_positions(self):
             return [{"symbol": "SGOV", "qty": "50", "current_price": "100.5", "market_value": "5025"}]
@@ -120,7 +120,7 @@ async def test_cash_sweep_investment_called_when_enabled(tmp_path, monkeypatch, 
             return []
 
         def get_latest_quotes(self, symbols):
-            return {"SGOV": {"ask_price": 100.0, "timestamp": datetime.now(timezone.utc).isoformat()}}
+            return {"SGOV": {"ask_price": 100.0, "timestamp": datetime.now(UTC).isoformat()}}
 
         def submit_entry_order(self, *, symbol: str, qty: float | None, notional: float | None, order_type: str, time_in_force: str, client_order_id: str, **kwargs):
             self.submitted_entries.append({"symbol": symbol, "qty": qty, "client_order_id": client_order_id})
@@ -147,7 +147,7 @@ async def test_cash_sweep_investment_called_when_enabled(tmp_path, monkeypatch, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('control', ['paused', 'cooldown', 'minimum', 'ready'])
 async def test_cash_sweep_controls_are_enforced_before_any_buy(tmp_path, monkeypatch, control):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     from app.models import EventLog
     database_engine = create_engine(f"sqlite:///{tmp_path / 'sweep-controls.db'}")
     Base.metadata.create_all(database_engine)
@@ -174,7 +174,7 @@ async def test_cash_sweep_controls_are_enforced_before_any_buy(tmp_path, monkeyp
             return []
 
         def get_latest_quotes(self, symbols):
-            return {"SGOV": {"ask_price": 100.0, "timestamp": datetime.now(timezone.utc).isoformat()}}
+            return {"SGOV": {"ask_price": 100.0, "timestamp": datetime.now(UTC).isoformat()}}
 
         def submit_entry_order(self, **kwargs):
             self.entries.append(kwargs)
@@ -182,7 +182,7 @@ async def test_cash_sweep_controls_are_enforced_before_any_buy(tmp_path, monkeyp
 
     broker = Broker()
     engine = TradingEngine(Settings(_env_file=None), broker, user_id=1)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions() as db:
         risk = RiskSettings(user_id=1, cash_sweep_enabled=True, cash_sweep_cooldown_minutes=60,
                             cash_sweep_min_trade_usd=20000 if control == 'minimum' else 1000,

@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select, update
@@ -123,7 +123,7 @@ def live_challenge(
         raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新确认")
     values["revision"] += 1
     token = secrets.token_urlsafe(32)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
+    expires = datetime.now(UTC) + timedelta(minutes=5)
     db.add(
         BrokerLiveChallenge(
             token_hash=hashlib.sha256(token.encode()).hexdigest(),
@@ -158,7 +158,7 @@ async def change_broker(
         raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新操作")
     values["revision"] += 1
     live = values["broker"] == "ibkr" and values["trading_mode"] == "live"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     token_hash = hashlib.sha256(payload.challenge_token.encode()).hexdigest()
     if live:
         if payload.confirmation_text != LIVE_CONFIRMATION_TEXT:
@@ -170,7 +170,7 @@ async def change_broker(
             or challenge.used_at is not None
             or challenge.revision != revision
             or challenge.context_hash != context_hash(values)
-            or challenge.expires_at.replace(tzinfo=timezone.utc) <= now
+            or challenge.expires_at.replace(tzinfo=UTC) <= now
         ):
             raise HTTPException(
                 status_code=409, detail="真实账户确认已失效或不属于当前配置，请重新打开风险确认弹窗"
@@ -213,7 +213,7 @@ async def change_broker(
                 await asyncio.to_thread(probe.select_account)
                 await asyncio.to_thread(probe.get_account)
             if live:
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 consumed = db.execute(
                     update(BrokerLiveChallenge)
                     .where(

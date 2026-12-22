@@ -7,7 +7,7 @@ start/finish require --execute. status is read-only except a local report file.
 
 import argparse
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import json
 from pathlib import Path
 import sys
@@ -30,8 +30,8 @@ def utc(value):
     if value is None:
         return None
     if isinstance(value, str):
-        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        value = datetime.fromisoformat(value)
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def save(path, data):
@@ -86,7 +86,7 @@ def start(args, path):
     if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca' or not getattr(alpaca, 'paper', True):
         raise RuntimeError('此验证只获授权使用Alpaca Paper，当前券商/账户环境不匹配')
     clock = alpaca.get_clock()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if not clock.get("is_open") or utc(clock["next_close"]) - now < timedelta(minutes=35):
         raise RuntimeError("需要常规开盘且至少还剩35分钟")
     if alpaca.get_open_orders_fresh():
@@ -249,7 +249,7 @@ def status(args, path):
             )
     report = {
         "run_id": run["run_id"],
-        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "observed_at": datetime.now(UTC).isoformat(),
         "phase": run["phase"],
         "expires_at": run["expires_at"],
         "results": rows,
@@ -296,7 +296,7 @@ def finish(args, path):
         for sid in run["original_enabled"]:
             api("POST", f"/strategies/{sid}/enable")
     run["phase"] = "finished"
-    run["finished_at"] = datetime.now(timezone.utc).isoformat()
+    run["finished_at"] = datetime.now(UTC).isoformat()
     save(path, run)
     return status(args, path)
 

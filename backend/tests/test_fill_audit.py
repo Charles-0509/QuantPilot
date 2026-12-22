@@ -1,5 +1,5 @@
 import importlib.util
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,8 +14,8 @@ from app.services import auxiliary, fill_audit, order_state
 spec = importlib.util.spec_from_file_location("paper_audit", Path(__file__).resolve().parents[2] / "scripts/audit-paper-fills.py")
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
-START = datetime(2026, 12, 1, tzinfo=timezone.utc)
-END = datetime(2026, 12, 4, tzinfo=timezone.utc)
+START = datetime(2026, 12, 1, tzinfo=UTC)
+END = datetime(2026, 12, 4, tzinfo=UTC)
 
 
 def sample():

@@ -1,6 +1,6 @@
 """Checklist 05: realized-P&L drawdown and mark-to-market drawdown are separate."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 
 import pandas as pd
 from sqlalchemy import create_engine
@@ -25,12 +25,12 @@ def setup(tmp_path, *, commission: float = 0.0):
                            symbol="AAA", side="buy", order_type="market", qty=1000, status="filled",
                            filled_qty=1000, filled_avg_price=100,
                            raw={"filled_at": "2026-03-02T15:00:00Z", "commission": commission},
-                           submitted_at=datetime(2026, 3, 2, 15, tzinfo=timezone.utc)))
+                           submitted_at=datetime(2026, 3, 2, 15, tzinfo=UTC)))
         db.add(OrderRecord(id="s1", user_id=1, client_order_id="qp-s-x", strategy_id="s", signal_id="out",
                            symbol="AAA", side="sell", order_type="market", qty=1000, status="filled",
                            filled_qty=1000, filled_avg_price=105,
                            raw={"filled_at": "2026-03-06T15:00:00Z", "commission": commission},
-                           submitted_at=datetime(2026, 3, 6, 15, tzinfo=timezone.utc)))
+                           submitted_at=datetime(2026, 3, 6, 15, tzinfo=UTC)))
         db.commit()
     return sessions
 

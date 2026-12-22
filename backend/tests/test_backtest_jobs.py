@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 import pandas as pd
 import pytest
@@ -36,8 +36,8 @@ async def test_queued_backtest_releases_request_connection_before_background_wor
     try:
         tasks = BackgroundTasks()
         request = BacktestRequest(
-            strategy_id='strategy', start=datetime(2025, 1, 1, tzinfo=timezone.utc),
-            end=datetime(2025, 2, 1, tzinfo=timezone.utc),
+            strategy_id='strategy', start=datetime(2025, 1, 1, tzinfo=UTC),
+            end=datetime(2025, 2, 1, tzinfo=UTC),
         )
         broker = type('ConfiguredBroker', (), {'configured': True})()
         queued = await api.create_backtest(request, tasks, db=db, alpaca=broker, user_id=1)
@@ -58,8 +58,8 @@ def test_backtest_request_normalizes_override_symbols_and_benchmark() -> None:
         strategy_id="strategy",
         symbols=[" googl ", "msft"],
         benchmark=" qqq ",
-        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
-        end=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        start=datetime(2025, 1, 1, tzinfo=UTC),
+        end=datetime(2025, 2, 1, tzinfo=UTC),
     )
     assert request.symbols == ["GOOGL", "MSFT"]
     assert request.benchmark == "QQQ"

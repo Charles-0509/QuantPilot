@@ -53,7 +53,7 @@ from .instruments import (
     underlying_of,
 )
 from .risk import RiskManager, as_float
-from .rules import RuleResult, required_history, operand_required_history, evaluate_latest
+from .rules import RuleResult, required_history, evaluate_latest
 from .sizing import normalize_entry_qty
 from . import auxiliary, execution_scope, order_state
 from .entry_decision import bars_since_entry, bars_since_fill, entry_eligibility, requested_entry_qty
@@ -710,10 +710,6 @@ class TradingEngine:
             order_state.observe(record, leg, parent=parent.id)
             self._apply_fill_delta(db, record, leg)
 
-    @staticmethod
-    def _is_ambiguous_order_error(exc: Exception) -> bool:
-        return isinstance(exc, AlpacaAmbiguousOrderError)
-
     def _apply_fill_delta(
         self, db, record: OrderRecord, order: dict[str, Any]
     ) -> None:
@@ -1082,7 +1078,7 @@ class TradingEngine:
         )
         raise LongOnlyInvariantError(symbol, reason)
 
-    async def _verify_short_entry_capacity(self, symbol: str, intended_qty: float, client_order_id: str) -> None:
+    async def _verify_short_entry_capacity(self, symbol: str, intended_qty: float) -> None:
         """Right before a short sale: the account short must be fully owned by strategies, never mixed with a long."""
         positions, open_orders, times = await self._fresh_capacity_snapshot("无法取得最新持仓和开放订单，已阻止做空卖单提交")
         actual = self._position_qty(positions, symbol)
@@ -1308,64 +1304,6 @@ class TradingEngine:
                         self._register_order_legs(db, record, order)
             db.commit()
         return external_fills
-
-    def _possible_exit_snapshot_race(
-        self, symbol: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]]
-    ) -> bool:
-        """Only a previously covered, tracked executing exit may justify a re-read."""
-        actual = self._position_qty(positions, symbol)
-        _long, short_owned = self._ledger_by_symbol(symbol)
-        if short_owned.get(symbol, 0.0) > 1e-6:
-            return self._possible_cover_snapshot_race(symbol, actual, short_owned[symbol], orders)
-        if actual < -1e-6:
-            return False
-        sells = [order for order in self._flatten_orders(orders)
-                 if str(order.get('symbol', '')).upper() == symbol
-                 and self._order_side(order) == 'sell'
-                 and not self._order_is_terminal(order)]
-        if not sells or not any(as_float(order.get('filled_qty')) > 0
-                                or str(order.get('type', '')).lower() == 'market' for order in sells):
-            return False
-        with SessionLocal() as db:
-            owned = sum(db.scalars(select(StrategyPosition.qty).where(
-                StrategyPosition.user_id == self.user_id,
-                StrategyPosition.symbol == symbol,
-                StrategyPosition.qty > 0,
-            )).all())
-            for order in sells:
-                record = db.scalar(select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    OrderRecord.id == str(order.get('id') or ''),
-                ))
-                if (record is None or not record.strategy_id or record.qty is None
-                    or as_float(order.get('qty')) > record.qty + 1e-6):
-                    return False
-        reserved = self._reserved_sell_qty(sells, symbol)
-        # Reconstruct remaining ownership after observed fills. Never grant a
-        # grace period to an order that exceeds that ledger, or to a short.
-        return actual < owned and owned - actual <= reserved + 1e-6 and reserved <= owned + 1e-6
-
-    def _possible_cover_snapshot_race(self, symbol: str, actual: float, short_owned: float,
-                                      orders: list[dict[str, Any]]) -> bool:
-        """A tracked buy-to-cover executing between the position and order reads."""
-        if actual > 1e-6:
-            return False
-        covers = [order for order in self._flatten_orders(orders)
-                  if str(order.get('symbol', '')).upper() == symbol and self._order_side(order) == 'buy'
-                  and not self._order_is_terminal(order)]
-        if not covers or not any(as_float(order.get('filled_qty')) > 0
-                                 or str(order.get('type', '')).lower() == 'market' for order in covers):
-            return False
-        with SessionLocal() as db:
-            for order in covers:
-                record = db.scalar(select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id, OrderRecord.id == str(order.get('id') or '')))
-                if (record is None or not record.strategy_id or record.qty is None
-                        or as_float(order.get('qty')) > record.qty + 1e-6):
-                    return False
-        reserved = self._reserved_cover_qty(covers, symbol)
-        short_actual = -actual
-        return short_actual < short_owned and short_owned - short_actual <= reserved + 1e-6 and reserved <= short_owned + 1e-6
 
     def _recent_owned_fill_qty(self, symbol: str, orders: list[dict[str, Any]], side: str) -> float:
         now = datetime.now(timezone.utc)
@@ -1964,7 +1902,7 @@ class TradingEngine:
         results: list[dict[str, Any]] = []
         async with self._order_submission_lock:
             open_orders = await self._fresh_open_orders()
-            roles, owners, _configured = self._known_order_roles(open_orders)
+            _roles, owners, _configured = self._known_order_roles(open_orders)
             positions = await self._fresh_positions()
             for strategy_id, symbol, qty, definition, version in candidates:
                 key = (strategy_id, symbol)
@@ -1972,7 +1910,7 @@ class TradingEngine:
                 if symbol in self._uncertain_symbols or not self._control_allows(strategy_id, version):
                     continue
                 outcome = await self._repair_one_protection(
-                    strategy_id, symbol, qty, definition, open_orders, positions, roles, owners, version)
+                    strategy_id, symbol, qty, definition, open_orders, positions, owners, version)
                 if outcome:
                     self._protection_notices[key] = outcome
                     results.append(outcome)
@@ -1988,7 +1926,7 @@ class TradingEngine:
         return results
 
     async def _repair_one_protection(self, strategy_id, symbol, qty, definition, open_orders, positions,
-                                     roles, owners, version) -> dict[str, Any] | None:
+                                     owners, version) -> dict[str, Any] | None:
         base = {"strategy_id": strategy_id, "symbol": symbol, "qty": qty}
 
         def skip(message: str, **details) -> dict:
@@ -2264,22 +2202,6 @@ class TradingEngine:
             await self._resume_pending_submissions_cycle(now)
             return
         await self._evaluate_prepared_strategies(prepared, now)
-
-    async def evaluate_strategy(self, strategy_id: str) -> None:
-        """Evaluate one strategy using the same snapshot path as the batch engine."""
-        with SessionLocal() as db:
-            strategy = db.scalar(
-                select(Strategy).where(
-                    Strategy.id == strategy_id, Strategy.owner_user_id == self.user_id
-                )
-            )
-            if strategy is None or not strategy.enabled:
-                return
-        prepared = self._prepare_strategies([strategy])
-        if prepared:
-            await self._evaluate_prepared_strategies(
-                prepared, datetime.now(timezone.utc)
-            )
 
     def _prepare_strategies(self, strategies: list[Strategy]) -> list[PreparedStrategy]:
         prepared: list[PreparedStrategy] = []
@@ -2896,10 +2818,6 @@ class TradingEngine:
     @classmethod
     def _definition_required_bars(cls, definition: RuleDefinition) -> int:
         return required_history(definition)
-
-    @staticmethod
-    def _operand_required_bars(operand: Any) -> int:
-        return operand_required_history(operand)
 
     async def _record_connection_failure(self, exc: Exception) -> None:
         now = datetime.now(timezone.utc)
@@ -4952,7 +4870,7 @@ class TradingEngine:
                         self._remove_pending_reservation(open_orders, signal.id)
                         return True
                     await self._verify_short_entry_capacity(
-                        signal.symbol, as_float(payload.get("qty")), client_order_id)
+                        signal.symbol, as_float(payload.get("qty")))
                     mark_submission()
                     order = await asyncio.to_thread(
                         self.alpaca.submit_entry_order,

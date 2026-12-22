@@ -49,8 +49,3 @@ def decrypt_credential(value: str, settings: Settings) -> str:
         return _fernet(settings).decrypt(value.encode("ascii")).decode("utf-8")
     except (InvalidToken, UnicodeDecodeError) as exc:
         raise CredentialDecryptionError("无法解密本机保存的 Alpaca 凭据") from exc
-
-
-def mask_api_key(value: str) -> str:
-    suffix = value.strip()[-4:]
-    return f"...{suffix}" if suffix else ""

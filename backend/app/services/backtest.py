@@ -16,7 +16,6 @@ from .entry_decision import (
     EntryLimits,
     decide_entry,
     entry_eligibility,
-    requested_entry_qty,
 )
 from .rules import evaluate_tree, required_history
 
@@ -109,12 +108,6 @@ def _price_guard(entry_price: float, guard: PriceGuard | None, atr_value: float 
             return None
         distance = atr_value * guard.value
     return entry_price - distance if side == "stop" else entry_price + distance
-
-
-def _position_size(definition: RuleDefinition, equity: float, cash: float, price: float, stop: float | None) -> float:
-    """Requested shares clamped to ``cash`` (kept for the option backtester)."""
-    qty = requested_entry_qty(definition, equity, price, stop)
-    return max(0, min(qty, cash / price))
 
 
 def signal_score(frame: pd.DataFrame, bar_index: int, lookback: int) -> float:

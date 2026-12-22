@@ -155,41 +155,6 @@ def operational_engine_status(
     return "degraded", False, "券商连接不稳定，暂缓策略评估与新订单"
 
 
-def collect_dashboard_snapshot(alpaca: AlpacaService) -> dict[str, Any]:
-    values: dict[str, Any] = {
-        "account": {},
-        "positions": [],
-        "orders": [],
-        "clock": {},
-    }
-    availability = {key: "unavailable" for key in values}
-    errors: dict[str, str] = {}
-    if not alpaca.configured:
-        return {**values, "availability": availability, "data_errors": errors}
-    operations = (
-        ("account", alpaca.get_account, "账户数据暂时不可用"),
-        ("positions", alpaca.get_positions, "暂时无法确认当前持仓"),
-        ("orders", lambda: alpaca.get_orders("open"), "暂时无法确认开放订单"),
-        ("clock", alpaca.get_clock, "市场开闭状态暂时不可用"),
-    )
-    for index, (key, operation, message) in enumerate(operations):
-        try:
-            values[key] = operation()
-            availability[key] = "fresh"
-        except Exception:
-            errors[key] = message
-            # All dashboard reads use the same Alpaca Trading channel. Once one
-            # read fails, continuing with the remaining calls can multiply a
-            # bounded retry window into a minute-long HTTP request. Preserve
-            # the fields that already succeeded and fail the rest closed.
-            for remaining_key, _remaining_operation, remaining_message in operations[
-                index + 1 :
-            ]:
-                errors.setdefault(remaining_key, remaining_message)
-            break
-    return {**values, "availability": availability, "data_errors": errors}
-
-
 @router.get("/health")
 def health() -> dict[str, Any]:
     return {"status": "ok", "default_mode": "paper", "brokers": ['alpaca','ibkr'], "version": APP_VERSION,

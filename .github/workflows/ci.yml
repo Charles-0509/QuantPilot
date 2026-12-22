@@ -22,12 +22,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip
-      - run: pip install -r requirements.txt ruff
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.10"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - run: uv sync --frozen
       - name: Ruff (errors and unused code)
-        run: ruff check backend/app --select E9,F63,F7,F82,F401,F841
+        run: uv run ruff check backend/app --select E9,F63,F7,F82,F401,F841
       - name: Tests
-        run: python -m pytest backend/tests -q -p no:cacheprovider
+        run: uv run python -m pytest backend/tests -q -p no:cacheprovider
 
   frontend:
     runs-on: ubuntu-latest

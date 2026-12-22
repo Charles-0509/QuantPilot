@@ -6,7 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import AuthUser, EngineState, RiskSettings, Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
+from .models import (
+    AuthUser,
+    EngineState,
+    RiskSettings,
+    Strategy,
+    StrategyVersion,
+    WatchlistGroup,
+    WatchlistItem,
+)
 from .schemas import RuleDefinition
 
 

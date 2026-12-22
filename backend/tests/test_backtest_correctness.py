@@ -2,7 +2,6 @@ import json
 
 import pandas as pd
 import pytest
-
 from app.schemas import RuleDefinition
 from app.services.backtest import calculate_metrics, run_backtest
 
@@ -96,7 +95,7 @@ def test_limit_price_is_a_hard_ceiling():
 def test_undefined_ratios_are_null_and_json_serializable():
     curve = [
         {"timestamp": t.isoformat(), "equity": e}
-        for t, e in zip(pd.date_range("2025-01-01", periods=3, tz="UTC"), [100, 101, 102])
+        for t, e in zip(pd.date_range("2025-01-01", periods=3, tz="UTC"), [100, 101, 102], strict=True)
     ]
     trades = [{"pnl": 2, "bars_held": 2}]
     metrics = calculate_metrics(curve, trades, 100, [0, 1, 1], "1Day")
@@ -109,7 +108,7 @@ def test_undefined_ratios_are_null_and_json_serializable():
 def test_sortino_uses_downside_deviation_from_zero_target():
     curve = [
         {"timestamp": t.isoformat(), "equity": e}
-        for t, e in zip(pd.date_range("2025-01-01", periods=4, tz="UTC"), [100, 90, 81, 97.2])
+        for t, e in zip(pd.date_range("2025-01-01", periods=4, tz="UTC"), [100, 90, 81, 97.2], strict=True)
     ]
     metrics = calculate_metrics(curve, [], 100, [0] * 4, "1Day")
     # Mean returns are zero, and downside deviation is nonzero even for equal losses.

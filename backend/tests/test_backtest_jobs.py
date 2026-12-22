@@ -1,23 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app import api
 from app.database import Base
 from app.models import BacktestRun, Strategy
 from app.schemas import BacktestRequest
 from app.templates import TEMPLATES
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 @pytest.mark.asyncio
 async def test_queued_backtest_releases_request_connection_before_background_work(tmp_path):
-    from fastapi import BackgroundTasks
     from app.schemas import BacktestSummaryRead
+    from fastapi import BackgroundTasks
 
     database_engine = create_engine(
         f"sqlite:///{tmp_path / 'small-pool.db'}",
@@ -36,8 +35,8 @@ async def test_queued_backtest_releases_request_connection_before_background_wor
     try:
         tasks = BackgroundTasks()
         request = BacktestRequest(
-            strategy_id='strategy', start=datetime(2025, 1, 1, tzinfo=timezone.utc),
-            end=datetime(2025, 2, 1, tzinfo=timezone.utc),
+            strategy_id='strategy', start=datetime(2025, 1, 1, tzinfo=UTC),
+            end=datetime(2025, 2, 1, tzinfo=UTC),
         )
         broker = type('ConfiguredBroker', (), {'configured': True})()
         queued = await api.create_backtest(request, tasks, db=db, alpaca=broker, user_id=1)
@@ -58,8 +57,8 @@ def test_backtest_request_normalizes_override_symbols_and_benchmark() -> None:
         strategy_id="strategy",
         symbols=[" googl ", "msft"],
         benchmark=" qqq ",
-        start=datetime(2025, 1, 1, tzinfo=timezone.utc),
-        end=datetime(2025, 2, 1, tzinfo=timezone.utc),
+        start=datetime(2025, 1, 1, tzinfo=UTC),
+        end=datetime(2025, 2, 1, tzinfo=UTC),
     )
     assert request.symbols == ["GOOGL", "MSFT"]
     assert request.benchmark == "QQQ"
@@ -156,9 +155,10 @@ async def test_background_job_batches_symbols_and_persists_result(monkeypatch, t
 def test_frozen_bundle_replays_without_network_and_detects_tampering():
     import gzip
     import json
-    from app.services.backtest_artifacts import pack_experiment, replay_experiment
+
     from app.services.backtest import run_backtest
-    from test_backtest_correctness import rule, bars
+    from app.services.backtest_artifacts import pack_experiment, replay_experiment
+    from test_backtest_correctness import bars, rule
     definition = rule()
     frame = bars()
     frames = {'AAA': frame, 'SPY': frame}
@@ -178,9 +178,9 @@ def test_frozen_bundle_replays_without_network_and_detects_tampering():
 
 
 def test_artifact_export_is_scoped_to_run_owner(tmp_path):
-    from fastapi import HTTPException
-    from app.models import BacktestArtifact
     from app.api import export_backtest_artifact
+    from app.models import BacktestArtifact
+    from fastapi import HTTPException
     database_engine = create_engine(f"sqlite:///{tmp_path / 'artifact.db'}")
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine)

@@ -4,8 +4,8 @@ Revision ID: 0014_watchlist_groups
 Revises: 0013_market_data_source
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0014_watchlist_groups"
 down_revision = "0013_market_data_source"

@@ -10,12 +10,10 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
-from sqlalchemy import select
-
 from app.models import EventLog, ExecutionIncident, OrderRecord, Signal, StrategyPosition
 from app.schemas import RuleDefinition
 from app.services import engine as engine_module
@@ -23,8 +21,17 @@ from app.services.backtest import run_backtest
 from app.services.instruments import option_symbol
 from app.services.option_backtest import ReplayOptionHistory, run_option_backtest
 from app.services.performance import strategy_performance
-from tests.test_short_and_options import (  # noqa: F401  (env is a fixture)
-    NOW, OPTION_CONFIG, add_strategy, condition, daily_frame, definition, env, fill, ledger, option_definition,
+from sqlalchemy import select
+from tests.test_short_and_options import (
+    NOW,
+    OPTION_CONFIG,
+    add_strategy,
+    condition,
+    daily_frame,
+    definition,
+    fill,
+    ledger,
+    option_definition,
 )
 
 RECORDS: list[dict] = []
@@ -118,8 +125,11 @@ def test_o1_historical_choice_skips_contracts_listed_after_the_signal():
     expiry = (signal_day.tz_convert("America/New_York") + pd.Timedelta(days=30)).date()
     later_listed = option_symbol("SPY", expiry, "call", 100)             # preferred, but first prints after the signal
     listed = option_symbol("SPY", expiry, "call", 101)
-    bars = lambda index, price: pd.DataFrame({"open": price, "high": price, "low": price, "close": price, "volume": 10.0},  # noqa: E731
-                                             index=index)
+    def bars(index, price):
+        return pd.DataFrame(
+            {"open": price, "high": price, "low": price, "close": price, "volume": 10.0},
+            index=index,
+        )
 
     class History(ReplayOptionHistory):
         def contracts(self, *args):
@@ -189,7 +199,7 @@ async def test_o3_worthless_expiry_settles_instead_of_quarantine(env):
                    price=1.5, reason="breakout", status="submitted", payload={}),
             OrderRecord(id="buy-1", user_id=7, client_order_id="qp-b-1", strategy_id="s1", signal_id="sig", symbol=contract,
                         side="buy", order_type="market", qty=2, status="filled", filled_qty=2, filled_avg_price=1.5,
-                        submitted_at=datetime(2026, 7, 1, tzinfo=timezone.utc), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
+                        submitted_at=datetime(2026, 7, 1, tzinfo=UTC), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
             StrategyPosition(user_id=7, strategy_id="s1", symbol=contract, qty=2),
         ])
         db.commit()
@@ -218,7 +228,7 @@ async def test_o4_exercise_closes_at_intrinsic_and_leaves_shares_unowned(env):
                    price=2.0, reason="breakout", status="submitted", payload={}),
             OrderRecord(id="buy-1", user_id=7, client_order_id="qp-b-1", strategy_id="s1", signal_id="sig", symbol=contract,
                         side="buy", order_type="market", qty=1, status="filled", filled_qty=1, filled_avg_price=2.0,
-                        submitted_at=datetime(2026, 7, 1, tzinfo=timezone.utc), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
+                        submitted_at=datetime(2026, 7, 1, tzinfo=UTC), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
             StrategyPosition(user_id=7, strategy_id="s1", symbol=contract, qty=1),
         ])
         db.commit()
@@ -290,6 +300,6 @@ def test_zz_write_acceptance_records():
     path = os.environ.get("QP_ACCEPTANCE_OUT")
     if path:
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"generated_at": datetime.now(timezone.utc).isoformat(), "records": RECORDS},
+            json.dump({"generated_at": datetime.now(UTC).isoformat(), "records": RECORDS},
                       handle, ensure_ascii=False, indent=2, default=str)
     assert RECORDS

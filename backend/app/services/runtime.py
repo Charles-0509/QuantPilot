@@ -9,14 +9,13 @@ from sqlalchemy import select
 from app.config import Settings
 from app.database import SessionLocal
 from app.models import AuthUser, BrokerSettings, ConnectionConfig, Signal
-from app.services.broker_service import BrokerService
 from app.services.alpaca_service import AlpacaService
+from app.services.broker_config import live_context
+from app.services.broker_service import BrokerService
 from app.services.credentials import CredentialDecryptionError, decrypt_credential
 from app.services.engine import TradingEngine
 from app.services.ibkr_service import IBKRService
-from app.services.broker_config import live_context
 from app.services.market_data import MarketDataRouter
-
 
 logger = logging.getLogger(__name__)
 

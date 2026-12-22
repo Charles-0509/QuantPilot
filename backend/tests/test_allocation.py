@@ -1,7 +1,6 @@
 """Checklist 07: simultaneous entries compete for capital by an explicit, shared rule."""
 
 import pandas as pd
-
 from app.schemas import RuleDefinition
 from app.services.backtest import run_backtest
 from app.services.engine import TradingEngine

@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import (
@@ -24,6 +21,8 @@ from app.services import engine as engine_module
 from app.services import risk as risk_module
 from app.services.alpaca_service import AlpacaAmbiguousOrderError
 from app.services.engine import StrategyExecutionActiveError, TradingEngine
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 class SimulatedProcessCrash(BaseException):
@@ -223,7 +222,7 @@ def _sessions(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(engine_module.websocket_manager, "broadcast", no_broadcast)
-    now_ref = {"value": datetime(2026, 7, 15, 14, 30, tzinfo=timezone.utc)}
+    now_ref = {"value": datetime(2026, 7, 15, 14, 30, tzinfo=UTC)}
 
     class FixedDateTime(datetime):
         @classmethod
@@ -269,7 +268,7 @@ def _reference_bars(
 ) -> dict[tuple[str, str], tuple[datetime, float, pd.DataFrame]]:
     timestamp = latest_timestamp or signal.bar_timestamp
     if timestamp.tzinfo is None:
-        timestamp = timestamp.replace(tzinfo=timezone.utc)
+        timestamp = timestamp.replace(tzinfo=UTC)
     frame = pd.DataFrame(
         {
             "open": [price] * 30,
@@ -299,7 +298,7 @@ async def _entry_intent(
 ) -> Signal:
     with sessions() as db:
         strategy = db.get(Strategy, "strategy-1")
-    timestamp = timestamp or datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    timestamp = timestamp or datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
     client_order_id = engine._client_order_id(
         strategy.id, "SPY", timestamp, "buy"
     )
@@ -569,7 +568,7 @@ async def test_final_sell_capacity_gate_blocks_oversell_with_manual_open_order(
             )
         )
         db.commit()
-    timestamp = datetime(2026, 7, 15, 14, 15, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
     signal = await engine._persist_order_intent(
         strategy,
         "SPY",
@@ -715,7 +714,7 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
         )
         db.commit()
 
-    timestamp = datetime(2026, 7, 15, 14, 15, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
     client_order_id = engine._client_order_id(
         strategy.id, "SPY", timestamp, "sell"
     )
@@ -769,7 +768,7 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
     assert [order["id"] for order in open_orders] == ["open-b"]
 
     alpaca.cancel_failures.clear()
-    now_ref["value"] = datetime(2026, 7, 15, 14, 31, tzinfo=timezone.utc)
+    now_ref["value"] = datetime(2026, 7, 15, 14, 31, tzinfo=UTC)
     await engine._resume_pending_submissions(
         [{"id": "open-b", "symbol": "SPY", "side": "sell", "status": "new"}],
         positions=[{"symbol": "SPY", "qty": "2"}],
@@ -932,7 +931,7 @@ async def test_non_closing_intraday_signal_expires_overnight(
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(engine, sessions)
-    now_ref["value"] = datetime(2026, 7, 16, 13, 35, tzinfo=timezone.utc)
+    now_ref["value"] = datetime(2026, 7, 16, 13, 35, tzinfo=UTC)
 
     await engine._resume_pending_submissions(
         [],
@@ -954,19 +953,19 @@ async def test_non_closing_intraday_signal_expires_overnight(
     ("timestamp", "timeframe", "next_open"),
     [
         (
-            datetime(2026, 7, 14, 19, 55, tzinfo=timezone.utc),
+            datetime(2026, 7, 14, 19, 55, tzinfo=UTC),
             "5Min",
-            datetime(2026, 7, 15, 13, 35, tzinfo=timezone.utc),
+            datetime(2026, 7, 15, 13, 35, tzinfo=UTC),
         ),
         (
-            datetime(2026, 7, 10, 19, 55, tzinfo=timezone.utc),
+            datetime(2026, 7, 10, 19, 55, tzinfo=UTC),
             "5Min",
-            datetime(2026, 7, 13, 13, 35, tzinfo=timezone.utc),
+            datetime(2026, 7, 13, 13, 35, tzinfo=UTC),
         ),
         (
-            datetime(2026, 7, 14, 4, 0, tzinfo=timezone.utc),
+            datetime(2026, 7, 14, 4, 0, tzinfo=UTC),
             "1Day",
-            datetime(2026, 7, 15, 13, 35, tzinfo=timezone.utc),
+            datetime(2026, 7, 15, 13, 35, tzinfo=UTC),
         ),
     ],
 )
@@ -1010,7 +1009,7 @@ async def test_nine_pending_intents_do_not_touch_sdk_while_circuit_is_open(
         await _entry_intent(
             engine,
             sessions,
-            timestamp=datetime(2026, 7, 15, 14, index, tzinfo=timezone.utc),
+            timestamp=datetime(2026, 7, 15, 14, index, tzinfo=UTC),
         )
 
     await engine._resume_pending_submissions([])
@@ -1034,7 +1033,7 @@ async def test_first_ambiguous_submit_stops_remaining_pending_orders(
     tmp_path, monkeypatch
 ) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
-    timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
     with sessions() as db:
         for index in range(2, 10):
             db.add(
@@ -1108,7 +1107,7 @@ async def test_first_ambiguous_submit_stops_remaining_pending_orders(
 def test_client_order_id_hashes_the_full_unique_identity(tmp_path) -> None:
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
-    timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
     first = engine._client_order_id("abcdefgh-one", "VERYLONGSYMBOL", timestamp, "buy")
     second = engine._client_order_id("abcdefgh-two", "VERYLONGSYMBOL", timestamp, "buy")
 
@@ -1224,15 +1223,15 @@ async def test_newer_completed_bar_expires_carried_closing_signal(
     tmp_path, monkeypatch
 ) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
-    timestamp = datetime(2026, 7, 14, 19, 55, tzinfo=timezone.utc)
-    next_bar = datetime(2026, 7, 15, 13, 30, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 7, 14, 19, 55, tzinfo=UTC)
+    next_bar = datetime(2026, 7, 15, 13, 30, tzinfo=UTC)
     alpaca = OutboxAlpaca()
     alpaca.quote_timestamp = "2026-07-15T13:35:00+00:00"
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(
         engine, sessions, timestamp=timestamp, timeframe="5Min"
     )
-    now_ref["value"] = datetime(2026, 7, 15, 13, 35, tzinfo=timezone.utc)
+    now_ref["value"] = datetime(2026, 7, 15, 13, 35, tzinfo=UTC)
 
     await engine._resume_pending_submissions(
         [],

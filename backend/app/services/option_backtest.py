@@ -15,20 +15,27 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
 import pandas as pd
 
 from app.schemas import RuleDefinition
 
-from .backtest import BacktestResult, MAX_CHART_POINTS, build_benchmark_curve, calculate_metrics, curve_sample_indices
+from .backtest import (
+    MAX_CHART_POINTS,
+    BacktestResult,
+    build_benchmark_curve,
+    calculate_metrics,
+    curve_sample_indices,
+)
 from .indicators import ensure_frame
 from .instruments import OPTION_MULTIPLIER, days_to_expiry, parse_option_symbol, rank_contracts
+from .rules import evaluate_tree, required_history
 
 LISTING_CANDIDATES = 6       # contracts tried, in preference order, until one was trading at signal time
-from .rules import evaluate_tree, required_history
 
 OPTION_DATA_START = pd.Timestamp("2024-02-01", tz="UTC")
 

@@ -5,7 +5,6 @@ from typing import Any
 
 from fastapi import WebSocket
 
-
 WEBSOCKET_SEND_TIMEOUT_SECONDS = 1.0
 
 

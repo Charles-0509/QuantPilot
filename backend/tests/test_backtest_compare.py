@@ -1,7 +1,6 @@
 """Checklist 03 and 07: explain where a backtest and Paper (or SIP and IEX) diverge."""
 
 import pandas as pd
-
 from app.schemas import RuleDefinition
 from app.services.backtest import run_backtest
 from app.services.backtest_artifacts import pack_experiment, replay_experiment
@@ -130,6 +129,7 @@ def test_feed_comparison_flags_fallback_as_invalid() -> None:
 def test_dual_feed_artifact_replays_both_series_and_rejects_modified_dataset():
     import gzip
     import json
+
     import pytest
 
     sip = frame([100] * 30 + [101, 102, 99, 101])

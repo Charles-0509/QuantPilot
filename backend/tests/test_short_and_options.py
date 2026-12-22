@@ -2,25 +2,32 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pandas as pd
 import pytest
-from pydantic import ValidationError
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
-from app.config import Settings
-from app.database import Base
-from app.models import EngineState, EventLog, OrderRecord, RiskSettings, Signal, Strategy, StrategyPosition
+from app.models import (
+    EngineState,
+    EventLog,
+    OrderRecord,
+    Signal,
+    Strategy,
+    StrategyPosition,
+)
 from app.schemas import RuleDefinition
 from app.services import engine as engine_module
 from app.services import risk as risk_module
-from app.services.engine import TradingEngine
-from app.services.instruments import choose_contract, option_symbol, parse_option_symbol, round_option_price
+from app.services.instruments import (
+    choose_contract,
+    option_symbol,
+    parse_option_symbol,
+    round_option_price,
+)
 from app.services.risk import RiskManager
+from pydantic import ValidationError
+from sqlalchemy import select
 
-NOW = datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc)   # Wednesday 11:00 ET
+NOW = datetime(2026, 7, 15, 15, 0, tzinfo=UTC)   # Wednesday 11:00 ET
 
 
 def condition(operator: str, value: float) -> dict:
@@ -167,7 +174,7 @@ class Broker:
         return {symbol: {"bid_price": "100", "ask_price": "100.1", "timestamp": NOW.isoformat()} for symbol in symbols}
 
     def recent_bars(self, symbols, timeframe, bars):
-        index = pd.date_range(end=datetime(2026, 7, 15, 14, 45, tzinfo=timezone.utc), periods=max(60, bars), freq="15min")
+        index = pd.date_range(end=datetime(2026, 7, 15, 14, 45, tzinfo=UTC), periods=max(60, bars), freq="15min")
         frame = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000.0}, index=index)
         return {symbol: frame.copy() for symbol in symbols}
 
@@ -208,34 +215,6 @@ class Broker:
 
     def cancel_all_orders(self):
         return []
-
-
-@pytest.fixture()
-def env(tmp_path, monkeypatch):
-    database = create_engine(f"sqlite:///{tmp_path / 'short-options.db'}")
-    Base.metadata.create_all(database)
-    sessions = sessionmaker(bind=database, expire_on_commit=False)
-    monkeypatch.setattr(engine_module, "SessionLocal", sessions)
-
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return NOW.astimezone(tz) if tz is not None else NOW.replace(tzinfo=None)
-
-    monkeypatch.setattr(engine_module, "datetime", FixedDateTime)
-    monkeypatch.setattr(risk_module, "datetime", FixedDateTime)
-
-    async def no_broadcast(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(engine_module.websocket_manager, "broadcast", no_broadcast)
-    broker = Broker()
-    engine = TradingEngine(Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), broker, user_id=7)
-    with sessions() as db:
-        db.add_all([EngineState(user_id=7, status="running", reason="test"), RiskSettings(user_id=7)])
-        db.commit()
-    yield engine, broker, sessions
-    database.dispose()
 
 
 def add_strategy(sessions, data: dict, strategy_id="s1"):

@@ -33,7 +33,6 @@ from .services.auth import (
 )
 from .templates import seed_user_defaults
 
-
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 settings = get_settings()
 

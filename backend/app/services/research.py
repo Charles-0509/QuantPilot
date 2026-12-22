@@ -21,7 +21,7 @@ import gzip
 import hashlib
 import json
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -165,7 +165,7 @@ def summarize(result) -> dict[str, Any]:
 def make_trial(label: str, kind: str, definition: dict[str, Any], result, dataset_sha: str) -> dict[str, Any]:
     return {"id": str(uuid4()), "label": label, "kind": kind, "definition": definition,
             "definition_hash": definition_hash(definition), "dataset_sha256": dataset_sha,
-            "metrics": summarize(result), "created_at": datetime.now(timezone.utc).isoformat()}
+            "metrics": summarize(result), "created_at": datetime.now(UTC).isoformat()}
 
 
 def stability(trials: list[dict[str, Any]], base_id: str | None) -> dict[str, Any]:

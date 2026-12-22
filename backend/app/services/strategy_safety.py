@@ -5,7 +5,6 @@ from sqlalchemy.orm import Session
 
 from app.models import AuxiliaryIntent, OrderRecord, Signal, Strategy, StrategyPosition
 
-
 UNRESOLVED_SIGNAL_STATUSES = {"pending_submission", "pending_reconciliation"}
 TERMINAL_ORDER_STATUSES = {
     "filled",

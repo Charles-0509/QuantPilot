@@ -1,14 +1,11 @@
-from datetime import datetime, timezone
-
 import pandas as pd
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import select
-
 from app import api as api_module
 from app.models import Strategy, WatchlistGroup, WatchlistItem
 from app.services.quotes import summarize
 from app.templates import seed_user_defaults
+from fastapi.testclient import TestClient
+from sqlalchemy import select
 from tests.test_auth import auth_app, csrf_header, setup  # noqa: F401
 
 

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import gzip
 import base64
+import gzip
 import hashlib
 import json
 import platform
@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from app.schemas import BacktestRequest, RuleDefinition
+
 from .backtest import FILL_MODEL_VERSION, MAX_INTRABAR_RESOLUTIONS, run_backtest
 from .backtest_compare import compare_feeds
 from .instruments import is_option_symbol

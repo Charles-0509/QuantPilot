@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -33,7 +33,7 @@ def _parse(value: Any) -> datetime | None:
             parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         except ValueError:
             return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _session(stamp: datetime) -> str:
@@ -59,7 +59,7 @@ def summarize(symbol: str, daily: pd.DataFrame | None, snapshot: dict[str, Any] 
     daily = daily if daily is not None else pd.DataFrame()
     if price is None and not daily.empty:
         price, price_time = float(daily["close"].iloc[-1]), daily.index[-1].to_pydatetime()
-    reference_date = (price_time or now or datetime.now(timezone.utc)).astimezone(ET).date()
+    reference_date = (price_time or now or datetime.now(UTC)).astimezone(ET).date()
     completed = daily
     if not daily.empty:
         completed = daily[daily.index.tz_convert(ET).date < reference_date]
@@ -98,7 +98,7 @@ def summarize(symbol: str, daily: pd.DataFrame | None, snapshot: dict[str, Any] 
 def market_quotes(client: Any, symbols: list[str]) -> dict[str, Any]:
     symbols = list(dict.fromkeys(symbol.upper() for symbol in symbols))
     if not symbols:
-        return {"as_of": datetime.now(timezone.utc).isoformat(), "quotes": []}
+        return {"as_of": datetime.now(UTC).isoformat(), "quotes": []}
     key = (id(client), tuple(symbols))
     with _cache_lock:
         cached = _cache.get(key)
@@ -116,7 +116,7 @@ def market_quotes(client: Any, symbols: list[str]) -> dict[str, Any]:
             snapshots = reader(symbols) or {}
         except Exception as exc:
             errors.append(f"实时报价暂不可用：{type(exc).__name__}")
-    result = {"as_of": datetime.now(timezone.utc).isoformat(), "errors": errors,
+    result = {"as_of": datetime.now(UTC).isoformat(), "errors": errors,
               "quotes": [summarize(symbol, daily.get(symbol), snapshots.get(symbol)) for symbol in symbols]}
     with _cache_lock:
         _cache[key] = (time.monotonic(), result)

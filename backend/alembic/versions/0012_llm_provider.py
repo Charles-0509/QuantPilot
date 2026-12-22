@@ -4,8 +4,8 @@ Revision ID: 0012_llm_provider
 Revises: 0011_llm_settings
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0012_llm_provider"
 down_revision = "0011_llm_settings"

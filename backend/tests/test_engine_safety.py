@@ -1,10 +1,7 @@
 import asyncio
 import threading
 
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
 import pytest
-
 from app import database
 from app.config import Settings
 from app.database import Base
@@ -17,6 +14,8 @@ from app.models import (
 )
 from app.services import engine as engine_module
 from app.services.engine import ExecutionQuarantineError, TradingEngine
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 class FakeAlpaca:

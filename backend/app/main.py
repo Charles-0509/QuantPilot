@@ -16,15 +16,20 @@ from sqlalchemy import select, update
 from . import __version__
 from .api import router, websocket_endpoint
 from .auth_api import router as auth_router
-from .users_api import router as users_router
 from .broker_api import router as broker_router
 from .config import get_settings
 from .database import SessionLocal, init_db
 from .models import AuthUser, BacktestRun, EngineState, ResearchStudy, WatchlistItem, utcnow
-from .services.auth import SESSION_COOKIE, authenticate_raw_token, authenticate_request, validate_csrf
+from .services.auth import (
+    SESSION_COOKIE,
+    authenticate_raw_token,
+    authenticate_request,
+    validate_csrf,
+)
 from .services.market_cache import MarketCache
 from .services.runtime import UserRuntimeManager, build_alpaca
 from .templates import seed_templates, seed_user_defaults
+from .users_api import router as users_router
 
 settings = get_settings()
 logger = logging.getLogger(__name__)

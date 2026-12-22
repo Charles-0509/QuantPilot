@@ -1,20 +1,20 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app import broker_api
 from app.config import Settings, get_settings
 from app.database import Base
-from app.models import BrokerSettings, BrokerLiveChallenge, EngineState, RiskSettings
+from app.models import BrokerLiveChallenge, BrokerSettings, EngineState, RiskSettings
 from app.schemas import BrokerConfigTarget, BrokerConfigUpdate
-from app.services import engine as engine_module, runtime as runtime_module
-from app.services.engine import TradingEngine
-from app.services.runtime import UserRuntime
-from app.services.ibkr_service import IBKRService
+from app.services import engine as engine_module
+from app.services import runtime as runtime_module
 from app.services.broker_config import LIVE_CONFIRMATION_TEXT
+from app.services.engine import TradingEngine
+from app.services.ibkr_service import IBKRService
+from app.services.runtime import UserRuntime
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 @pytest.fixture
@@ -178,7 +178,7 @@ async def test_confirmation_cannot_cross_context(context, kind):
         payload["ibkr_gateway_url"] = "https://127.0.0.1:5001/v1/api"
     if kind == "expired":
         challenge = db.scalar(select(BrokerLiveChallenge))
-        challenge.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        challenge.expires_at = datetime.now(UTC) - timedelta(seconds=1)
         db.commit()
     with pytest.raises(HTTPException) as exc:
         await broker_api.change_broker(

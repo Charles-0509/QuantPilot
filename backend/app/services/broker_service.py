@@ -3,7 +3,8 @@
 The legacy ``runtime.alpaca`` attribute holds either adapter. Broker responses
 use the same normalized order/position fields; broker order IDs remain namespaced.
 """
-from typing import Protocol, Any
+from typing import Any, Protocol
+
 from app.config import Settings
 
 

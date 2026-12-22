@@ -4,8 +4,8 @@ Revision ID: 0013_market_data_source
 Revises: 0012_llm_provider
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0013_market_data_source"
 down_revision = "0012_llm_provider"

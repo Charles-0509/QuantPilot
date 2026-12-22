@@ -20,7 +20,6 @@ from .services.auth import (
 from .services.runtime import UserRuntimeManager
 from .templates import seed_user_defaults
 
-
 router = APIRouter(prefix="/api/users", tags=["user management"])
 
 

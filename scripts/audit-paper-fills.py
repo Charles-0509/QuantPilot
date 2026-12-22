@@ -2,13 +2,13 @@
 """Audit signed quantities from Alpaca Paper, with an optional offline cash-order import."""
 
 import argparse
-from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
 import json
-from pathlib import Path
 import re
 import sys
+from collections import defaultdict
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import select
 
@@ -16,7 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.models import BrokerSettings, EngineState, EventLog, ExecutionIncident, OrderRecord, RiskSettings, Signal
+from app.models import (
+    BrokerSettings,
+    EngineState,
+    EventLog,
+    ExecutionIncident,
+    OrderRecord,
+    RiskSettings,
+    Signal,
+)
 from app.services import auxiliary, execution_scope, fill_audit, order_state
 from app.services.runtime import build_alpaca
 
@@ -144,8 +152,8 @@ def main():
             raise ValueError("缺少账户配置")
         symbol = risk.cash_sweep_symbol
     broker = build_alpaca(get_settings(), args.user_id)
-    start = datetime.combine(args.from_date, time.min, tzinfo=timezone.utc)
-    end = datetime.now(timezone.utc)
+    start = datetime.combine(args.from_date, time.min, tzinfo=UTC)
+    end = datetime.now(UTC)
     fills = fill_audit.read_fills(broker, start, end)
     history = verified_cash_orders(broker, symbol, start, end, fills)
     with SessionLocal() as db:

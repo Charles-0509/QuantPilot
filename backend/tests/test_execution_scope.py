@@ -3,9 +3,6 @@
 import asyncio
 
 import pandas as pd
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import EngineState, OrderRecord, RiskAction, Signal, Strategy, StrategyPosition
@@ -14,6 +11,8 @@ from app.services import engine as engine_module
 from app.services import execution_scope
 from app.services.backtest import run_backtest
 from app.services.engine import TradingEngine
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 def bracket(order_id: str, client_id: str, symbol: str, qty: float, filled: float, status: str) -> dict:
@@ -198,7 +197,7 @@ def test_lost_cancel_and_restart_settle_without_new_orders(tmp_path, monkeypatch
 
 
 def test_recheck_never_touches_entries_created_after_the_action(tmp_path, monkeypatch) -> None:
-    sessions = setup(tmp_path, monkeypatch)
+    setup(tmp_path, monkeypatch)
     broker = Broker()
     broker.lose_cancels = 2
     engine = make_engine(tmp_path, broker)

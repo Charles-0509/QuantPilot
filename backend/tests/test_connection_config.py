@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, timezone
 
 import pandas as pd
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.api import update_connection_config
 from app.config import Settings
 from app.database import Base
@@ -19,6 +15,9 @@ from app.services import engine as engine_module
 from app.services.alpaca_service import AlpacaService
 from app.services.credentials import credential_key_path, decrypt_credential, encrypt_credential
 from app.services.engine import TradingEngine
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def local_settings(tmp_path: Path) -> Settings:
@@ -100,8 +99,8 @@ def test_historical_backtest_bars_use_short_lived_cache(tmp_path: Path) -> None:
     service.configured = True
     service.historical = historical
     service.trading = object()
-    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2025, 1, 5, tzinfo=timezone.utc)
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = datetime(2025, 1, 5, tzinfo=UTC)
 
     first = service.get_bars(["SPY"], "1Day", start, end, use_cache=True)
     first["SPY"].iloc[0, 0] = -1

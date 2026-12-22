@@ -1,12 +1,9 @@
 """Checklist 02: backtest and trading engine make the same entry decisions."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pandas as pd
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import EngineState, OrderRecord, Signal, Strategy, StrategyPosition
@@ -22,6 +19,8 @@ from app.services.entry_decision import (
     entry_eligibility,
 )
 from app.services.risk import RiskManager
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 ALWAYS = {"children": [{"type": "condition", "left": {"kind": "price", "field": "close"},
                         "operator": ">", "right": {"kind": "number", "value": 100.5}}]}
@@ -52,7 +51,7 @@ def test_over_limit_entry_is_rejected_whole_on_both_sides() -> None:
         symbol="AAA", desired_notional=40_000,
         account={"equity": 100_000, "buying_power": 200_000, "last_equity": 100_000},
         positions=[], asset={"tradable": True, "status": "active"}, clock={"is_open": True},
-        bar_timestamp=datetime.now(timezone.utc), max_data_age_seconds=900, settings=settings, state=state,
+        bar_timestamp=datetime.now(UTC), max_data_age_seconds=900, settings=settings, state=state,
         strategy_max_symbol_pct=100, strategy_max_positions=8, open_orders=[], reference_price=101)
     assert not decision.allowed
     assert decision.reason == event["reason"].replace("$40,000.00", "$40,000.00")
@@ -79,7 +78,7 @@ def test_cooldown_counts_bars_so_weekends_do_not_consume_it() -> None:
     # Friday's last bar is the fill bar; Monday 09:30 and 09:35 are inside the cooldown.
     assert entries[1] == "2026-11-23T14:40:00+00:00"
 
-    anchor = datetime(2026, 11, 20, 20, 50, tzinfo=timezone.utc)
+    anchor = datetime(2026, 11, 20, 20, 50, tzinfo=UTC)
     for close_bar, expected in (("2026-11-23 14:35", "cooldown"), ("2026-11-23 14:40", "")):
         index = frame.index[frame.index <= pd.Timestamp(close_bar, tz="UTC")]
         assert entry_eligibility(definition, has_position=True, entries=1,
@@ -96,7 +95,8 @@ def ledger_engine(tmp_path, monkeypatch):
         db.add(Strategy(id="s", owner_user_id=1, name="S", definition={}, enabled=True))
         db.commit()
     broker = SimpleNamespace(configured=False, stop_streams=lambda: None)
-    make = lambda: TradingEngine(Settings(_env_file=None, investor_db_path=str(tmp_path / "x.db")), broker, user_id=1)
+    def make():
+        return TradingEngine(Settings(_env_file=None, investor_db_path=str(tmp_path / "x.db")), broker, user_id=1)
     return sessions, make
 
 
@@ -104,8 +104,8 @@ def test_late_limit_fill_anchors_cooldown_to_its_fill_bar_across_restart(tmp_pat
     sessions, make = ledger_engine(tmp_path, monkeypatch)
     definition = rule(timeframe="5Min", position={"mode": "fixed_qty", "value": 1, "allow_pyramiding": True,
                                                   "max_additions": 5}, risk={"cooldown_bars": 3})
-    signal_at = datetime(2026, 11, 20, 20, 50, tzinfo=timezone.utc)
-    fill_at = datetime(2026, 11, 23, 14, 31, tzinfo=timezone.utc)
+    signal_at = datetime(2026, 11, 20, 20, 50, tzinfo=UTC)
+    fill_at = datetime(2026, 11, 23, 14, 31, tzinfo=UTC)
     with sessions() as db:
         signal = Signal(id="late", user_id=1, unique_key="late", strategy_id="s", symbol="AAA",
                         bar_timestamp=signal_at, action="buy", price=100, status="submitted")
@@ -149,7 +149,7 @@ def test_partial_fills_restart_and_duplicates_count_each_entry_once(tmp_path, mo
     fill(engine, sessions, "o2", "g2", 10, bar="2026-11-23T14:45Z")
     restarted = make()                       # process restart: state comes from the ledger
     entries, anchor = restarted._entry_state("s", "AAA", definition)
-    assert entries == 2 and anchor == datetime(2026, 11, 23, 14, 45, tzinfo=timezone.utc)
+    assert entries == 2 and anchor == datetime(2026, 11, 23, 14, 45, tzinfo=UTC)
     index = pd.date_range("2026-11-23 14:30", periods=10, freq="5min", tz="UTC")
     frame = pd.DataFrame({"close": 1.0}, index=index)
     assert restarted._entry_block("s", "AAA", definition, frame, True) == ""

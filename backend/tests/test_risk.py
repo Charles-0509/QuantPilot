@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-
 from app.models import EngineState, RiskSettings
 from app.services.risk import RiskManager
 
@@ -16,7 +15,7 @@ def test_risk_rejects_position_above_symbol_limit() -> None:
         positions=[],
         asset={"tradable": True, "status": "active"},
         clock={"is_open": True},
-        bar_timestamp=datetime.now(timezone.utc),
+        bar_timestamp=datetime.now(UTC),
         max_data_age_seconds=900,
         settings=RiskSettings(id=1),
         state=EngineState(id=1),
@@ -35,7 +34,7 @@ def test_strategy_limit_is_stricter_than_global_limit_and_explained() -> None:
         positions=[],
         asset={"tradable": True, "status": "active"},
         clock={"is_open": True},
-        bar_timestamp=datetime.now(timezone.utc),
+        bar_timestamp=datetime.now(UTC),
         max_data_age_seconds=900,
         settings=RiskSettings(id=1, max_symbol_pct=50),
         state=EngineState(id=1),
@@ -56,7 +55,7 @@ def test_open_buy_orders_are_included_in_projected_exposure() -> None:
         positions=[],
         asset={"tradable": True, "status": "active"},
         clock={"is_open": True},
-        bar_timestamp=datetime.now(timezone.utc),
+        bar_timestamp=datetime.now(UTC),
         max_data_age_seconds=900,
         settings=RiskSettings(id=1, max_symbol_pct=30),
         state=EngineState(id=1),
@@ -101,7 +100,7 @@ def test_risk_excludes_only_verified_cash_sweep_units_from_total_exposure_and_co
         positions=positions,
         asset={"tradable": True, "status": "active"},
         clock={"is_open": True},
-        bar_timestamp=datetime.now(timezone.utc),
+        bar_timestamp=datetime.now(UTC),
         max_data_age_seconds=900,
         settings=settings,
         state=EngineState(id=1),

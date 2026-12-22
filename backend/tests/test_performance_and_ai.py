@@ -1,16 +1,15 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.database import Base
 from app.models import OrderRecord, Signal, Strategy, StrategyPosition
 from app.services.performance import strategy_performance
 from app.services.strategy_ai import StrategyAIError, draft_strategy
 from app.templates import TEMPLATES
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def session(tmp_path):
@@ -20,7 +19,7 @@ def session(tmp_path):
 
 
 def order(oid, side, qty, price, minute, order_type='market', signal_id=None, strategy='s', symbol='SPY'):
-    stamp = datetime(2026, 11, 3, 15, minute, tzinfo=timezone.utc)
+    stamp = datetime(2026, 11, 3, 15, minute, tzinfo=UTC)
     return OrderRecord(id=oid, user_id=1, strategy_id=strategy, signal_id=signal_id, client_order_id=f'qp-{oid}',
                        symbol=symbol, side=side, order_type=order_type, qty=qty, filled_qty=qty, filled_avg_price=price,
                        status='filled', submitted_at=stamp, raw={'filled_at': stamp.isoformat()})
@@ -28,7 +27,7 @@ def order(oid, side, qty, price, minute, order_type='market', signal_id=None, st
 
 def test_fifo_attribution_separates_exit_reasons_and_cleared_ownership(tmp_path):
     db = session(tmp_path)
-    when = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    when = datetime(2026, 11, 3, tzinfo=UTC)
     db.add_all([
         Strategy(id='s', owner_user_id=1, name='布林带', enabled=True, definition={'symbols': ['SPY']}),
         Strategy(id='other', owner_user_id=1, name='其他', enabled=True, definition={'symbols': ['SPY']}),

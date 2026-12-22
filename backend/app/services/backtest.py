@@ -10,7 +10,6 @@ import pandas as pd
 
 from app.schemas import PriceGuard, RuleDefinition
 
-from .indicators import atr, ensure_frame
 from .entry_decision import (
     EntryBook,
     EntryLimits,
@@ -19,6 +18,7 @@ from .entry_decision import (
     entry_eligibility,
     requested_entry_qty,
 )
+from .indicators import atr, ensure_frame
 from .rules import evaluate_tree, required_history
 
 
@@ -305,7 +305,7 @@ def run_backtest(
             }
         )
 
-    for timeline_index, timestamp in enumerate(timeline):
+    for timestamp in timeline:
         if session(timestamp) != session_date:
             session_date = session(timestamp)
             day_start_equity = current_equity()

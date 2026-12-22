@@ -1,7 +1,6 @@
 import asyncio
 
 import pytest
-
 from app.services import websocket as websocket_module
 from app.services.websocket import WebSocketManager
 

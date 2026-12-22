@@ -1,10 +1,9 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from alpaca.data.enums import DataFeed
-
 from app.services import alpaca_service as alpaca_module
 from app.services.market_data import MarketDataRouter, market_data_info
 from tests.test_alpaca_resilience import api_error, attached_service
@@ -31,11 +30,11 @@ class Historical:
 def test_sip_history_clamps_end_to_free_plan_delay(tmp_path: Path):
     historical = Historical()
     service = attached_service(tmp_path, object(), historical)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     frames = service.get_bars(["SPY"], "15Min", now - timedelta(days=5), now, feed="sip")
     request = historical.requests[0]
     assert request.feed == DataFeed.SIP
-    end = request.end if request.end.tzinfo else request.end.replace(tzinfo=timezone.utc)
+    end = request.end if request.end.tzinfo else request.end.replace(tzinfo=UTC)
     assert now - end >= timedelta(minutes=alpaca_module.SIP_HISTORY_DELAY_MINUTES - 0.1)
     assert frames["SPY"].attrs["data_feed"] == "sip"
 
@@ -43,7 +42,7 @@ def test_sip_history_clamps_end_to_free_plan_delay(tmp_path: Path):
 def test_sip_permission_denied_falls_back_to_iex_without_degrading_connection(tmp_path: Path):
     historical = Historical(deny_sip=True)
     service = attached_service(tmp_path, object(), historical)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     frames = service.get_bars(["SPY"], "15Min", now - timedelta(days=5), now, feed="sip")
     assert [request.feed for request in historical.requests] == [DataFeed.SIP, DataFeed.IEX]
     assert frames["SPY"].attrs["data_feed"] == "iex" and not frames["SPY"].empty
@@ -134,7 +133,7 @@ def test_too_recent_sip_window_falls_back_once_without_disabling_sip(tmp_path: P
 
     historical = RecentDenied()
     service = attached_service(tmp_path, object(), historical)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     first = service.get_bars(["SPY"], "1Day", now - timedelta(days=30), now, feed="sip")
     assert first["SPY"].attrs["data_feed"] == "iex" and service._sip_history_available is not False
     service.get_bars(["SPY"], "1Day", now - timedelta(days=31), now, feed="sip")

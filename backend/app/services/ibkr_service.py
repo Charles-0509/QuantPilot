@@ -13,14 +13,15 @@ import inspect
 import math
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
 import requests
 
 from app.schemas import BrokerConfigTarget
+
+from .alpaca_service import AlpacaAmbiguousOrderError, AlpacaServiceError
 from .broker_config import normalize_target
-from .alpaca_service import AlpacaServiceError, AlpacaAmbiguousOrderError
 
 
 class IBKRError(AlpacaServiceError):
@@ -91,7 +92,7 @@ class IBKRService:
         self._open_until = 0.0
         self._poll_task = None
         self._poll_generation = 0
-        self._now = lambda: datetime.now(timezone.utc)
+        self._now = lambda: datetime.now(UTC)
 
     def connection_config(self):
         return {
@@ -786,7 +787,7 @@ class IBKRService:
                         "parentId": first["order_id"],
                     }
                 )
-                for child, response in zip(tickets[1:], items[1:])
+                for child, response in zip(tickets[1:], items[1:], strict=False)
                 if response.get("order_id")
             ]
             self._link_bracket_orders([normalized, *normalized['legs']])
@@ -827,7 +828,7 @@ class IBKRService:
         if stop_price is not None and take_price is not None:
             if not float(qty).is_integer():
                 raise IBKRError("保护单当前仅支持整股")
-            for suffix, kind, price in [("sl", "STP", stop_price), ("tp", "LMT", take_price)]:
+            for kind, price in [("STP", stop_price), ("LMT", take_price)]:
                 child = {
                     **ticket,
                     "side": "SELL",

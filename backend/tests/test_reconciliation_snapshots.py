@@ -1,15 +1,15 @@
 """REST observations must not turn an in-flight, bounded exit into a quarantine."""
 from copy import deepcopy
+from datetime import UTC
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import EngineState, ExecutionIncident, OrderRecord, StrategyPosition
 from app.services import engine as engine_module
 from app.services.engine import StrategyOrderCancellationError, TradingEngine
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 class SnapshotBroker:
@@ -333,7 +333,7 @@ async def test_stale_canceled_leg_input_does_not_cancel_it_again(audit_engine):
 @pytest.fixture
 def entry_lag_engine(tmp_path, monkeypatch):
     """Nov 12: a tracked bracket buy reached the ledger before Alpaca positions."""
-    from datetime import datetime, timezone
+    from datetime import datetime
     db_engine = create_engine(f"sqlite:///{tmp_path / 'entry-lag.db'}")
     Base.metadata.create_all(db_engine)
     sessions = sessionmaker(bind=db_engine, expire_on_commit=False, autoflush=False)
@@ -347,7 +347,7 @@ def entry_lag_engine(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine_module.websocket_manager, 'broadcast', no_broadcast)
     monkeypatch.setattr(engine_module.asyncio, 'sleep', no_sleep)
-    filled_at = datetime.now(timezone.utc).isoformat()
+    filled_at = datetime.now(UTC).isoformat()
 
     class Broker:
         configured = True

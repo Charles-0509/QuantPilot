@@ -1,8 +1,8 @@
 """Broker selection and one-use IBKR live-account consent."""
 
 from alembic import op
+from app.models import BrokerLiveChallenge, BrokerSettings
 from sqlalchemy import inspect
-from app.models import BrokerSettings, BrokerLiveChallenge
 
 revision = "0009_broker_settings"
 down_revision = "0008_backtest_artifacts"

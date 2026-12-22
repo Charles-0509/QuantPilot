@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import math
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from app.models import OrderRecord
+
 from . import execution_scope as scope
 from .risk import as_float
 from .strategy_safety import TERMINAL_ORDER_STATUSES
@@ -72,8 +73,8 @@ def parse_time(value: Any) -> datetime | None:
     except ValueError:
         return None
     if stamp.tzinfo is None:
-        return stamp.replace(tzinfo=timezone.utc)
-    return stamp.astimezone(timezone.utc)
+        return stamp.replace(tzinfo=UTC)
+    return stamp.astimezone(UTC)
 
 
 def observe(record: OrderRecord, order: dict, *, parent: str | None = None) -> None:

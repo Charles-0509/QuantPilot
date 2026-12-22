@@ -5,7 +5,6 @@ import socket
 import subprocess
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 QUAN = ROOT / "scripts" / "quan"
 INSTALLER = ROOT / "scripts" / "install.sh"

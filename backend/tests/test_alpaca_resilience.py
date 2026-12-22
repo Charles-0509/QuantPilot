@@ -3,21 +3,21 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import pytest
 import requests
-import pandas as pd
 from alpaca.common.exceptions import APIError
-
 from app.config import Settings
 from app.services.alpaca_service import (
     AlpacaAmbiguousOrderError,
     AlpacaCircuitOpenError,
     AlpacaService,
+    AlpacaServiceError,
     AlpacaTransientError,
     _TimeoutSession,
 )
@@ -98,6 +98,7 @@ def test_position_lookup_does_not_mistake_generic_404_or_wrong_symbol_for_flat(t
 
 def test_sdk_parent_details_request_nested_preserves_held_sibling_without_parent_id(tmp_path):
     from uuid import uuid4
+
     from alpaca.trading.models import Order
     from app.services.engine import TradingEngine
     from app.services.execution_scope import protection_coverage
@@ -407,8 +408,8 @@ def test_failed_market_data_operation_forces_real_probe_instead_of_recent_cache(
         service.get_bars(
             ["SPY"],
             "15Min",
-            datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc),
-            datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 7, 14, 0, 0, tzinfo=UTC),
+            datetime(2026, 7, 15, 0, 0, tzinfo=UTC),
         )
     historical.fail = False
 
@@ -455,8 +456,8 @@ def test_one_hour_uses_regular_session_thirty_minute_buckets(tmp_path: Path) -> 
     result = service.get_bars(
         ["SPY"],
         "1Hour",
-        datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc),
-        datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 7, 14, 0, 0, tzinfo=UTC),
+        datetime(2026, 7, 15, 0, 0, tzinfo=UTC),
     )["SPY"]
 
     assert historical.request.timeframe.amount == 30
@@ -512,8 +513,8 @@ def test_early_close_calendar_keeps_final_hour_and_completes_daily_bar(
             ]
 
     service = attached_service(tmp_path, FakeTrading(), FakeHistorical())
-    start = datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 11, 27, 18, 5, tzinfo=timezone.utc)
+    start = datetime(2026, 11, 27, 13, 0, tzinfo=UTC)
+    end = datetime(2026, 11, 27, 18, 5, tzinfo=UTC)
     hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
     daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
 
@@ -569,8 +570,8 @@ def test_daily_bars_are_aggregated_only_from_regular_thirty_minute_volume(
     result = service.get_bars(
         ["SPY"],
         "1Day",
-        datetime(2026, 7, 13, tzinfo=timezone.utc),
-        datetime(2026, 7, 15, 17, 0, tzinfo=timezone.utc),
+        datetime(2026, 7, 13, tzinfo=UTC),
+        datetime(2026, 7, 15, 17, 0, tzinfo=UTC),
     )["SPY"]
 
     assert historical.request.timeframe.amount == 30
@@ -766,7 +767,7 @@ def test_half_open_non_network_error_does_not_stick_probe_forever(tmp_path: Path
     with pytest.raises(AlpacaTransientError):
         service.get_clock()
     clock.advance(10)
-    with pytest.raises(Exception):
+    with pytest.raises(AlpacaServiceError):
         service.get_clock()
 
     assert service.get_clock()["is_open"] is True

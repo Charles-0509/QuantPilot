@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pandas as pd
-
 from app.schemas import RuleDefinition
 from app.services.backtest import MAX_CHART_POINTS, run_backtest
 

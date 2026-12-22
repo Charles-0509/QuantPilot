@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import math
 import time
-from uuid import uuid4
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import OrderRecord, RiskSettings, Strategy, StrategyPosition
+
 from . import auxiliary, order_state
 from .instruments import multiplier, parse_option_symbol
 from .risk import as_float
@@ -104,7 +105,7 @@ def read_broker(alpaca, *, fresh: bool = False) -> dict[str, Any]:
 
 
 def build_portfolio(alpaca, db: Session, user_id: int, *, include_raw: bool = False) -> dict[str, Any]:
-    as_of = datetime.now(timezone.utc)
+    as_of = datetime.now(UTC)
     result: dict[str, Any] = {"as_of": as_of, "snapshot_id": uuid4().hex[:16],
                               "source": getattr(alpaca, "broker_name", "alpaca"),
                               "paper": bool(getattr(alpaca, "paper", True)), "status": "unavailable",
@@ -143,7 +144,7 @@ def build_portfolio(alpaca, db: Session, user_id: int, *, include_raw: bool = Fa
         last_equity = None
     result["status"] = "suspect" if problems else "ok"
     result["checks"].extend(problems)
-    result["completed_at"] = datetime.now(timezone.utc)
+    result["completed_at"] = datetime.now(UTC)
     if problems:
         return result
     _last_good_equity[key] = (equity, time.monotonic(), as_float(account.get("buying_power")))

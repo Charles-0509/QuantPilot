@@ -1,10 +1,9 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-
 from app.config import Settings
-from app.services.ibkr_service import IBKRService, IBKRError
 from app.services.alpaca_service import AlpacaAmbiguousOrderError
+from app.services.ibkr_service import IBKRError, IBKRService
 
 
 @pytest.fixture
@@ -246,10 +245,10 @@ def test_delayed_snapshot_is_not_treated_as_live_quote(client):
 
 def test_derived_clock_handles_early_close_and_holiday(client):
     service, _ = client
-    service._now = lambda: datetime(2026, 11, 27, 17, 59, tzinfo=timezone.utc)
+    service._now = lambda: datetime(2026, 11, 27, 17, 59, tzinfo=UTC)
     assert service.get_clock()["is_open"]
     assert service.get_clock()["next_close"].startswith("2026-11-27T18:00")
-    service._now = lambda: datetime(2026, 11, 26, 15, 0, tzinfo=timezone.utc)
+    service._now = lambda: datetime(2026, 11, 26, 15, 0, tzinfo=UTC)
     assert not service.get_clock()["is_open"]
     assert service.get_clock()["next_open"].startswith("2026-11-27T14:30")
 
@@ -292,7 +291,7 @@ def test_history_uses_backward_chunks_and_completed_session_boundaries(client, m
             return responses.pop(0)
         return original(method, path, **kwargs)
     monkeypatch.setattr(service, '_request', request)
-    frame = service.get_bars(['AAPL'], '5Min', datetime(2026, 11, 27, 15, tzinfo=timezone.utc), datetime(2026, 11, 27, 17, 37, tzinfo=timezone.utc))['AAPL']
+    frame = service.get_bars(['AAPL'], '5Min', datetime(2026, 11, 27, 15, tzinfo=UTC), datetime(2026, 11, 27, 17, 37, tzinfo=UTC))['AAPL']
     assert len(frame) == 1 and frame.iloc[0]['close'] == 101 and frame.iloc[0]['volume'] == 123
     assert frame.attrs['session_closes']['2026-11-27'].startswith('2026-11-27T18:00')
     assert all(k['params']['direction'] == '-1' for m, p, k in state['calls'] if p.endswith('/history'))

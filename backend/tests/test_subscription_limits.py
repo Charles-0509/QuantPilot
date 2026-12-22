@@ -1,15 +1,14 @@
 from copy import deepcopy
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.api import enable_strategy, restore_strategy, update_strategy, update_watchlist
 from app.database import Base
 from app.models import Strategy, StrategyVersion, WatchlistItem
 from app.schemas import RuleDefinition, StrategyCreate, WatchlistUpdate
 from app.templates import TEMPLATES
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 class ConfiguredAlpaca:

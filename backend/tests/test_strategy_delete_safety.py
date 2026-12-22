@@ -1,15 +1,14 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.api import delete_strategy, update_strategy
 from app.database import Base
 from app.models import OrderRecord, Signal, Strategy, StrategyPosition
 from app.schemas import RuleDefinition, StrategyCreate
 from app.templates import TEMPLATES
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def _database(tmp_path):
@@ -49,7 +48,7 @@ def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(
                     unique_key="pending-delete-safety",
                     strategy_id=strategy.id,
                     symbol="SPY",
-                    bar_timestamp=datetime(2026, 7, 15, tzinfo=timezone.utc),
+                    bar_timestamp=datetime(2026, 7, 15, tzinfo=UTC),
                     action="buy",
                     price=100,
                     reason="test",

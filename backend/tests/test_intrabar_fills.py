@@ -1,7 +1,6 @@
 """Checklist 04: bars whose high/low order is unknown are never booked optimistically."""
 
 import pandas as pd
-
 from app.schemas import RuleDefinition
 from app.services.backtest import run_backtest
 from app.services.backtest_artifacts import pack_experiment, replay_experiment, run_stock_backtest

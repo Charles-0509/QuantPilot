@@ -1,7 +1,7 @@
 """Persist compressed, reproducible backtest input bundles."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0008_backtest_artifacts"
 down_revision = "0007_cash_sweep"

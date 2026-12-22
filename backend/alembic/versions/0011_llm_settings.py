@@ -5,9 +5,8 @@ Revises: 0010_cash_sweep_controls
 """
 
 from alembic import op
-from sqlalchemy import inspect
-
 from app.models import LlmSettings
+from sqlalchemy import inspect
 
 revision = "0011_llm_settings"
 down_revision = "0010_cash_sweep_controls"

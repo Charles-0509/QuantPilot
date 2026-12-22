@@ -1,13 +1,13 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
-
-from sqlalchemy import select
+from datetime import UTC, datetime, timedelta
 
 from app import api
 from app.config import Settings
 from app.models import EngineState, EventLog, ExecutionIncident, OrderRecord, StrategyPosition
-from app.services import engine as engine_module, portfolio
+from app.services import engine as engine_module
+from app.services import portfolio
 from app.services.engine import TradingEngine
+from sqlalchemy import select
 from tests.test_platform_snapshot import Broker, sessions_for
 
 
@@ -59,7 +59,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
     broker = Broker(good, good)
     broker.connection_status = lambda: {"state": "connected", "configured": True, "paper": True}
     engine = TradingEngine(Settings(_env_file=None), broker)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     engine.last_reconciled_at = now
     with sessions() as db:
         db.add(EngineState(user_id=1, status="running", last_heartbeat=now))
@@ -84,7 +84,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
 
 def test_old_order_updates_do_not_displace_newer_executions(tmp_path):
     with sessions_for(tmp_path)() as db:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         db.add_all([OrderRecord(id=f"record-{index}", client_order_id=f"client-{index}", user_id=1,
                                 strategy_id="s", symbol="SPY", side="sell", status="filled",
                                 filled_qty=1, order_type="stop", filled_avg_price=100,
@@ -103,7 +103,7 @@ def test_status_and_actual_gate_agree_when_quote_or_asset_unavailable():
             {"channel": channel, "operation": operation}]}}
         assert api.operational_engine_status("running", health)[1] == TradingEngine._accepting_new_orders(health)
         broker = Broker({}, {})
-        broker.connection_status = lambda: health
+        broker.connection_status = lambda current_health=health: current_health
         view = api.connection(broker)
         assert view["execution_dependencies_ready"] is (operation == "option_bars")
         assert view["operation_issues"][0]["operation"] == operation
@@ -111,9 +111,10 @@ def test_status_and_actual_gate_agree_when_quote_or_asset_unavailable():
 
 async def test_slow_and_failed_api_requests_are_traceable_without_payloads(monkeypatch, caplog):
     from types import SimpleNamespace
+
+    from app import main
     from starlette.requests import Request
     from starlette.responses import JSONResponse
-    from app import main
     ticks = iter([0, 3.6, 4, 4.1])
     monkeypatch.setattr(main, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
     request = Request({"type": "http", "path": "/api/health", "headers": [], "query_string": b"token=secret"})
@@ -137,7 +138,7 @@ async def test_slow_and_failed_api_requests_are_traceable_without_payloads(monke
 def test_restart_recovers_json_null_but_never_reopens_saved_report(tmp_path):
     from app.main import recover_interrupted_studies
     from app.models import ResearchStudy
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions_for(tmp_path)() as db:
         for key, status, report in [("a", "training", None), ("b", "evaluating", None),
                                     ("c", "evaluating", {"saved": True})]:

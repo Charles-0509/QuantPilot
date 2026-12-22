@@ -4,16 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
-from fastapi import Response
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from starlette.websockets import WebSocketDisconnect
-
 from app import database, main
+from app.config import Settings
 from app.database import Base, get_db
 from app.models import AuthUser, EngineState, OAuthAccessToken, utcnow
-from app.config import Settings
 from app.services.auth import (
     CSRF_COOKIE,
     SESSION_COOKIE,
@@ -24,6 +18,11 @@ from app.services.auth import (
     verify_password,
 )
 from app.templates import TEMPLATES
+from fastapi import Response
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from starlette.websockets import WebSocketDisconnect
 
 
 @pytest.fixture()

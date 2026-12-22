@@ -1,10 +1,10 @@
 """Persist order relationships, execution times and auxiliary order reservations."""
 
-from datetime import datetime, timezone
 import json
+from datetime import UTC, datetime
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0016_order_safety"
 down_revision = "0015_decision_and_research"
@@ -69,7 +69,7 @@ def upgrade() -> None:
             except ValueError:
                 stamp = None
             if stamp is not None and stamp.tzinfo:
-                stamp = stamp.astimezone(timezone.utc).replace(tzinfo=None)
+                stamp = stamp.astimezone(UTC).replace(tzinfo=None)
             if stamp is not None:
                 bind.execute(sa.text("UPDATE orders SET execution_at=:stamp WHERE id=:id AND execution_at IS NULL"),
                              {"stamp": stamp, "id": row["id"]})

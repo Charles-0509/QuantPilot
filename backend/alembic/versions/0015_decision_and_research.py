@@ -4,8 +4,8 @@ Revision ID: 0015_decision_and_research
 Revises: 0014_watchlist_groups
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0015_decision_and_research"
 down_revision = "0014_watchlist_groups"

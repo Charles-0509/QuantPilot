@@ -31,7 +31,7 @@ def normalize_target(target):
     ):
         raise ValueError("网关地址必须是无用户名、密码和查询参数的 HTTP/HTTPS 地址")
     try:
-        url.port
+        _ = url.port
     except ValueError as exc:
         raise ValueError("网关端口无效") from exc
     path = url.path.rstrip("/")

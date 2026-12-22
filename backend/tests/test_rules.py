@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import pandas as pd
-
 from app.schemas import ConditionGroup, Operand
 from app.services.indicators import indicator_series
 from app.services.rules import evaluate_tree

@@ -615,7 +615,7 @@ def test_installer_rejects_tampered_quan_and_missing_checksums(tmp_path: Path) -
 
 def test_release_workflow_and_docs_enforce_checksum_verification() -> None:
     workflow_text = RELEASE_WORKFLOW.read_text()
-    assert 'tags:\n      - "v*.*.*"' in workflow_text
+    assert "tags:\n      - 'v[0-9]+.[0-9]+.[0-9]+'" in workflow_text
     assert "contents: read" in workflow_text
     assert "contents: write" in workflow_text
     assert "SHA256SUMS" in workflow_text

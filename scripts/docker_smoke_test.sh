@@ -13,7 +13,7 @@ cleanup() {
   rm -f "$root_headers" "$root_body"
   if [ "$exit_code" -ne 0 ]; then
     echo "Docker smoke test failed (exit code ${exit_code})." >&2
-    if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then
+    if grep -Fxq "$CONTAINER_NAME" < <(docker ps -a --format '{{.Names}}'); then
       echo "=== Container logs (${CONTAINER_NAME}) ===" >&2
       docker logs "$CONTAINER_NAME" >&2 || true
       echo "=== End container logs ===" >&2
@@ -51,7 +51,7 @@ if [ -z "$health_body" ]; then
 fi
 
 echo "Health endpoint returned: ${health_body}"
-if ! printf '%s' "$health_body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"' <<< "$health_body"; then
   echo "Unexpected /api/health payload: ${health_body}" >&2
   exit 1
 fi

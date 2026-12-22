@@ -55,6 +55,9 @@ class StrategyVersion(Base):
 
 class BacktestRun(Base):
     __tablename__ = "backtest_runs"
+    __table_args__ = (
+        Index("ix_backtest_runs_user_created", "user_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
     user_id: Mapped[int] = mapped_column(
@@ -83,6 +86,10 @@ class BacktestArtifact(Base):
 
 class Signal(Base):
     __tablename__ = "signals"
+    __table_args__ = (
+        Index("ix_signals_user_created_status", "user_id", "created_at", "status"),
+        Index("ix_signals_user_strategy_status_symbol", "user_id", "strategy_id", "status", "symbol"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
     user_id: Mapped[int] = mapped_column(
@@ -102,6 +109,17 @@ class Signal(Base):
 
 class OrderRecord(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        Index(
+            "ix_orders_user_exec_sort",
+            "user_id",
+            text("COALESCE(execution_at, submitted_at) DESC"),
+            text("id DESC"),
+        ),
+        Index("ix_orders_user_scope_exec", "user_id", "account_scope", "execution_at"),
+        Index("ix_orders_user_scope_status_sub", "user_id", "account_scope", "status", "submitted_at"),
+        Index("ix_orders_user_symbol", "user_id", "symbol"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(
@@ -132,6 +150,9 @@ class AuxiliaryIntent(Base):
     """Durable reservation for a protection or cash-management order."""
 
     __tablename__ = "auxiliary_intents"
+    __table_args__ = (
+        Index("ix_auxiliary_intents_user_status_created", "user_id", "status", "created_at"),
+    )
 
     client_order_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
@@ -193,6 +214,10 @@ class ResearchStudy(Base):
     """Train/out-of-sample study: trials on the training window, one frozen evaluation."""
 
     __tablename__ = "research_studies"
+    __table_args__ = (
+        Index("ix_research_studies_user_created", "user_id", "created_at"),
+        Index("ix_research_studies_user_strategy_created", "user_id", "strategy_id", "created_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
     user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
@@ -243,6 +268,9 @@ class MarketBar(Base):
 
 class EventLog(Base):
     __tablename__ = "event_logs"
+    __table_args__ = (
+        Index("ix_event_logs_user_created", "user_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int | None] = mapped_column(

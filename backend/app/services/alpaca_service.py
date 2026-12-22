@@ -1341,23 +1341,7 @@ class AlpacaService:
                 regular_close
             ).tz_convert("UTC"):
                 continue
-            volume = float(group["volume"].sum()) if "volume" in group else 0.0
-            row: dict[str, Any] = {
-                "open": float(group.iloc[0]["open"]),
-                "high": float(group["high"].max()),
-                "low": float(group["low"].min()),
-                "close": float(group.iloc[-1]["close"]),
-                "volume": volume,
-            }
-            if "trades" in group:
-                row["trades"] = float(group["trades"].sum())
-            if "vwap" in group:
-                row["vwap"] = (
-                    float((group["vwap"] * group["volume"]).sum() / volume)
-                    if volume > 0
-                    else float(group["vwap"].iloc[-1])
-                )
-            rows.append(row)
+            rows.append(self._aggregate_bar_group(group))
             session_midnight = datetime.combine(
                 session_date, datetime_time(0, 0), tzinfo=ET
             )
@@ -1406,27 +1390,31 @@ class AlpacaService:
             )
             if actual_end < expected_end:
                 continue
-            volume = float(group["volume"].sum()) if "volume" in group else 0.0
-            row: dict[str, Any] = {
-                "open": float(group.iloc[0]["open"]),
-                "high": float(group["high"].max()),
-                "low": float(group["low"].min()),
-                "close": float(group.iloc[-1]["close"]),
-                "volume": volume,
-            }
-            if "trades" in group:
-                row["trades"] = float(group["trades"].sum())
-            if "vwap" in group:
-                row["vwap"] = (
-                    float((group["vwap"] * group["volume"]).sum() / volume)
-                    if volume > 0
-                    else float(group["vwap"].iloc[-1])
-                )
-            rows.append(row)
+            rows.append(self._aggregate_bar_group(group))
             timestamps.append(pd.Timestamp(bucket_start).tz_convert("UTC"))
         if not rows:
             return pd.DataFrame(columns=[column for column in frame.columns])
         return pd.DataFrame(rows, index=pd.DatetimeIndex(timestamps)).sort_index()
+
+    @staticmethod
+    def _aggregate_bar_group(group: pd.DataFrame) -> dict[str, Any]:
+        volume = float(group["volume"].sum()) if "volume" in group else 0.0
+        row: dict[str, Any] = {
+            "open": float(group.iloc[0]["open"]),
+            "high": float(group["high"].max()),
+            "low": float(group["low"].min()),
+            "close": float(group.iloc[-1]["close"]),
+            "volume": volume,
+        }
+        if "trades" in group:
+            row["trades"] = float(group["trades"].sum())
+        if "vwap" in group:
+            row["vwap"] = (
+                float((group["vwap"] * group["volume"]).sum() / volume)
+                if volume > 0
+                else float(group["vwap"].iloc[-1])
+            )
+        return row
 
     @staticmethod
     def _normalize_bar_frame(frame: pd.DataFrame) -> pd.DataFrame:

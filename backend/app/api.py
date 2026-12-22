@@ -1361,12 +1361,13 @@ def export_backtest_artifact(run_id: str, db: Session = Depends(get_db), user_id
 research_lock = asyncio.Lock()
 
 
-def study_view(study: ResearchStudy, *, full: bool = True) -> dict[str, Any]:
-    trials = study.trials or []
+def study_view(study: ResearchStudy, *, full: bool = True, trial_count: int | None = None) -> dict[str, Any]:
+    trials = None if (not full and trial_count is not None) else (study.trials or [])
+    count = int(trial_count) if trial_count is not None else len(trials)
     data = {
         "id": study.id, "strategy_id": study.strategy_id, "strategy_version": study.strategy_version,
         "status": study.status, "train_start": study.train_start, "train_end": study.train_end,
-        "oos_end": study.oos_end, "parameters": study.parameters or {}, "trial_count": len(trials),
+        "oos_end": study.oos_end, "parameters": study.parameters or {}, "trial_count": count,
         "frozen_trial_id": study.frozen_trial_id, "frozen_at": study.frozen_at, "error": study.error,
         "created_at": study.created_at, "updated_at": study.updated_at,
     }
@@ -1377,8 +1378,11 @@ def study_view(study: ResearchStudy, *, full: bool = True) -> dict[str, Any]:
     return data
 
 
-def _owned_study(db: Session, study_id: str, user_id: int) -> ResearchStudy:
-    study = db.scalar(select(ResearchStudy).where(ResearchStudy.id == study_id, ResearchStudy.user_id == user_id))
+def _owned_study(db: Session, study_id: str, user_id: int, *deferred: Any) -> ResearchStudy:
+    statement = select(ResearchStudy).where(ResearchStudy.id == study_id, ResearchStudy.user_id == user_id)
+    if deferred:
+        statement = statement.options(*(defer(column) for column in deferred))
+    study = db.scalar(statement)
     if study is None:
         raise HTTPException(status_code=404, detail="研究记录不存在")
     return study
@@ -1424,16 +1428,27 @@ async def _study_job(study_id: str, work) -> None:
 @router.get("/research/studies")
 def list_studies(strategy_id: str | None = None, db: Session = Depends(get_db),
                  user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
-    statement = select(ResearchStudy).where(ResearchStudy.user_id == user_id)
+    statement = (
+        select(ResearchStudy, func.coalesce(func.json_array_length(ResearchStudy.trials), 0))
+        .where(ResearchStudy.user_id == user_id)
+        .options(
+            defer(ResearchStudy.base_definition),
+            defer(ResearchStudy.trials),
+            defer(ResearchStudy.frozen_definition),
+            defer(ResearchStudy.report),
+        )
+    )
     if strategy_id:
         statement = statement.where(ResearchStudy.strategy_id == strategy_id)
-    rows = db.scalars(statement.order_by(ResearchStudy.created_at.desc()).limit(30)).all()
-    return [study_view(row, full=False) for row in rows]
+    rows = db.execute(statement.order_by(ResearchStudy.created_at.desc()).limit(30)).all()
+    return [study_view(row, full=False, trial_count=int(trial_count or 0)) for row, trial_count in rows]
 
 
 @router.get("/research/studies/{study_id}")
 def get_study(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
-    return study_view(_owned_study(db, study_id, user_id))
+    return study_view(
+        _owned_study(db, study_id, user_id, ResearchStudy.base_definition, ResearchStudy.frozen_definition)
+    )
 
 
 @router.post("/research/studies", status_code=202)
@@ -1607,7 +1622,15 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
 
 @router.get("/research/studies/{study_id}/artifact")
 def export_study_artifact(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
-    study = _owned_study(db, study_id, user_id)
+    study = _owned_study(
+        db,
+        study_id,
+        user_id,
+        ResearchStudy.base_definition,
+        ResearchStudy.trials,
+        ResearchStudy.frozen_definition,
+        ResearchStudy.report,
+    )
     if study.status != "evaluated":
         raise HTTPException(status_code=409, detail="样本外评估完成后可下载完整行情快照")
     artifact = db.get(ResearchArtifact, study_id)

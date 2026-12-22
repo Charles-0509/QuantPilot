@@ -58,7 +58,7 @@ function orderLine(item: RiskActionItem) {
   return `${item.symbol} ${item.side === 'buy' ? '买' : '卖'} ${number(item.remaining_qty, 4)} · ${item.role_label} · ${item.order_id.slice(0, 8)}`
 }
 
-export function RiskActionCard({ action }: { action: RiskAction }) {
+function RiskActionCard({ action }: { action: RiskAction }) {
   const details = action.details || {}
   const cancelled = [...new Map([...(details.initial_cancelled || []), ...(details.cancelled || [])].map(item => [item.order_id, item])).values()]
   const kept = details.kept || []

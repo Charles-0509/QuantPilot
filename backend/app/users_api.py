@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .auth_api import require_session, user_read
-from .database import get_db
+from .auth_api import user_read
+from .dependencies import (
+    AdminSession,
+    DbSession,
+    require_admin as require_admin,
+)
 from .models import AuthUser
 from .schemas import AuthUserRead, UserCreateRequest, UserPasswordResetRequest, UserUpdateRequest
 from .services.auth import (
-    AuthenticatedSession,
     hash_password,
     normalize_username,
     revoke_all_sessions,
@@ -22,14 +25,6 @@ from .templates import seed_user_defaults
 
 
 router = APIRouter(prefix="/api/users", tags=["user management"])
-
-
-def require_admin(
-    session: AuthenticatedSession = Depends(require_session),
-) -> AuthenticatedSession:
-    if session.user.role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可管理用户")
-    return session
 
 
 def active_admin_count(db: Session) -> int:
@@ -45,8 +40,8 @@ def active_admin_count(db: Session) -> int:
 
 @router.get("", response_model=list[AuthUserRead])
 def list_users(
-    db: Session = Depends(get_db),
-    _admin: AuthenticatedSession = Depends(require_admin),
+    db: DbSession,
+    _admin: AdminSession,
 ) -> list[AuthUserRead]:
     return [user_read(user, db) for user in db.scalars(select(AuthUser).order_by(AuthUser.id)).all()]
 
@@ -55,8 +50,8 @@ def list_users(
 async def create_user(
     payload: UserCreateRequest,
     request: Request,
-    db: Session = Depends(get_db),
-    _admin: AuthenticatedSession = Depends(require_admin),
+    db: DbSession,
+    _admin: AdminSession,
 ) -> AuthUserRead:
     username = validate_username(payload.username)
     validate_password(payload.password)
@@ -84,8 +79,8 @@ async def update_user(
     user_id: int,
     payload: UserUpdateRequest,
     request: Request,
-    db: Session = Depends(get_db),
-    admin: AuthenticatedSession = Depends(require_admin),
+    db: DbSession,
+    admin: AdminSession,
 ) -> AuthUserRead:
     user = db.get(AuthUser, user_id)
     if user is None:
@@ -121,8 +116,8 @@ async def update_user(
 def reset_user_password(
     user_id: int,
     payload: UserPasswordResetRequest,
-    db: Session = Depends(get_db),
-    admin: AuthenticatedSession = Depends(require_admin),
+    db: DbSession,
+    admin: AdminSession,
 ) -> None:
     user = db.get(AuthUser, user_id)
     if user is None:

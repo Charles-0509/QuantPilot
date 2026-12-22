@@ -25,7 +25,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt ruff
       - name: Ruff (errors and unused code)
-        run: ruff check backend/app --select E9,F63,F7,F82,F401,F841
+        run: ruff check backend/app --select E9,F63,F7,F82,F401,F841,FAST002,B008
       - name: Tests
         run: python -m pytest backend/tests -q -p no:cacheprovider
 

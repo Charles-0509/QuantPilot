@@ -7,18 +7,29 @@ import re
 import time
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, defer
 
 from . import __version__ as APP_VERSION
-from .auth_api import require_session
-from .database import SessionLocal, get_db
+from .database import SessionLocal, get_db as get_db
+from .dependencies import (
+    ActiveEngine,
+    ActiveRuntime,
+    AlpacaClient,
+    CurrentUserId,
+    DbSession,
+    current_user_id as current_user_id,
+    get_alpaca as get_alpaca,
+    get_engine as get_engine,
+    get_runtime as get_runtime,
+    require_session as require_session,
+)
 from .models import (
     AuxiliaryIntent,
     BacktestRun,
@@ -68,7 +79,6 @@ from .schemas import (
     WatchlistUpdate,
 )
 from .services.alpaca_service import AlpacaService
-from .services.auth import AuthenticatedSession
 from .services.option_backtest import OPTION_DATA_START, RecordingOptionHistory, run_option_backtest
 from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_compare import compare_feeds, compare_with_paper
@@ -84,7 +94,7 @@ from .services.engine import (
     StrategyExecutionActiveError,
     TradingEngine,
 )
-from .services.runtime import UserRuntime, UserRuntimeManager, build_alpaca, build_ibkr, with_market_data
+from .services.runtime import UserRuntime, build_alpaca, build_ibkr, with_market_data
 from .services.portfolio import enabled_strategy_count
 from .services.market_cache import TIMEFRAMES as CACHE_TIMEFRAMES, MarketCache
 from .services.quotes import market_quotes
@@ -95,26 +105,6 @@ logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 router = APIRouter(prefix="/api")
 backtest_semaphore = asyncio.Semaphore(2)
-
-
-def current_user_id(session: AuthenticatedSession = Depends(require_session)) -> int:
-    return session.user.id
-
-
-async def get_runtime(
-    request: Request,
-    session: AuthenticatedSession = Depends(require_session),
-) -> UserRuntime:
-    manager: UserRuntimeManager = request.app.state.runtime_manager
-    return await manager.ensure(session.user.id)
-
-
-def get_alpaca(runtime: UserRuntime = Depends(get_runtime)) -> AlpacaService:
-    return runtime.alpaca
-
-
-def get_engine(runtime: UserRuntime = Depends(get_runtime)) -> TradingEngine:
-    return runtime.engine
 
 
 def service_error(exc: Exception) -> HTTPException:
@@ -222,7 +212,7 @@ def metadata() -> dict[str, Any]:
 
 
 @router.get("/connection")
-def connection(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
+def connection(alpaca: AlpacaClient) -> dict[str, Any]:
     # This endpoint is polled by the UI. It must only read the in-memory health
     # snapshot and must never generate another Alpaca request by itself.
     snapshot = dict(alpaca.connection_status())
@@ -243,8 +233,8 @@ def data_keys_client(alpaca: Any, user_id: int) -> AlpacaService:
 
 
 @router.get("/connection/config", response_model=ConnectionConfigRead)
-def connection_config(alpaca: AlpacaService = Depends(get_alpaca),
-                      user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def connection_config(alpaca: AlpacaClient,
+                      user_id: CurrentUserId) -> dict[str, Any]:
     """Return connection metadata only; API secrets are never returned."""
     return data_keys_client(alpaca, user_id).connection_config()
 
@@ -260,11 +250,11 @@ async def rebuild_market_data(runtime: UserRuntime, user_id: int) -> None:
 @router.put("/connection/config", response_model=ConnectionConfigRead)
 async def update_connection_config(
     payload: ConnectionConfigUpdate,
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    engine: TradingEngine = Depends(get_engine),
-    runtime: UserRuntime = Depends(get_runtime),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    engine: ActiveEngine,
+    runtime: ActiveRuntime = None,
+    user_id: CurrentUserId = None,
 ) -> dict[str, Any]:
     data_only = getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca'
     api_key_id = payload.api_key_id.strip()
@@ -333,11 +323,11 @@ async def update_connection_config(
 
 @router.delete("/connection/config", response_model=ConnectionConfigRead)
 async def delete_connection_config(
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    engine: TradingEngine = Depends(get_engine),
-    runtime: UserRuntime = Depends(get_runtime),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    engine: ActiveEngine,
+    runtime: ActiveRuntime,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca':
         saved = db.scalar(select(ConnectionConfig).where(ConnectionConfig.user_id == user_id))
@@ -366,7 +356,7 @@ async def delete_connection_config(
 
 
 @router.get("/account")
-async def account(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
+async def account(alpaca: AlpacaClient) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(alpaca.get_account)
     except Exception as exc:
@@ -374,7 +364,7 @@ async def account(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]
 
 
 @router.get("/positions")
-async def positions(alpaca: AlpacaService = Depends(get_alpaca)) -> list[dict[str, Any]]:
+async def positions(alpaca: AlpacaClient) -> list[dict[str, Any]]:
     try:
         return await asyncio.to_thread(alpaca.get_positions)
     except Exception as exc:
@@ -383,8 +373,8 @@ async def positions(alpaca: AlpacaService = Depends(get_alpaca)) -> list[dict[st
 
 @router.get("/orders")
 async def orders(
-    status: str = Query(default="all", pattern="^(all|open)$"),
-    alpaca: AlpacaService = Depends(get_alpaca),
+    alpaca: AlpacaClient,
+    status: Annotated[str, Query(pattern="^(all|open)$")] = "all",
 ) -> list[dict[str, Any]]:
     try:
         return await asyncio.to_thread(alpaca.get_orders, status)
@@ -393,7 +383,7 @@ async def orders(
 
 
 @router.get("/market/clock")
-async def market_clock(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
+async def market_clock(alpaca: AlpacaClient) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(alpaca.get_clock)
     except Exception as exc:
@@ -403,7 +393,7 @@ async def market_clock(alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str,
 @router.get("/market/quotes")
 async def latest_quotes(
     symbols: str,
-    alpaca: AlpacaService = Depends(get_alpaca),
+    alpaca: AlpacaClient,
 ) -> dict[str, Any]:
     parsed = [symbol.strip().upper() for symbol in symbols.split(",") if symbol.strip()][:30]
     try:
@@ -425,9 +415,9 @@ def market_cache_for(request: Request, client: Any) -> MarketCache | None:
 async def market_bars(
     request: Request,
     symbol: str,
+    alpaca: AlpacaClient,
     timeframe: str = "15Min",
-    limit: int = Query(default=200, ge=20, le=1000),
-    alpaca: AlpacaService = Depends(get_alpaca),
+    limit: Annotated[int, Query(ge=20, le=1000)] = 200,
 ) -> list[dict[str, Any]]:
     try:
         cache = await asyncio.to_thread(market_cache_for, request, alpaca) if timeframe in CACHE_TIMEFRAMES else None
@@ -460,7 +450,7 @@ async def market_bars(
 
 @router.get("/watchlist")
 def get_watchlist(
-    db: Session = Depends(get_db), user_id: int = Depends(current_user_id)
+    db: DbSession, user_id: CurrentUserId
 ) -> list[str]:
     return db.scalars(
         select(WatchlistItem.symbol)
@@ -472,8 +462,8 @@ def get_watchlist(
 @router.put("/watchlist")
 def update_watchlist(
     payload: WatchlistUpdate,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> list[str]:
     enabled = db.scalars(
         select(Strategy).where(
@@ -542,13 +532,13 @@ def subscribed_symbol_count(db: Session, user_id: int, extra: str | None = None)
 
 
 @router.get("/watchlist/groups")
-def list_watchlist_groups(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def list_watchlist_groups(db: DbSession, user_id: CurrentUserId) -> list[dict[str, Any]]:
     return watchlist_groups_view(db, user_id)
 
 
 @router.post("/watchlist/groups")
-def create_watchlist_group(payload: WatchlistGroupCreate, db: Session = Depends(get_db),
-                           user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def create_watchlist_group(payload: WatchlistGroupCreate, db: DbSession,
+                           user_id: CurrentUserId) -> list[dict[str, Any]]:
     count = db.scalar(select(func.count()).select_from(WatchlistGroup).where(WatchlistGroup.user_id == user_id)) or 0
     if count >= 20:
         raise HTTPException(status_code=409, detail="最多 20 个分组")
@@ -558,8 +548,8 @@ def create_watchlist_group(payload: WatchlistGroupCreate, db: Session = Depends(
 
 
 @router.patch("/watchlist/groups/{group_id}")
-def update_watchlist_group(group_id: int, payload: WatchlistGroupUpdate, db: Session = Depends(get_db),
-                           user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def update_watchlist_group(group_id: int, payload: WatchlistGroupUpdate, db: DbSession,
+                           user_id: CurrentUserId) -> list[dict[str, Any]]:
     group = owned_group(db, user_id, group_id)
     if payload.name is not None:
         group.name = payload.name.strip()
@@ -574,8 +564,8 @@ def update_watchlist_group(group_id: int, payload: WatchlistGroupUpdate, db: Ses
 
 
 @router.delete("/watchlist/groups/{group_id}")
-def delete_watchlist_group(group_id: int, db: Session = Depends(get_db),
-                           user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def delete_watchlist_group(group_id: int, db: DbSession,
+                           user_id: CurrentUserId) -> list[dict[str, Any]]:
     group = owned_group(db, user_id, group_id)
     others = db.scalars(select(WatchlistGroup).where(WatchlistGroup.user_id == user_id, WatchlistGroup.id != group.id)
                         .order_by(WatchlistGroup.position, WatchlistGroup.id)).all()
@@ -592,9 +582,9 @@ def delete_watchlist_group(group_id: int, db: Session = Depends(get_db),
 
 
 @router.post("/watchlist/items")
-async def add_watchlist_item(payload: WatchlistItemCreate, db: Session = Depends(get_db),
-                             alpaca: AlpacaService = Depends(get_alpaca),
-                             user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+async def add_watchlist_item(payload: WatchlistItemCreate, db: DbSession,
+                             alpaca: AlpacaClient,
+                             user_id: CurrentUserId) -> list[dict[str, Any]]:
     group = owned_group(db, user_id, payload.group_id)
     if db.get(WatchlistItem, (user_id, payload.symbol)) is not None:
         raise HTTPException(status_code=409, detail=f"{payload.symbol} 已在自选列表中")
@@ -614,8 +604,8 @@ async def add_watchlist_item(payload: WatchlistItemCreate, db: Session = Depends
 
 
 @router.patch("/watchlist/items/{symbol}")
-def update_watchlist_item(symbol: str, payload: WatchlistItemUpdate, db: Session = Depends(get_db),
-                          user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def update_watchlist_item(symbol: str, payload: WatchlistItemUpdate, db: DbSession,
+                          user_id: CurrentUserId) -> list[dict[str, Any]]:
     item = db.get(WatchlistItem, (user_id, symbol.upper()))
     if item is None:
         raise HTTPException(status_code=404, detail="该股票不在自选列表中")
@@ -632,8 +622,8 @@ def update_watchlist_item(symbol: str, payload: WatchlistItemUpdate, db: Session
 
 
 @router.delete("/watchlist/items/{symbol}")
-def delete_watchlist_item(symbol: str, db: Session = Depends(get_db),
-                          user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def delete_watchlist_item(symbol: str, db: DbSession,
+                          user_id: CurrentUserId) -> list[dict[str, Any]]:
     item = db.get(WatchlistItem, (user_id, symbol.upper()))
     if item is not None:
         db.delete(item)
@@ -642,8 +632,11 @@ def delete_watchlist_item(symbol: str, db: Session = Depends(get_db),
 
 
 @router.get("/market/watch-quotes")
-async def get_market_quotes(request: Request, symbols: str = Query(default="", max_length=600),
-                            alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
+async def get_market_quotes(
+    request: Request,
+    alpaca: AlpacaClient,
+    symbols: Annotated[str, Query(max_length=600)] = "",
+) -> dict[str, Any]:
     requested = [item.strip().upper() for item in symbols.split(",") if item.strip()][:40]
     if any(not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", item) for item in requested):
         raise HTTPException(status_code=422, detail="股票代码格式不正确")
@@ -656,7 +649,7 @@ async def get_market_quotes(request: Request, symbols: str = Query(default="", m
 
 
 @router.get("/market/detail")
-async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaService = Depends(get_alpaca)) -> dict[str, Any]:
+async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaClient) -> dict[str, Any]:
     symbol = symbol.strip().upper()
     if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
         raise HTTPException(status_code=422, detail="股票代码格式不正确")
@@ -676,7 +669,7 @@ async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaService
 
 @router.get("/strategies", response_model=list[StrategyRead])
 def list_strategies(
-    db: Session = Depends(get_db), user_id: int = Depends(current_user_id)
+    db: DbSession, user_id: CurrentUserId
 ) -> list[Strategy]:
     return db.scalars(
         select(Strategy)
@@ -688,8 +681,8 @@ def list_strategies(
 @router.get("/strategies/{strategy_id}", response_model=StrategyRead)
 def get_strategy(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> Strategy:
     strategy = db.scalar(
         select(Strategy).where(
@@ -710,8 +703,8 @@ def validate_strategy(definition: RuleDefinition) -> dict[str, Any]:
 @router.post("/strategies", response_model=StrategyRead, status_code=201)
 def create_strategy(
     payload: StrategyCreate,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> Strategy:
     definition = payload.definition.model_dump(mode="json")
     strategy = Strategy(
@@ -735,8 +728,8 @@ def create_strategy(
 def update_strategy(
     strategy_id: str,
     payload: StrategyCreate,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> Strategy:
     strategy = db.scalar(
         select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id)
@@ -782,8 +775,8 @@ def update_strategy(
 @router.post("/strategies/{strategy_id}/clone", response_model=StrategyRead, status_code=201)
 def clone_strategy(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> Strategy:
     source = db.scalar(
         select(Strategy).where(
@@ -815,8 +808,8 @@ def clone_strategy(
 @router.delete("/strategies/{strategy_id}", status_code=204)
 def delete_strategy(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> None:
     strategy = db.scalar(
         select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id)
@@ -836,9 +829,9 @@ def delete_strategy(
 @router.post("/strategies/{strategy_id}/enable", response_model=StrategyRead)
 def enable_strategy(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    user_id: CurrentUserId,
 ) -> Strategy:
     strategy = db.scalar(
         select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id)
@@ -885,9 +878,9 @@ def enable_strategy(
 @router.post("/strategies/{strategy_id}/disable", response_model=StrategyRead)
 async def disable_strategy(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> Strategy:
     try:
         await engine.disable_strategy(strategy_id)
@@ -909,8 +902,8 @@ async def disable_strategy(
 @router.get("/strategies/{strategy_id}/versions", response_model=list[StrategyVersionRead])
 def strategy_versions(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> list[StrategyVersion]:
     strategy = db.scalar(
         select(Strategy.id).where(
@@ -931,8 +924,8 @@ def strategy_versions(
 def restore_strategy(
     strategy_id: str,
     version: int,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> Strategy:
     strategy = db.scalar(
         select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id)
@@ -982,7 +975,7 @@ def restore_strategy(
 
 @router.get("/backtests", response_model=list[BacktestSummaryRead])
 def list_backtests(
-    db: Session = Depends(get_db), user_id: int = Depends(current_user_id)
+    db: DbSession, user_id: CurrentUserId
 ) -> list[BacktestRun]:
     return db.scalars(
         select(BacktestRun)
@@ -1001,8 +994,8 @@ def list_backtests(
 @router.get("/backtests/{run_id}", response_model=BacktestRead)
 def get_backtest(
     run_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> BacktestRun:
     run = db.scalar(
         select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id)
@@ -1196,9 +1189,9 @@ async def execute_backtest_job(
 async def create_backtest(
     payload: BacktestRequest,
     background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    user_id: CurrentUserId,
 ) -> BacktestRun:
     strategy = db.scalar(
         select(Strategy).where(
@@ -1261,8 +1254,8 @@ async def create_backtest(
 @router.get("/backtests/{run_id}/paper-comparison")
 def backtest_paper_comparison(
     run_id: str,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     """Match a completed backtest's signals with the same strategy's Paper execution."""
     run = db.scalar(select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id))
@@ -1347,7 +1340,7 @@ def backtest_paper_comparison(
 
 
 @router.get('/backtests/{run_id}/artifact')
-def export_backtest_artifact(run_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def export_backtest_artifact(run_id: str, db: DbSession, user_id: CurrentUserId):
     artifact = db.scalar(select(BacktestArtifact).join(BacktestRun).where(
         BacktestArtifact.run_id == run_id, BacktestRun.user_id == user_id))
     if artifact is None:
@@ -1422,8 +1415,11 @@ async def _study_job(study_id: str, work) -> None:
 
 
 @router.get("/research/studies")
-def list_studies(strategy_id: str | None = None, db: Session = Depends(get_db),
-                 user_id: int = Depends(current_user_id)) -> list[dict[str, Any]]:
+def list_studies(
+    db: DbSession,
+    user_id: CurrentUserId,
+    strategy_id: str | None = None,
+) -> list[dict[str, Any]]:
     statement = select(ResearchStudy).where(ResearchStudy.user_id == user_id)
     if strategy_id:
         statement = statement.where(ResearchStudy.strategy_id == strategy_id)
@@ -1432,14 +1428,14 @@ def list_studies(strategy_id: str | None = None, db: Session = Depends(get_db),
 
 
 @router.get("/research/studies/{study_id}")
-def get_study(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def get_study(study_id: str, db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     return study_view(_owned_study(db, study_id, user_id))
 
 
 @router.post("/research/studies", status_code=202)
 async def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks,
-                       db: Session = Depends(get_db), alpaca: AlpacaService = Depends(get_alpaca),
-                       user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+                       db: DbSession, alpaca: AlpacaClient,
+                       user_id: CurrentUserId) -> dict[str, Any]:
     strategy = db.scalar(select(Strategy).where(
         Strategy.id == payload.strategy_id,
         (Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id)))
@@ -1497,7 +1493,7 @@ async def create_study(payload: ResearchStudyCreate, background_tasks: Backgroun
 
 @router.post("/research/studies/{study_id}/trials", status_code=202)
 async def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: BackgroundTasks,
-                     db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+                     db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status != "exploring":
         raise HTTPException(status_code=409, detail="参数已冻结或研究未就绪，不能再在训练期试验")
@@ -1543,8 +1539,8 @@ async def add_trials(study_id: str, payload: ResearchTrialRequest, background_ta
 
 
 @router.post("/research/studies/{study_id}/freeze")
-def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: Session = Depends(get_db),
-                 user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: DbSession,
+                 user_id: CurrentUserId) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status != "exploring":
         raise HTTPException(status_code=409, detail="只有探索阶段的研究可以冻结参数")
@@ -1557,8 +1553,8 @@ def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: Session = De
 
 
 @router.post("/research/studies/{study_id}/evaluate", status_code=202)
-async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: Session = Depends(get_db),
-                         user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSession,
+                         user_id: CurrentUserId) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status == "evaluated":
         raise HTTPException(status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）")
@@ -1606,7 +1602,7 @@ async def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: S
 
 
 @router.get("/research/studies/{study_id}/artifact")
-def export_study_artifact(study_id: str, db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def export_study_artifact(study_id: str, db: DbSession, user_id: CurrentUserId):
     study = _owned_study(db, study_id, user_id)
     if study.status != "evaluated":
         raise HTTPException(status_code=409, detail="样本外评估完成后可下载完整行情快照")
@@ -1629,10 +1625,10 @@ def execution_incident_summaries(db: Session, user_id: int) -> list[dict[str, An
 
 @router.get("/engine")
 def engine_status(
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     state = db.scalar(select(EngineState).where(EngineState.user_id == user_id))
     enabled_count = enabled_strategy_count(db, user_id)
@@ -1723,15 +1719,15 @@ def engine_status(
 
 
 @router.get("/portfolio")
-async def portfolio(engine: TradingEngine = Depends(get_engine)) -> dict[str, Any]:
+async def portfolio(engine: ActiveEngine) -> dict[str, Any]:
     return await engine.portfolio_snapshot()
 
 
 @router.get("/cash-sweep/status")
 def cash_sweep_status(
-    db: Session = Depends(get_db),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
     return {**engine.cash_sweep_status(settings), "recent_orders": engine.recent_cash_orders(db)}
@@ -1739,10 +1735,10 @@ def cash_sweep_status(
 
 @router.get("/monitoring/summary")
 async def monitoring_summary(
-    include_portfolio: bool = Query(default=True),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    include_portfolio: Annotated[bool, Query()] = True,
+    alpaca: AlpacaClient = None,
+    engine: ActiveEngine = None,
+    user_id: CurrentUserId = None,
 ) -> dict[str, Any]:
     """One authenticated read for external monitors; no browser rendering required."""
     snapshot = await engine.portfolio_snapshot() if include_portfolio else None
@@ -1795,9 +1791,9 @@ async def monitoring_summary(
 
 @router.get("/performance/strategies")
 async def performance_strategies(
-    engine: TradingEngine = Depends(get_engine),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    user_id: int = Depends(current_user_id),
+    engine: ActiveEngine,
+    alpaca: AlpacaClient,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
 
@@ -1875,7 +1871,7 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
 
 
 @router.get("/ai/settings")
-def ai_settings(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def ai_settings(db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
     return {"configured": row is not None, "provider": row.provider if row else "openai",
             "base_url": row.base_url if row else "",
@@ -1883,9 +1879,9 @@ def ai_settings(db: Session = Depends(get_db), user_id: int = Depends(current_us
 
 
 @router.put("/ai/settings")
-def update_ai_settings(payload: LlmSettingsUpdate, db: Session = Depends(get_db),
-                       alpaca: AlpacaService = Depends(get_alpaca),
-                       user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def update_ai_settings(payload: LlmSettingsUpdate, db: DbSession,
+                       alpaca: AlpacaClient,
+                       user_id: CurrentUserId) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
     if row is None and not payload.api_key.strip():
         raise HTTPException(status_code=422, detail="首次配置需要填写 API Key")
@@ -1902,7 +1898,7 @@ def update_ai_settings(payload: LlmSettingsUpdate, db: Session = Depends(get_db)
 
 
 @router.delete("/ai/settings")
-def delete_ai_settings(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+def delete_ai_settings(db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
     if row is not None:
         db.delete(row)
@@ -1911,9 +1907,9 @@ def delete_ai_settings(db: Session = Depends(get_db), user_id: int = Depends(cur
 
 
 @router.post("/ai/strategy-draft")
-async def ai_strategy_draft(payload: StrategyDraftRequest, db: Session = Depends(get_db),
-                            alpaca: AlpacaService = Depends(get_alpaca),
-                            user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+async def ai_strategy_draft(payload: StrategyDraftRequest, db: DbSession,
+                            alpaca: AlpacaClient,
+                            user_id: CurrentUserId) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
     if row is None:
         raise HTTPException(status_code=409, detail="请先在设置页配置大模型服务")
@@ -1931,9 +1927,9 @@ async def ai_strategy_draft(payload: StrategyDraftRequest, db: Session = Depends
 
 
 @router.post("/ai/test")
-async def ai_test(payload: LlmSettingsUpdate, db: Session = Depends(get_db),
-                  alpaca: AlpacaService = Depends(get_alpaca),
-                  user_id: int = Depends(current_user_id)) -> dict[str, Any]:
+async def ai_test(payload: LlmSettingsUpdate, db: DbSession,
+                  alpaca: AlpacaClient,
+                  user_id: CurrentUserId) -> dict[str, Any]:
     """Test the form values; a blank key reuses the saved one without revealing it."""
     api_key = payload.api_key.strip()
     if not api_key:
@@ -1955,7 +1951,8 @@ async def ai_test(payload: LlmSettingsUpdate, db: Session = Depends(get_db),
 
 @router.post("/engine/clear-incidents")
 async def clear_engine_incidents(
-    payload: dict[str, Any] | None = None, engine: TradingEngine = Depends(get_engine)
+    engine: ActiveEngine,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     symbol = (payload or {}).get("symbol")
     if symbol is not None and not isinstance(symbol, str):
@@ -1970,7 +1967,7 @@ async def clear_engine_incidents(
 
 
 @router.post("/engine/resume")
-async def resume_engine(payload: EngineAction, engine: TradingEngine = Depends(get_engine)) -> dict[str, str]:
+async def resume_engine(payload: EngineAction, engine: ActiveEngine) -> dict[str, str]:
     try:
         await engine.resume(payload.reason)
         return {"status": "running"}
@@ -1981,13 +1978,13 @@ async def resume_engine(payload: EngineAction, engine: TradingEngine = Depends(g
 
 
 @router.post("/engine/pause")
-async def pause_engine(payload: EngineAction, engine: TradingEngine = Depends(get_engine)) -> dict[str, str]:
+async def pause_engine(payload: EngineAction, engine: ActiveEngine) -> dict[str, str]:
     await engine.pause(payload.reason, cancel_orders=payload.cancel_orders)
     return {"status": "paused"}
 
 
 @router.post("/engine/cancel-orders")
-async def cancel_orders(payload: AccountCancelAction, engine: TradingEngine = Depends(get_engine)) -> Any:
+async def cancel_orders(payload: AccountCancelAction, engine: ActiveEngine) -> Any:
     """Account-level emergency: every open order, manual and protective included."""
     if not payload.confirm_account_scope:
         raise HTTPException(status_code=422, detail="账户级撤单会撤销手工单和保护单，需要明确确认")
@@ -2002,9 +1999,9 @@ async def cancel_orders(payload: AccountCancelAction, engine: TradingEngine = De
 @router.post("/strategies/{strategy_id}/cancel-entries")
 async def cancel_strategy_entries(
     strategy_id: str,
-    db: Session = Depends(get_db),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     """Cancel one strategy's unfilled entries; its protective orders stay active."""
     strategy = db.scalar(select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id))
@@ -2020,9 +2017,9 @@ async def cancel_strategy_entries(
 
 @router.get("/risk/actions")
 def list_risk_actions(
-    limit: int = Query(default=20, ge=1, le=100),
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[dict[str, Any]]:
     statement = select(RiskAction).where(RiskAction.user_id == user_id).order_by(RiskAction.id.desc())
     rows = db.scalars(statement.where(RiskAction.status == "pending_reconciliation")).all()
@@ -2034,7 +2031,7 @@ def list_risk_actions(
 
 @router.post("/engine/emergency-liquidate")
 async def emergency_liquidate(
-    payload: AccountCancelAction, engine: TradingEngine = Depends(get_engine)
+    payload: AccountCancelAction, engine: ActiveEngine
 ) -> dict[str, Any]:
     if not payload.confirm_account_scope:
         raise HTTPException(status_code=422, detail="账户级平仓会撤销所有挂单并处理全部持仓，需要明确确认")
@@ -2049,7 +2046,7 @@ async def emergency_liquidate(
 
 @router.get("/risk-settings", response_model=RiskSettingsRead)
 def get_risk_settings(
-    db: Session = Depends(get_db), user_id: int = Depends(current_user_id)
+    db: DbSession, user_id: CurrentUserId
 ) -> RiskSettings:
     return db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
 
@@ -2057,9 +2054,9 @@ def get_risk_settings(
 @router.put("/risk-settings", response_model=RiskSettingsRead)
 async def update_risk_settings(
     payload: RiskSettingsUpdate,
-    db: Session = Depends(get_db),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> RiskSettings:
     if payload.cash_sweep_enabled and not getattr(getattr(engine,'alpaca',None),'supports_cash_sweep',True):
         raise HTTPException(status_code=422,detail='当前IBKR适配不启用自动现金归集')
@@ -2073,9 +2070,9 @@ async def update_risk_settings(
 
 @router.get("/events")
 def events(
-    limit: int = Query(default=100, ge=1, le=500),
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(EventLog)
@@ -2098,9 +2095,9 @@ def events(
 
 @router.get("/signals")
 def signals(
-    limit: int = Query(default=50, ge=1, le=500),
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
 ) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(Signal)
@@ -2142,10 +2139,10 @@ def signals(
 
 @router.get("/dashboard")
 async def dashboard(
-    db: Session = Depends(get_db),
-    alpaca: AlpacaService = Depends(get_alpaca),
-    engine: TradingEngine = Depends(get_engine),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    alpaca: AlpacaClient,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
     ready = portfolio_snapshot["status"] == "ok"

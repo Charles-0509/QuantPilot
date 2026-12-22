@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
 import EquityChart from '../components/EquityChart'
 import { Badge, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
@@ -21,12 +21,17 @@ function minutes(value: number | null) {
 }
 
 export default function Performance() {
+  const [searchParams] = useSearchParams()
+  const linkedStrategy = searchParams.get('strategy') || ''
   const query = useQuery({
     queryKey: ['performance'],
     queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformance[]; paper?: boolean; broker?: string }>('/api/performance/strategies'),
     refetchInterval: 60000,
   })
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(linkedStrategy || null)
+  useEffect(() => {
+    if (linkedStrategy) setSelected(linkedStrategy)
+  }, [linkedStrategy])
   if (query.isLoading) return <Loading label="正在按策略汇总模拟盘成交" />
   if (query.error) return <ErrorPanel message={(query.error as Error).message} />
   const rows = query.data!.strategies

@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Trading from './Trading'
 
@@ -10,9 +11,9 @@ vi.mock('../api', () => ({
   money: (value: unknown) => String(value),
 }))
 
-function renderPage() {
+function renderPage(url = '/trading') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><Trading /></QueryClientProvider>)
+  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}><Trading /></QueryClientProvider></MemoryRouter>)
 }
 
 describe('Trading operational status', () => {
@@ -61,5 +62,33 @@ describe('Trading operational status', () => {
     renderPage()
     expect(await screen.findByText('部分成交后撤单/到期')).toBeInTheDocument()
     expect(screen.getByText('12')).toBeInTheDocument()
+  })
+
+  it('links enabled strategies to editor and performance, and empty state to strategies library', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok' })
+      if (path === '/api/strategies') return Promise.resolve([{
+        id: 'strategy-1', name: '测试策略', enabled: true, is_template: false,
+        definition: { symbols: ['SPY'], timeframe: '15Min' },
+      }])
+      if (path.startsWith('/api/signals')) return Promise.resolve([])
+      if (path.startsWith('/api/portfolio')) return Promise.resolve({ status: 'ok', as_of: 'now', source: 'alpaca', paper: true, errors: [], checks: [], orders: [] })
+      return Promise.resolve([])
+    })
+    renderPage('/trading?strategy=strategy-1')
+    const stratLink = await screen.findByRole('link', { name: '测试策略' })
+    expect(stratLink).toHaveAttribute('href', '/strategies/strategy-1')
+    const perfLink = screen.getByRole('link', { name: '查看绩效' })
+    expect(perfLink).toHaveAttribute('href', '/performance?strategy=strategy-1')
+
+    cleanup()
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'paused', operational_status: 'paused', reason: 'ok' })
+      if (path === '/api/strategies') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+    renderPage('/trading')
+    const emptyLink = await screen.findByRole('link', { name: '前往策略库' })
+    expect(emptyLink).toHaveAttribute('href', '/strategies')
   })
 })

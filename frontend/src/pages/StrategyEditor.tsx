@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Code2, Save, ShieldCheck } from 'lucide-react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, BarChart3, Bot, Code2, FlaskConical, Play, Save, ShieldCheck, Square } from 'lucide-react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { RuleDefinition, Strategy } from '../types'
 import RuleBuilder from '../components/RuleBuilder'
@@ -21,19 +21,48 @@ const defaultDefinition: RuleDefinition = {
 
 export default function StrategyEditor() {
   const { id } = useParams()
+  const [searchParams] = useSearchParams()
+  const linkedSymbol = (searchParams.get('symbol') || '').trim().toUpperCase()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const strategy = useQuery({ queryKey: ['strategy', id], queryFn: () => api<Strategy>(`/api/strategies/${id}`), enabled: Boolean(id) })
-  const [definition, setDefinition] = useState<RuleDefinition>(defaultDefinition)
-  const [symbolsText, setSymbolsText] = useState('SPY')
-  useEffect(() => { if (strategy.data) { setDefinition(strategy.data.definition); setSymbolsText(strategy.data.definition.symbols.join(', ')) } }, [strategy.data])
+  const [definition, setDefinition] = useState<RuleDefinition>(() => (
+    !id && linkedSymbol ? { ...defaultDefinition, symbols: [linkedSymbol] } : defaultDefinition
+  ))
+  const [symbolsText, setSymbolsText] = useState(() => (!id && linkedSymbol ? linkedSymbol : 'SPY'))
+  useEffect(() => {
+    if (strategy.data) {
+      setDefinition(strategy.data.definition)
+      setSymbolsText(strategy.data.definition.symbols.join(', '))
+    } else if (!id && linkedSymbol) {
+      setDefinition((prev) => ({ ...prev, symbols: [linkedSymbol] }))
+      setSymbolsText(linkedSymbol)
+    }
+  }, [strategy.data, id, linkedSymbol])
   const save = useMutation({
-    mutationFn: () => api<Strategy>(id ? `/api/strategies/${id}` : '/api/strategies', { method: id ? 'PUT' : 'POST', body: JSON.stringify({ definition: { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } }) }),
-    onSuccess: (saved) => { queryClient.invalidateQueries({ queryKey: ['strategies'] }); navigate(`/strategies/${saved.id}`, { replace: true }) },
+    mutationFn: (_mode: 'stay' | 'backtest' = 'stay') => api<Strategy>(id ? `/api/strategies/${id}` : '/api/strategies', { method: id ? 'PUT' : 'POST', body: JSON.stringify({ definition: { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } }) }),
+    onSuccess: (saved, mode) => {
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
+      if (mode === 'backtest') {
+        navigate(`/backtests?strategy=${saved.id}`)
+      } else {
+        navigate(`/strategies/${saved.id}`, { replace: true })
+      }
+    },
+  })
+  const toggleEnabled = useMutation({
+    mutationFn: (action: 'enable' | 'disable') => api<Strategy>(`/api/strategies/${id}/${action}`, { method: 'POST' }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', id] })
+    },
   })
   if (id && strategy.isLoading) return <Loading label="正在读取策略定义" />
   if (strategy.error) return <ErrorPanel message={(strategy.error as Error).message} />
   const readOnly = strategy.data?.is_template
+  const canToggle = Boolean(id && strategy.data && !readOnly)
+  const isEnabled = Boolean(strategy.data?.enabled)
   const bracket = Boolean(definition.order.stop_loss && definition.order.take_profit)
   const trailing = Boolean(definition.order.trailing_stop)
   const kind = tradeKind(definition)
@@ -44,10 +73,26 @@ export default function StrategyEditor() {
   return <>
     <PageHeader eyebrow="RULE DEFINITION V1" title={id ? '策略规则编辑器' : '创建量化策略'} description="使用递归条件树组合价格、成交量和技术指标。所有条件在完成K线后计算。" actions={<>
       <Link to="/strategies"><Button variant="ghost"><ArrowLeft size={14} />返回策略库</Button></Link>
-      <Button disabled={save.isPending || readOnly} onClick={() => save.mutate()}><Save size={14} />保存新版本</Button>
+      {id && <Link to={`/backtests?strategy=${id}`}><Button variant="ghost"><BarChart3 size={14} />去回测</Button></Link>}
+      {canToggle && (
+        <Button
+          variant={isEnabled ? 'danger' : 'secondary'}
+          disabled={toggleEnabled.isPending}
+          onClick={() => toggleEnabled.mutate(isEnabled ? 'disable' : 'enable')}
+        >
+          {isEnabled ? <Square size={13} /> : <Play size={13} />}
+          {isEnabled ? '停止策略' : '启用策略'}
+        </Button>
+      )}
+      {canToggle && isEnabled && (
+        <Link to={`/trading?strategy=${id}`}><Button variant="ghost"><Bot size={14} />前往自动交易</Button></Link>
+      )}
+      <Button variant="secondary" disabled={save.isPending || readOnly} onClick={() => save.mutate('backtest')}><FlaskConical size={14} />保存并回测</Button>
+      <Button disabled={save.isPending || readOnly} onClick={() => save.mutate('stay')}><Save size={14} />保存新版本</Button>
     </>} />
     {readOnly && <div className="warning-callout" style={{ marginBottom: 16 }}>内置模板保持只读。请从策略库点击“复制并编辑”。</div>}
     {save.error && <div style={{ marginBottom: 16 }}><ErrorPanel message={(save.error as Error).message} /></div>}
+    {toggleEnabled.error && <div style={{ marginBottom: 16 }}><ErrorPanel message={(toggleEnabled.error as Error).message} /></div>}
     <StrategyAssistant current={id ? { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } : null} disabled={readOnly}
       onDraft={(draft) => { setDefinition(draft); setSymbolsText(draft.symbols.join(', ')) }} />
     <div className="editor-layout">

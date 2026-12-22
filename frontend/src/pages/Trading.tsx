@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useSearchParams } from 'react-router-dom'
 import { AlertOctagon, Bot, CheckCircle, Pause, Play, RefreshCw, ShieldAlert, XCircle } from 'lucide-react'
 import { api, formatTime, money } from '../api'
 import { actionLabel, actionTone } from '../labels'
@@ -10,6 +11,8 @@ import ExecutionIncidents from '../components/ExecutionIncidents'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 
 export default function Trading() {
+  const [searchParams] = useSearchParams()
+  const linkedStrategy = searchParams.get('strategy') || ''
   const client = useQueryClient()
   const engine = useQuery({ queryKey: ['engine'], queryFn: () => api<EngineStatus>('/api/engine'), refetchInterval: 5000 })
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => api<Strategy[]>('/api/strategies') })
@@ -77,7 +80,16 @@ export default function Trading() {
     {clearIncident.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(clearIncident.error as Error).message} /></div>}
     <div className="two-column" style={{ marginTop: 16 }}>
       <Card><div className="card-header"><div><h2>已启用策略</h2><p>只有自定义策略可进入执行队列</p></div><Badge tone="info">{enabled.length}</Badge></div>
-        {enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className="toggle-row" key={strategy.id}><div><strong>{strategy.name}</strong><p className="field-hint">{strategy.definition.symbols.join(' · ')} / {strategy.definition.timeframe}</p></div><Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge></div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" />}
+        {enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className={`toggle-row trading-strategy-row ${linkedStrategy === strategy.id ? 'highlighted' : ''}`} key={strategy.id}>
+          <div>
+            <Link className="strategy-inline-link" to={`/strategies/${strategy.id}`}><strong>{strategy.name}</strong></Link>
+            <p className="field-hint">{strategy.definition.symbols.join(' · ')} / {strategy.definition.timeframe}</p>
+          </div>
+          <div className="trading-strategy-actions">
+            <Link className="button button-ghost" style={{ minHeight: 30, padding: '4px 10px', fontSize: 11 }} to={`/performance?strategy=${strategy.id}`}>查看绩效</Link>
+            <Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge>
+          </div>
+        </div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" action={<Link className="button button-secondary" to="/strategies">前往策略库</Link>} />}
       </Card>
       <Card><div className="card-header"><div><h2>开放订单</h2><p>与总览共用同一券商快照</p></div><RefreshCw size={16} color="#a775ff" /></div>
         {portfolio.isLoading ? <Loading label="正在确认开放订单" /> : portfolio.error ? <div style={{ padding: 16 }}><ErrorPanel message={(portfolio.error as Error).message} /></div> : <><div style={{ padding: '0 16px' }}><SnapshotNotice snapshot={portfolio.data} /></div><OrdersTable snapshot={portfolio.data} /></>}
@@ -115,7 +127,7 @@ function EvaluationHealthCard({ health }: { health?: EvaluationHealth }) {
     {!!health?.missing?.length && <div className="card-pad field-hint">本版本尚未评估 · {health.missing.join('、')}</div>}
     {health?.rows.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>策略</th><th>代码</th><th>周期</th><th>最近K线</th><th>结果</th><th>最近检查</th></tr></thead>
       <tbody>{health.rows.map((row) => <tr key={`${row.strategy_id}-${row.symbol}`}>
-        <td>{row.strategy_name}</td><td className="symbol-cell">{row.symbol}</td><td>{row.timeframe}</td><td>{formatTime(row.bar_timestamp)}</td>
+        <td><Link className="strategy-inline-link" to={`/strategies/${row.strategy_id}`}>{row.strategy_name}</Link></td><td className="symbol-cell">{row.symbol}</td><td>{row.timeframe}</td><td>{formatTime(row.bar_timestamp)}</td>
         <td>{row.stalled ? <Badge tone="danger">滞后</Badge> : null} {OUTCOME_LABELS[row.outcome] || row.outcome}{row.error ? `：${row.error}` : ''}</td>
         <td>{formatTime(row.checked_at)}</td></tr>)}</tbody></table></div>
       : <Empty title="尚无评估记录" detail="引擎重启后，首次进入交易时段评估后才会出现；休市期间不评估。" />}

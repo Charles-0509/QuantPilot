@@ -10,9 +10,9 @@ vi.mock('../api', () => ({ api, formatTime: (value: string) => value || '—', m
 vi.mock('../components/EquityChart', () => ({ default: () => <div>curve</div> }))
 afterEach(() => { cleanup(); api.mockReset() })
 
-function show(node: React.ReactNode) {
+function show(node: React.ReactNode, url = '/performance') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter><QueryClientProvider client={client}>{node}</QueryClientProvider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}>{node}</QueryClientProvider></MemoryRouter>)
 }
 
 const base = { enabled: true, symbols: ['SPY'], unrealized_pnl: 0, wins: 0, losses: 0, avg_win: null, avg_loss: null, profit_factor: null,
@@ -33,6 +33,16 @@ describe('strategy performance', () => {
     expect(screen.getByText(/亏损主要来自“止损”/)).toBeInTheDocument()
     expect(screen.getByText('突破20日高点')).toBeInTheDocument()
     expect(screen.getByText('合计 US$-258.30')).toBeInTheDocument()
+  })
+
+  it('pre-selects the strategy specified by ?strategy= query param', async () => {
+    api.mockResolvedValue({ as_of: 'now', prices_status: 'ok', strategies: [
+      { ...base, strategy_id: 'a', name: 'SPCX 突破', realized_pnl: 54.6, total_pnl: 54.6, trades: 5, win_rate: 40, exit_breakdown: {}, trade_list: [], diagnosis: ['样本太少'] },
+      { ...base, strategy_id: 'b', name: 'Donchian', realized_pnl: -312.9, total_pnl: -312.9, trades: 27, win_rate: 25.9,
+        exit_breakdown: { 止损: { count: 12, pnl: -381.7 } }, diagnosis: ['亏损主要来自“止损”：12 笔'], trade_list: [] },
+    ] })
+    show(<Performance />, '/performance?strategy=b')
+    expect(await screen.findByText(/亏损主要来自“止损”/)).toBeInTheDocument()
   })
 
   it('turns a natural-language request into an unsaved editor draft', async () => {

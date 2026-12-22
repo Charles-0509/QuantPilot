@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Dashboard from './Dashboard'
 
@@ -13,7 +14,7 @@ vi.mock('../api', () => ({
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><Dashboard /></QueryClientProvider>)
+  return render(<MemoryRouter><QueryClientProvider client={client}><Dashboard /></QueryClientProvider></MemoryRouter>)
 }
 
 describe('Dashboard connection degradation', () => {
@@ -114,5 +115,36 @@ describe('Dashboard snapshot consistency', () => {
     expect(screen.queryByText(/7,041,418\.00/)).toBeInTheDocument()
     expect(screen.queryByText('US$7041418.00')).not.toBeInTheDocument()
     expect(screen.getByText('持仓数据暂不可用')).toBeInTheDocument()
+  })
+
+  it('links fills and signals to performance attribution and strategy editor', async () => {
+    api.mockResolvedValue({
+      connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
+      account: { equity: '100000' }, positions: [], orders: [], clock: { is_open: true },
+      portfolio: {
+        as_of: '2026-11-12T14:45:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: true,
+        account: { equity: 100000, last_equity: 100000, cash: 100000, buying_power: 200000, market_value: 0, day_change: 0, day_change_pct: 0, exposure_pct: 0, trading_blocked: false },
+        positions: [], orders: [],
+      },
+      engine: { status: 'running', operational_status: 'active', accepting_new_orders: true, reason: 'ok', last_heartbeat: null },
+      events: [],
+      fills: [{
+        order_id: 'ord-1', strategy_id: 'strat-1', strategy_name: '趋势策略', filled_at: '2026-11-12T14:45:00Z',
+        symbol: 'SPY', side: 'buy', qty: 10, price: 500, kind: 'entry', label: '开仓',
+      }],
+      signals: [{
+        symbol: 'QQQ', strategy_id: 'strat-2', strategy_name: '均线突破', action: 'buy', price: 420,
+        status: 'submitted', reason: '上穿均线', created_at: '2026-11-12T14:40:00Z',
+      }],
+    })
+    renderPage()
+    const fillPerfLink = await screen.findByRole('link', { name: '趋势策略' })
+    expect(fillPerfLink).toHaveAttribute('href', '/performance?strategy=strat-1')
+    const fillEditLink = screen.getByRole('link', { name: '编辑' })
+    expect(fillEditLink).toHaveAttribute('href', '/strategies/strat-1')
+    const signalStratLink = screen.getByRole('link', { name: '均线突破' })
+    expect(signalStratLink).toHaveAttribute('href', '/strategies/strat-2')
+    const signalPerfLink = screen.getByRole('link', { name: '绩效' })
+    expect(signalPerfLink).toHaveAttribute('href', '/performance?strategy=strat-2')
   })
 })

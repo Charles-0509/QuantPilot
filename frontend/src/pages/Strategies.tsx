@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, Copy, Filter, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
+import { BarChart3, Bot, Copy, Filter, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import type { Strategy } from '../types'
@@ -201,6 +201,11 @@ function StrategyCard({
               {strategy.enabled ? <Square size={13} /> : <Play size={13} />}
               {strategy.enabled ? '停止' : '启用'}
             </Button>
+            {strategy.enabled && (
+              <Link to={`/trading?strategy=${strategy.id}`}>
+                <Button variant="ghost"><Bot size={14} />自动交易</Button>
+              </Link>
+            )}
             {!strategy.enabled && (
               <Button
                 variant="ghost"

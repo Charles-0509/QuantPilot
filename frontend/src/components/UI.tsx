@@ -103,12 +103,13 @@ export function ErrorPanel({ message }: { message: string }) {
   )
 }
 
-export function Empty({ title, detail }: { title: string; detail?: string }) {
+export function Empty({ title, detail, action }: { title: string; detail?: string; action?: ReactNode }) {
   return (
     <div className="empty-state">
       <div className="empty-orb" />
       <strong>{title}</strong>
       {detail && <p>{detail}</p>}
+      {action && <div style={{ marginTop: 10 }}>{action}</div>}
     </div>
   )
 }

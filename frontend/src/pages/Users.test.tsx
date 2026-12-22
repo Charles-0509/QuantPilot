@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Users from './Users'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -18,6 +18,7 @@ function renderPage() {
 }
 
 describe('Users', () => {
+  afterEach(cleanup)
   beforeEach(() => {
     api.mockReset()
     api.mockImplementation((path: string) => {
@@ -49,5 +50,35 @@ describe('Users', () => {
     renderPage()
     expect(await screen.findByText('仅管理员可以创建和管理 QuantPilot 用户。')).toBeInTheDocument()
     expect(api).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens password reset inside shared Modal with Tab focus trap and Escape dismissal', async () => {
+    const trader = { ...admin, id: 2, username: 'trader-two', role: 'user' as const }
+    api.mockImplementation((path: string) => {
+      if (path === '/api/auth/me') return Promise.resolve(admin)
+      if (path === '/api/users') return Promise.resolve([admin, trader])
+      return Promise.resolve({})
+    })
+    renderPage()
+    await screen.findByText('trader-two')
+    const resetButtons = screen.getAllByRole('button', { name: '重置密码' })
+    const trigger = resetButtons[1]
+    trigger.focus()
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: '重置 trader-two 的密码' })
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    const input = screen.getByLabelText('重置后的密码')
+    expect(input).toHaveFocus()
+
+    const closeBtn = screen.getByRole('button', { name: '关闭弹窗' })
+    const confirmBtn = screen.getByRole('button', { name: '确认重置' })
+    confirmBtn.focus()
+    fireEvent.keyDown(document, { key: 'Tab' })
+    expect(closeBtn).toHaveFocus()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
   })
 })

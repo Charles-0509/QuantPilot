@@ -5,6 +5,7 @@ import { api, formatTime, money, number } from '../api'
 import type { ResearchStudy, Strategy } from '../types'
 import { shanghaiDateOffset } from '../time'
 import { Badge, Button, Card, Empty, ErrorPanel, Field } from './UI'
+import ConfirmDialog from './ConfirmDialog'
 
 const STATUS: Record<ResearchStudy['status'], { label: string; tone: 'info' | 'warning' | 'success' | 'danger' | 'neutral' }> = {
   preparing: { label: '正在冻结行情快照', tone: 'info' },
@@ -28,6 +29,8 @@ export default function ResearchPanel({ strategies }: { strategies: Strategy[] }
   const [trainEnd, setTrainEnd] = useState(shanghaiDateOffset(-365))
   const [oosEnd, setOosEnd] = useState(shanghaiDateOffset(-1))
   const [activeId, setActiveId] = useState('')
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'evaluate' } | { kind: 'freeze'; trialId: string; label: string } | null>(null)
+  const [dialogError, setDialogError] = useState('')
   useEffect(() => { if (!strategyId && usable[0]) setStrategyId(usable[0].id) }, [usable, strategyId])
   const list = useQuery({ queryKey: ['research'], queryFn: () => api<ResearchStudy[]>('/api/research/studies'),
     refetchInterval: query => query.state.data?.some(item => ['preparing', 'training', 'evaluating'].includes(item.status)) ? 3000 : false })
@@ -75,7 +78,7 @@ export default function ResearchPanel({ strategies }: { strategies: Strategy[] }
         <Badge tone={STATUS[data.status].tone}>{STATUS[data.status].label}</Badge>
         <span className="field-hint">快照 {String(data.parameters.dataset_sha256 || '').slice(0, 12) || '生成中'} · 策略版本 {data.strategy_version}</span>
         {data.status === 'exploring' && <Button variant="secondary" disabled={neighbors.isPending} onClick={() => neighbors.mutate()}><Sparkles size={14} />运行邻近参数（训练期）</Button>}
-        {data.status === 'frozen' && <Button disabled={evaluate.isPending} onClick={() => { if (window.confirm('样本外区间只能评估一次，之后不能再调参。确认运行？')) evaluate.mutate() }}><Lock size={14} />运行样本外检验（仅一次）</Button>}
+        {data.status === 'frozen' && <Button disabled={evaluate.isPending} onClick={() => { setDialogError(''); setConfirmAction({ kind: 'evaluate' }) }}><Lock size={14} />运行样本外检验（仅一次）</Button>}
         {data.status === 'evaluated' && data.parameters.dataset_sha256 ? <a className="field-hint" href={`/api/research/studies/${data.id}/artifact`}>下载研究快照</a> : null}
       </div>
       {data.stability && data.stability.neighbors > 0 && <div className={data.stability.fragile ? 'danger-callout' : 'warning-callout'}>
@@ -89,10 +92,41 @@ export default function ResearchPanel({ strategies }: { strategies: Strategy[] }
           <td className={Number(trial.metrics.total_return_pct) >= 0 ? 'positive' : 'negative'}>{pct(trial.metrics.total_return_pct)}</td>
           <td>{pct(trial.metrics.max_drawdown_pct)}</td><td>{trial.metrics.sharpe == null ? '—' : number(trial.metrics.sharpe, 2)}</td>
           <td>{trial.metrics.trade_count ?? '—'}</td>
-          <td>{data.status === 'exploring' && <Button variant="ghost" disabled={freeze.isPending} onClick={() => { if (window.confirm('冻结后不能再在训练期试验。确认冻结这组参数？')) freeze.mutate(trial.id) }}>冻结此参数</Button>}</td>
+          <td>{data.status === 'exploring' && <Button variant="ghost" disabled={freeze.isPending} onClick={() => { setDialogError(''); setConfirmAction({ kind: 'freeze', trialId: trial.id, label: trial.label }) }}>冻结此参数</Button>}</td>
         </tr>)}</tbody></table></div> : null}
       {data.report && <ResearchReportView report={data.report} />}
     </div>}
+    <ConfirmDialog
+      open={Boolean(confirmAction)}
+      onClose={() => { if (!evaluate.isPending && !freeze.isPending) { setConfirmAction(null); setDialogError('') } }}
+      onConfirm={() => {
+        if (!confirmAction) return
+        setDialogError('')
+        if (confirmAction.kind === 'evaluate') {
+          evaluate.mutate(undefined, {
+            onSuccess: () => setConfirmAction(null),
+            onError: (err) => setDialogError((err as Error).message || '样本外检验提交失败，请稍后重试'),
+          })
+        } else {
+          freeze.mutate(confirmAction.trialId, {
+            onSuccess: () => setConfirmAction(null),
+            onError: (err) => setDialogError((err as Error).message || '参数冻结失败，请稍后重试'),
+          })
+        }
+      }}
+      tier="standard"
+      tone="warning"
+      title={confirmAction?.kind === 'evaluate' ? '确认运行样本外检验' : '确认冻结训练期参数'}
+      description={
+        confirmAction?.kind === 'evaluate'
+          ? '样本外区间只能评估一次，运行后将无法再调整或探索训练期参数。确认立即运行吗？'
+          : `冻结“${confirmAction?.kind === 'freeze' ? confirmAction.label : ''}”后将不能再在训练期新增试验，下一步只能执行一次性样本外检验。确认冻结这组参数吗？`
+      }
+      confirmLabel={confirmAction?.kind === 'evaluate' ? '确认运行样本外检验' : '确认冻结参数'}
+      pendingLabel={confirmAction?.kind === 'evaluate' ? '正在提交评估...' : '正在冻结...'}
+      pending={evaluate.isPending || freeze.isPending}
+      error={dialogError}
+    />
   </Card>
 }
 

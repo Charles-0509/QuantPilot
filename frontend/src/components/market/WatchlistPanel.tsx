@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, FolderPlus, MoreH
 import { api } from '../../api'
 import { readJson, writeJson } from '../../storage'
 import type { WatchlistGroup, WatchQuote } from '../../types'
+import ConfirmDialog from '../ConfirmDialog'
 
 const COLLAPSED_KEY = 'qp-watchlist-collapsed'
 
@@ -35,6 +36,8 @@ export default function WatchlistPanel({ groups, quotes, selected, onSelect, err
   const [menu, setMenu] = useState<string | null>(null)
   const [dragging, setDragging] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ group: WatchlistGroup; targetName: string } | null>(null)
+  const [deleteError, setDeleteError] = useState('')
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => { writeJson(COLLAPSED_KEY, collapsed) }, [collapsed])
@@ -81,8 +84,8 @@ export default function WatchlistPanel({ groups, quotes, selected, onSelect, err
   const removeGroup = (group: WatchlistGroup) => {
     const target = groups.find((item) => item.id !== group.id)
     if (!target) return
-    const detail = group.symbols.length ? `，其中 ${group.symbols.length} 只股票会移到“${target.name}”` : ''
-    if (window.confirm(`删除分组“${group.name}”${detail}？`)) run(`/api/watchlist/groups/${group.id}`, 'DELETE')
+    setDeleteError('')
+    setDeleteTarget({ group, targetName: target.name })
   }
   const drop = (groupId: number, position?: number) => {
     if (dragging) run(`/api/watchlist/items/${dragging}`, 'PATCH', { group_id: groupId, position })
@@ -161,5 +164,34 @@ export default function WatchlistPanel({ groups, quotes, selected, onSelect, err
         </div>
       })}
     </div>
+    <ConfirmDialog
+      open={Boolean(deleteTarget)}
+      onClose={() => { if (!mutate.isPending) { setDeleteTarget(null); setDeleteError('') } }}
+      onConfirm={() => {
+        if (!deleteTarget) return
+        setDeleteError('')
+        mutate.mutate(
+          { path: `/api/watchlist/groups/${deleteTarget.group.id}`, method: 'DELETE' },
+          {
+            onSuccess: () => setDeleteTarget(null),
+            onError: (err) => setDeleteError((err as Error).message || '删除分组失败，请稍后重试'),
+          },
+        )
+      }}
+      tier="standard"
+      tone="danger"
+      title="确认删除自选分组"
+      description={
+        deleteTarget
+          ? deleteTarget.group.symbols.length
+            ? `删除分组“${deleteTarget.group.name}”后，其中 ${deleteTarget.group.symbols.length} 只股票会移到“${deleteTarget.targetName}”。确认删除吗？`
+            : `确定要删除空分组“${deleteTarget.group.name}”吗？`
+          : ''
+      }
+      confirmLabel="确认删除"
+      pendingLabel="正在删除..."
+      pending={mutate.isPending}
+      error={deleteError}
+    />
   </section>
 }

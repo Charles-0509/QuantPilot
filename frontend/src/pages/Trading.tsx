@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertOctagon, Bot, CheckCircle, Pause, Play, RefreshCw, ShieldAlert, XCircle } from 'lucide-react'
 import { api, formatTime, money } from '../api'
@@ -6,6 +7,7 @@ import { enginePresentation } from '../status'
 import type { EngineStatus, EvaluationHealth, PortfolioSnapshot, Strategy } from '../types'
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
+import ConfirmDialog from '../components/ConfirmDialog'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 
@@ -19,13 +21,29 @@ export default function Trading() {
     mutationFn: ({ path, reason, extra }: { path: string; reason: string; extra?: Record<string, unknown> }) => api<any>(`/api/engine/${path}`, { method: 'POST', body: JSON.stringify({ reason, ...extra }) }),
     onSuccess: () => { client.invalidateQueries({ queryKey: ['engine'] }); client.invalidateQueries({ queryKey: ['portfolio'] }); client.invalidateQueries({ queryKey: ['risk-actions'] }) },
   })
+  const [cancelModalOpen, setCancelModalOpen] = useState(false)
+  const [cancelError, setCancelError] = useState('')
   const accountCancel = () => {
     const context = engine.data?.control_context
     if (!context || engine.error || !engine.data?.broker || engine.data.paper == null) return
-    const account = `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`
-    if (window.confirm(`${account} 将撤销全部开放订单，包括手工订单和持仓的止损止盈保护单。确认继续？`)) {
-      action.mutate({ path: 'cancel-orders', reason: '用户从自动交易页面触发账户级紧急撤单', extra: { confirm_account_scope: true, control_context: context } })
-    }
+    setCancelError('')
+    setCancelModalOpen(true)
+  }
+  const confirmAccountCancel = () => {
+    const context = engine.data?.control_context
+    if (!context || engine.error || !engine.data?.broker || engine.data.paper == null) return
+    setCancelError('')
+    action.mutate(
+      {
+        path: 'cancel-orders',
+        reason: '用户从自动交易页面触发账户级紧急撤单',
+        extra: { confirm_account_scope: true, control_context: context },
+      },
+      {
+        onSuccess: () => setCancelModalOpen(false),
+        onError: (err) => setCancelError((err as Error).message || '撤单请求失败，请稍后重试'),
+      },
+    )
   }
   const clearIncident = useMutation({
     mutationFn: (symbol?: string) => api<any>('/api/engine/clear-incidents', { method: 'POST', body: JSON.stringify({ symbol }) }),
@@ -84,9 +102,41 @@ export default function Trading() {
       </Card>
     </div>
     <EvaluationHealthCard health={engine.data?.evaluation_health} />
-    <Card style={{ marginTop: 16 } as any}><div className="card-header"><div><h2>信号与执行记录</h2><p>重复的策略ID、代码、K线时间和动作不会再次下单</p></div><AlertOctagon size={17} color="#f2bd5c" /></div>
+      <Card style={{ marginTop: 16 } as any}><div className="card-header"><div><h2>信号与执行记录</h2><p>重复的策略ID、代码、K线时间和动作不会再次下单</p></div><AlertOctagon size={17} color="#f2bd5c" /></div>
       {signals.data?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>执行状态</th><th>已成交数量</th><th>原因</th></tr></thead><tbody>{signals.data.map((signal) => <tr key={signal.id}><td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td><td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td><td>{money(signal.price)}</td><td>{executionLabel(signal.execution_status || signal.status)}</td><td>{signal.filled_qty ?? '—'}</td><td>{signal.execution_error || signal.reason}</td></tr>)}</tbody></table></div> : <Empty title="尚无信号记录" />}
     </Card>
+    <ConfirmDialog
+      open={cancelModalOpen}
+      onClose={() => { if (!action.isPending) { setCancelModalOpen(false); setCancelError('') } }}
+      onConfirm={confirmAccountCancel}
+      tier="critical"
+      tone="danger"
+      title="确认账户级紧急撤单"
+      badge={engine.data?.broker && engine.data.paper != null ? {
+        label: `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`,
+        tone: engine.data.paper ? 'info' : 'danger',
+      } : undefined}
+      description="此操作将立即撤销该账户下的全部开放订单，包括手工订单以及现有持仓的止损与止盈保护单，且无法撤销。"
+      scopeItems={[
+        {
+          label: '目标账户',
+          value: engine.data?.broker && engine.data.paper != null
+            ? `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`
+            : '当前活动账户',
+        },
+        {
+          label: '影响范围',
+          value: portfolio.data?.orders
+            ? `${portfolio.data.orders.length} 笔开放订单（含保护单与手工单）`
+            : '全部开放订单与保护单',
+        },
+      ]}
+      confirmPhrase="确认撤单"
+      confirmLabel="确认撤销全部开放订单"
+      pendingLabel="正在撤销订单..."
+      pending={action.isPending}
+      error={cancelError}
+    />
   </>
 }
 

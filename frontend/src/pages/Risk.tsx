@@ -4,6 +4,7 @@ import { AlertTriangle, Bomb, Coins, Save, ShieldAlert, ShieldCheck } from 'luci
 import { api, formatTime } from '../api'
 import type { CashSweepStatus, EngineStatus, PortfolioSnapshot, RiskSettings } from '../types'
 import { Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import ConfirmDialog from '../components/ConfirmDialog'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 import { SnapshotNotice } from '../components/PortfolioPanels'
 
@@ -17,6 +18,8 @@ export default function Risk() {
   const query = useQuery({ queryKey: ['risk-settings'], queryFn: () => api<RiskSettings>('/api/risk-settings') })
   const sweepStatus = useQuery({ queryKey: ['cash-sweep-status'], queryFn: () => api<CashSweepStatus>('/api/cash-sweep/status'), refetchInterval: 30000 })
   const [form, setForm] = useState<RiskSettings | null>(null)
+  const [liquidateOpen, setLiquidateOpen] = useState(false)
+  const [liquidateError, setLiquidateError] = useState('')
   useEffect(() => { if (query.data) setForm(query.data) }, [query.data])
   const save = useMutation({ mutationFn: () => api<RiskSettings>('/api/risk-settings', { method: 'PUT', body: JSON.stringify(form) }), onSuccess: () => { client.invalidateQueries({ queryKey: ['risk-settings'] }); client.invalidateQueries({ queryKey: ['cash-sweep-status'] }) } })
   const emergency = useMutation({
@@ -127,15 +130,52 @@ export default function Risk() {
       <Card style={{ gridColumn: '1 / -1' }}>
         <div className="card-header"><div><h2>紧急控制区</h2><p>{accountLabel}{active?.paper === false && ' · 会直接影响真实资金'}</p></div><Bomb size={18} color="#ff647c" /></div>
         <div className="card-pad">
-          <div className="warning-callout">紧急平仓属于账户级处置：会先暂停交易引擎、取消全部未成交订单（包括手工订单和保护单），然后提交全部持仓的平仓请求。该操作需要浏览器二次确认。自动熔断不会执行这一步。</div>
+          <div className="warning-callout">紧急平仓属于账户级处置：会先暂停交易引擎、取消全部未成交订单（包括手工订单和保护单），然后提交全部持仓的平仓请求。该操作需要输入确认短语进行二次确认。自动熔断不会执行这一步。</div>
           <Button variant="danger" style={{ width: '100%', marginTop: 18 }} disabled={!active || emergency.isPending}
-            onClick={() => { if (active?.control_context && window.confirm(`确认撤销 ${accountLabel} 的全部委托并平掉所有持仓，包括手工持仓？`)) emergency.mutate(active.control_context) }}>
+            onClick={() => { if (active?.control_context) { setLiquidateError(''); setLiquidateOpen(true) } }}>
             <Bomb size={16} />{emergency.isPending ? '正在发送指令' : '紧急撤单并全部平仓'}</Button>
           {emergency.isSuccess && emergency.variables === active?.control_context && <div className="warning-callout">已发送平仓请求，成交与剩余持仓请查看处置记录。</div>}
         </div>
       </Card>
     </div>
     <RiskActions />
+    <ConfirmDialog
+      open={liquidateOpen}
+      onClose={() => { if (!emergency.isPending) { setLiquidateOpen(false); setLiquidateError('') } }}
+      onConfirm={() => {
+        if (!active?.control_context) return
+        setLiquidateError('')
+        emergency.mutate(active.control_context, {
+          onSuccess: () => setLiquidateOpen(false),
+          onError: (err) => setLiquidateError((err as Error).message || '紧急平仓请求失败，请稍后重试'),
+        })
+      }}
+      tier="critical"
+      tone="danger"
+      title="确认紧急撤单并全部平仓"
+      badge={active ? {
+        label: accountLabel,
+        tone: active.paper ? 'info' : 'danger',
+      } : undefined}
+      description="此操作将立即暂停交易引擎、撤销该账户下的全部开放订单（包括手工订单和保护单），并提交全部持仓（含手工持仓）的平仓请求，且无法撤销。"
+      scopeItems={[
+        {
+          label: '目标账户',
+          value: accountLabel,
+        },
+        {
+          label: '影响范围',
+          value: portfolio.data && (portfolio.data.positions != null || portfolio.data.orders != null)
+            ? `${portfolio.data.positions?.length ?? 0} 个持仓 · ${portfolio.data.orders?.length ?? 0} 笔开放订单`
+            : '全部持仓与开放订单（含手工）',
+        },
+      ]}
+      confirmPhrase="确认平仓"
+      confirmLabel="确认撤单并全部平仓"
+      pendingLabel="正在发送平仓指令..."
+      pending={emergency.isPending}
+      error={liquidateError}
+    />
   </>
 }
 

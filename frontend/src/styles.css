@@ -177,8 +177,34 @@ select option { background: #0a111d; }
 .row-actions { display:flex; align-items:center; gap:7px; white-space:nowrap; }
 .row-actions .button { min-height:34px; padding:6px 10px; }
 .current-user-tag { display:inline-block; margin-left:7px; color:var(--cyan); font-size:9px; font-weight:600; }
-.modal-backdrop { position:fixed; inset:0; z-index:50; display:grid; place-items:center; padding:20px; background:rgba(2,5,10,.78); backdrop-filter:blur(10px); }
-.modal-panel { width:min(460px,100%); border:1px solid var(--line-bright); border-radius:16px; background:var(--panel-strong); box-shadow:0 28px 90px rgba(0,0,0,.5); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 20px; background: rgba(2, 5, 10, .74); backdrop-filter: blur(8px); }
+.modal-panel { width: min(520px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line-bright); border-radius: 16px; background: #0f1622; box-shadow: 0 28px 90px rgba(0, 0, 0, .62); outline: none; }
+.modal-panel--sm { width: min(460px, 100%); }
+.modal-panel--md { width: min(520px, 100%); }
+.modal-panel--lg { width: min(640px, 100%); }
+.modal-panel--danger { border-color: rgba(255, 90, 101, .5); }
+.modal-panel--warning { border-color: rgba(242, 189, 92, .45); }
+.modal-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 22px 15px; border-bottom: 1px solid rgba(119, 150, 190, .14); }
+.modal-header-main { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.modal-header-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; margin-top: 1px; }
+.modal-header-copy { min-width: 0; }
+.modal-title { margin: 0; font-size: 16px; font-weight: 650; color: #fff; letter-spacing: -.01em; line-height: 1.35; }
+.modal-subtitle { margin: 4px 0 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.modal-header-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.modal-close { width: 28px; height: 28px; border: 0; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: transparent; color: var(--muted); transition: background .15s ease, color .15s ease; }
+.modal-close:hover:not(:disabled) { background: rgba(255, 255, 255, .06); color: var(--text); }
+.modal-close:disabled { opacity: .35; cursor: not-allowed; }
+.modal-body { padding: 18px 22px; display: grid; gap: 14px; overflow-y: auto; }
+.modal-footer { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 14px 22px; background: rgba(11, 17, 27, .82); border-top: 1px solid rgba(119, 150, 190, .14); }
+.modal-impact-box { margin: 0; font-size: 12.5px; line-height: 1.65; }
+.modal-scope-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.modal-scope-tile { padding: 10px 13px; border-radius: 12px; background: #0a1019; border: 1px solid rgba(119, 150, 190, .14); display: grid; gap: 4px; min-width: 0; }
+.modal-scope-label { font-size: 11px; color: var(--muted); }
+.modal-scope-value { font-size: 12.5px; font-weight: 600; color: #f1f5f9; overflow-wrap: anywhere; }
+.modal-phrase-field input:focus { border-color: rgba(255, 90, 101, .7); box-shadow: 0 0 0 3px rgba(255, 90, 101, .14); }
+.button-danger.modal-confirm-danger { background: #ff5a65; border-color: #ff5a65; color: #fff; }
+.button-danger.modal-confirm-danger:hover:not(:disabled) { background: #ff424f; border-color: #ff424f; }
+.button-danger.modal-confirm-danger:disabled { background: rgba(255, 90, 101, .7); border-color: transparent; color: #fff; opacity: .45; }
 
 .timeline { padding: 10px 20px 20px; }
 .timeline-item { display: grid; grid-template-columns: 10px minmax(0,1fr); gap: 12px; padding: 10px 0; }
@@ -320,9 +346,9 @@ select option { background: #0a111d; }
   .table-pagination { justify-content:space-between; }.table-pagination .button { flex:0 1 auto; }
 }
 
-.modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; background: rgba(0, 0, 0, .78); padding: 24px; }
-.risk-modal { width: min(100%, 650px); max-height: 90vh; overflow: auto; background: #0b1320; border: 1px solid #ff647c; border-radius: 16px; padding: 24px; display: grid; gap: 16px; box-shadow: 0 24px 80px #000a; }
-.risk-modal h2 { display: flex; align-items: center; gap: 10px; color: #ff647c; }
+@media (max-width: 540px) {
+  .modal-scope-grid { grid-template-columns: 1fr; }
+}
 
 /* Market center (TradingView-style workspace) */
 .page-container:has(.market-workspace) { max-width: none; padding: 14px 16px; }

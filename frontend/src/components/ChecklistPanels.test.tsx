@@ -49,18 +49,28 @@ describe('checklist 01: scoped circuit breaker', () => {
   it('requires an explicit confirmation before an account-level cancel', async () => {
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/engine') return Promise.resolve({ status: 'running', operational_status: 'running', reason: 'ok', broker: 'alpaca', paper: true, control_context: 'abc' })
+      if (path === '/api/portfolio') return Promise.resolve({ as_of: 'now', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], orders: [{ id: 'o1', parent_order_id: null, symbol: 'SPY', side: 'buy', type: 'limit', status: 'new', qty: 10, filled_qty: 0, limit_price: 500, stop_price: null, submitted_at: null, strategy_name: null }] })
       if (path === '/api/engine/cancel-orders') return Promise.resolve({ body: init?.body })
       return Promise.resolve([])
     })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
     show(<Trading />)
     const button = await screen.findByText('账户级紧急撤单')
     fireEvent.click(button)
+    expect(await screen.findByRole('dialog', { name: '确认账户级紧急撤单' })).toBeInTheDocument()
+    expect(screen.getAllByText('ALPACA 模拟账户').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText('1 笔开放订单（含保护单与手工单）')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(api.mock.calls.some(([path]) => path === '/api/engine/cancel-orders')).toBe(false)
+
     fireEvent.click(button)
-    await screen.findByText('账户级紧急撤单')
+    const confirmBtn = screen.getByRole('button', { name: '确认撤销全部开放订单' })
+    expect(confirmBtn).toBeDisabled()
+    fireEvent.change(screen.getByLabelText('请输入“确认撤单”以继续'), { target: { value: '确认撤单' } })
+    expect(confirmBtn).not.toBeDisabled()
+    fireEvent.click(confirmBtn)
+    await screen.findByText('暂停（撤销未成交入场单）')
     const call = api.mock.calls.find(([path]) => path === '/api/engine/cancel-orders')
-    expect(confirm).toHaveBeenCalledTimes(2)
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ confirm_account_scope: true, control_context: 'abc' })
     expect(screen.getByText('暂停（撤销未成交入场单）')).toBeInTheDocument()
   })
@@ -68,6 +78,7 @@ describe('checklist 01: scoped circuit breaker', () => {
   it('shows the real broker and rejects a dismissed account-wide liquidation', async () => {
     api.mockImplementation((path: string) => {
       if (path === '/api/engine') return Promise.resolve({ status: 'paused', paper: false, broker: 'ibkr', control_context: 'demo' })
+      if (path === '/api/portfolio') return Promise.resolve({ as_of: 'now', source: 'ibkr', paper: false, status: 'ok', errors: [], checks: [], positions: [{ symbol: 'AAPL', qty: 5, side: 'long', avg_entry_price: 200, current_price: 210, market_value: 1050, cost_basis: 1000, unrealized_pl: 50, unrealized_plpc: 5, change_today_pct: 1, owners: [], strategy_qty: 0, unattributed_qty: 5 }], orders: [] })
       if (path === '/api/risk-settings') return Promise.resolve({
         max_symbol_pct: 10, max_total_exposure_pct: 80, max_positions: 8, cash_sweep_symbol: 'SGOV',
         cash_sweep_enabled: false, cash_sweep_paused_until: null, cash_sweep_buffer_pct: 2,
@@ -77,11 +88,15 @@ describe('checklist 01: scoped circuit breaker', () => {
       if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '关闭' })
       return Promise.resolve([])
     })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show(<Risk />)
     expect(await screen.findByText(/IBKR 真实账户.*直接影响真实资金/)).toBeInTheDocument()
     fireEvent.click(screen.getByText('紧急撤单并全部平仓'))
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('IBKR 真实账户'))
+    expect(await screen.findByRole('dialog', { name: '确认紧急撤单并全部平仓' })).toBeInTheDocument()
+    expect(screen.getAllByText('IBKR 真实账户').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('1 个持仓 · 0 笔开放订单')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '确认撤单并全部平仓' })).toBeDisabled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(api.mock.calls.some(([path]) => path === '/api/engine/emergency-liquidate')).toBe(false)
     expect(screen.queryByText(/不涉及实盘资金/)).not.toBeInTheDocument()
   })

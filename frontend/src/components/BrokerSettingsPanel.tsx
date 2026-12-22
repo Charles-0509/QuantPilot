@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, PlugZap, ShieldCheck } from 'lucide-react'
 import { api } from '../api'
 import { Badge, Button, Card, Field } from './UI'
+import Modal from './Modal'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
 
 export type BrokerConfig = {
@@ -29,7 +30,6 @@ export default function BrokerSettingsPanel() {
   const [notice, setNotice] = useState('')
   const pendingTarget = useRef<BrokerConfig | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const dialog = useRef<HTMLElement>(null)
   useEffect(() => {
     if (config.data?.broker) setTarget(config.data)
   }, [config.data])
@@ -109,27 +109,51 @@ export default function BrokerSettingsPanel() {
       {notice && <div role="status" className="success-callout">{notice}</div>}
       <Button disabled={save.isPending || requestLive.isPending || Boolean(config.error)} onClick={submit}><ShieldCheck size={15} />{save.isPending ? '正在验证连接...' : '保存券商与账户'}</Button>
     </div>
-    {modalOpen && <div className="modal-backdrop" onKeyDown={(e) => {
-      if (e.key === 'Escape' && !save.isPending) resetConsent()
-      if (e.key === 'Tab') {
-        const items = dialog.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)')
-        if (!items?.length) return
-        const first = items[0], last = items[items.length - 1]
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+    <Modal
+      open={modalOpen}
+      onClose={resetConsent}
+      title="启用 IBKR 真实交易账户"
+      icon={<AlertTriangle size={20} color="#ff5a65" />}
+      headerRight={<Badge tone="danger">IBKR 真实账户</Badge>}
+      tone="danger"
+      size="lg"
+      dismissible={!save.isPending}
+      initialFocusRef={input}
+      footer={
+        <>
+          <Button type="button" variant="ghost" disabled={save.isPending} onClick={resetConsent}>取消</Button>
+          <Button
+            type="button"
+            variant="danger"
+            className="modal-confirm-danger"
+            disabled={confirmation !== '我同意并确认' || !challenge || save.isPending}
+            onClick={() => {
+              if (pendingTarget.current && challenge) {
+                save.mutate({ ...pendingTarget.current, confirmation_text: confirmation, challenge_token: challenge.challenge_token })
+              }
+            }}
+          >
+            {save.isPending ? '正在核验账户...' : '确认启用真实账户'}
+          </Button>
+        </>
       }
-    }}>
-      <section ref={dialog} className="risk-modal" role="dialog" aria-modal="true" aria-labelledby="live-risk-title">
-        <h2 id="live-risk-title"><AlertTriangle size={21} />启用 IBKR 真实交易账户</h2>
-        <p>目标账户：<strong>{pendingTarget.current?.ibkr_account_id}</strong></p>
-        <div className="danger-callout">{challenge?.disclaimer || '正在加载风险说明...'}</div>
-        <Field label="请输入“我同意并确认”"><input ref={input} aria-label="请输入我同意并确认" autoComplete="off" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} /></Field>
-        <p className="field-hint">本次确认仅用于上述账户和当前连接配置，切换模拟账户后不能复用。</p>
-        <div className="settings-actions"><Button variant="ghost" disabled={save.isPending} onClick={resetConsent}>取消</Button><Button variant="danger" disabled={confirmation !== '我同意并确认' || !challenge || save.isPending} onClick={() => {
-          if (pendingTarget.current && challenge) save.mutate({ ...pendingTarget.current, confirmation_text: confirmation, challenge_token: challenge.challenge_token })
-        }}>{save.isPending ? '正在核验账户...' : '确认启用真实账户'}</Button></div>
-      </section>
-    </div>}
+    >
+      <div className="modal-scope-grid">
+        <div className="modal-scope-tile">
+          <span className="modal-scope-label">目标账户</span>
+          <strong className="modal-scope-value">{pendingTarget.current?.ibkr_account_id}</strong>
+        </div>
+        <div className="modal-scope-tile">
+          <span className="modal-scope-label">交易模式</span>
+          <strong className="modal-scope-value">IBKR 真实资金交易</strong>
+        </div>
+      </div>
+      <div className="danger-callout modal-impact-box">{challenge?.disclaimer || '正在加载风险说明...'}</div>
+      <Field label="请输入“我同意并确认”">
+        <input ref={input} aria-label="请输入我同意并确认" autoComplete="off" disabled={save.isPending} value={confirmation} onChange={(e) => setConfirmation(e.target.value)} />
+      </Field>
+      <p className="field-hint">本次确认仅用于上述账户和当前连接配置，切换模拟账户后不能复用。</p>
+    </Modal>
   </Card>
   {config.data && <MarketDataSourcePanel broker={config.data.broker} configuredSource={config.data.market_data_source || 'alpaca'} />}
   </>

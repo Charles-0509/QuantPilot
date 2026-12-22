@@ -2,7 +2,7 @@ import { useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Save, Server, ShieldCheck, Trash2, UserRound, WifiOff } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
-import { Badge, Button, Callout, Card, Field, Loading, PageHeader, type CalloutVariant } from '../components/UI'
+import { Badge, Button, Callout, Card, Field, Loading, PageHeader, SubTabs, useUrlTab, type CalloutVariant } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { connectionPresentation, errorCategoryLabel, operationLabel } from '../status'
 import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
@@ -10,7 +10,11 @@ import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
 import AiSettingsPanel from '../components/AiSettingsPanel'
 import { useMarketDataInfo } from '../components/MarketDataSourcePanel'
 
+const SETTINGS_TABS = ['broker', 'ai', 'diagnostics', 'security'] as const
+type SettingsTab = (typeof SETTINGS_TABS)[number]
+
 export default function SettingsPage() {
+  const [activeTab, setActiveTab] = useUrlTab<SettingsTab>(SETTINGS_TABS, 'broker')
   const client = useQueryClient()
   const [apiKeyId, setApiKeyId] = useState('')
   const [apiSecretKey, setApiSecretKey] = useState('')
@@ -100,9 +104,20 @@ export default function SettingsPage() {
       description="选择Alpaca或IBKR。IBKR默认模拟盘，真实账户每次启用需要风险确认。密钥不会返回到浏览器。"
       actions={<Badge tone={connectionView.tone}>{connectionView.label}</Badge>}
     />
-    <BrokerSettingsPanel />
-    <AiSettingsPanel />
-    <div className="two-column">
+    <SubTabs
+      ariaLabel="设置分区"
+      value={activeTab}
+      onChange={setActiveTab}
+      tabs={[
+        { id: 'broker', label: '券商与行情' },
+        { id: 'ai', label: 'AI 助手' },
+        { id: 'diagnostics', label: '诊断与系统' },
+        { id: 'security', label: '账户安全' },
+      ]}
+    />
+
+    {activeTab === 'broker' && <>
+      <BrokerSettingsPanel />
       <Card>
         <div className="card-header"><div><h2>{status?.broker === 'ibkr' ? 'Alpaca 行情密钥' : 'Alpaca Paper 连接'}</h2><p>{status?.broker === 'ibkr' ? '只用于读取免费行情，不会在 Alpaca 下单；免费注册的 Paper 账户密钥即可' : '保存前会连接 Alpaca Paper 验证账户'}</p></div><ShieldCheck size={19} color="#3df6de" /></div>
         <form className="form-section" onSubmit={submit}>
@@ -123,6 +138,11 @@ export default function SettingsPage() {
           </div>
         </form>
       </Card>
+    </>}
+
+    {activeTab === 'ai' && <AiSettingsPanel />}
+
+    {activeTab === 'diagnostics' && <div className="stack">
       <Card>
         <div className="card-header"><div><h2>当前连接状态</h2><p>当前券商与交易环境</p></div>{connectionView.state === 'connected' ? <CheckCircle2 size={19} color={statusIconColor} /> : <WifiOff size={19} color={statusIconColor} />}</div>
         <div className="card-pad stack">
@@ -145,19 +165,20 @@ export default function SettingsPage() {
           </Callout>
         </div>
       </Card>
-    </div>
-    <Card style={{ marginTop: 16 } as any}>
-      <div className="card-header"><div><h2>服务器存储与系统边界</h2><p>连接凭据只在当前 QuantPilot 实例的数据目录内使用</p></div></div>
-      <div className="settings-security-grid">
-        <SecurityItem label="加密保存" value="券商密钥在本机加密存储，不会明文保存或回传浏览器" />
-        <SecurityItem label="账户隔离" value="每位用户独立使用自己的 Alpaca Paper 凭据或 IBKR 网关和账户" />
-        <SecurityItem label="变更保护" value="保存或移除配置后，引擎会暂停且不会自动恢复" />
-        <SecurityItem label="资产范围" value="美股 / ETF 做多；按策略开启的股票做空与买入期权；常规交易时段" />
-        <SecurityItem label="实时订阅" value="IEX 最多 30 个股票代码" />
-        <SecurityItem label="部署要求" value="保护 data/ 目录，运行自动交易的主机需保持开机联网" />
-      </div>
-    </Card>
-    <AccountSecurity />
+      <Card>
+        <div className="card-header"><div><h2>服务器存储与系统边界</h2><p>连接凭据只在当前 QuantPilot 实例的数据目录内使用</p></div></div>
+        <div className="settings-security-grid">
+          <SecurityItem label="加密保存" value="券商密钥在本机加密存储，不会明文保存或回传浏览器" />
+          <SecurityItem label="账户隔离" value="每位用户独立使用自己的 Alpaca Paper 凭据或 IBKR 网关和账户" />
+          <SecurityItem label="变更保护" value="保存或移除配置后，引擎会暂停且不会自动恢复" />
+          <SecurityItem label="资产范围" value="美股 / ETF 做多；按策略开启的股票做空与买入期权；常规交易时段" />
+          <SecurityItem label="实时订阅" value="IEX 最多 30 个股票代码" />
+          <SecurityItem label="部署要求" value="保护 data/ 目录，运行自动交易的主机需保持开机联网" />
+        </div>
+      </Card>
+    </div>}
+
+    {activeTab === 'security' && <AccountSecurity />}
     <ConfirmDialog
       open={removeModalOpen}
       onClose={() => { if (!remove.isPending) { setRemoveModalOpen(false); setRemoveError('') } }}
@@ -225,7 +246,7 @@ function AccountSecurity() {
     setLogoutAllOpen(true)
   }
 
-  return <Card style={{ marginTop: 16 } as any}>
+  return <Card>
     <div className="card-header"><div><h2>账户与会话安全</h2><p>登录会话凭证仅在服务器端以安全摘要保存，不会明文存储</p></div><UserRound size={19} color="#a775ff" /></div>
     <div className="two-column card-pad">
       <div className="stack">

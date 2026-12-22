@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Risk from './Risk'
 import { ToastProvider } from '../components/Toast'
@@ -29,22 +29,36 @@ const baseRisk = {
   cash_sweep_min_trade_usd: 1000,
 }
 
-function renderRisk() {
+function LocationSpy() {
+  const location = useLocation()
+  return <div data-testid="location-search">{location.search}</div>
+}
+
+function renderRisk(url = '/risk') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <ToastProvider>
-      <MemoryRouter>
-        <QueryClientProvider client={client}><Risk /></QueryClientProvider>
-      </MemoryRouter>
-    </ToastProvider>,
-  )
+  return {
+    client,
+    ...render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={[url]}>
+          <QueryClientProvider client={client}>
+            <Risk />
+            <LocationSpy />
+          </QueryClientProvider>
+        </MemoryRouter>
+      </ToastProvider>,
+    ),
+  }
 }
 
 describe('Risk page semantic callouts, toggle switch, and error display', () => {
   beforeEach(() => {
     api.mockReset()
   })
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
 
   it.each([
     ['ready', 'success-callout', '可执行'],
@@ -67,7 +81,7 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
       return Promise.resolve([])
     })
 
-    renderRisk()
+    renderRisk('/risk?tab=cash')
 
     const toggle = await screen.findByRole('switch', { name: '启用自动现金管理' })
     expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -91,30 +105,10 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
       return Promise.resolve([])
     })
 
-    renderRisk()
-    fireEvent.click(await screen.findByRole('button', { name: '保存风控与现金管理' }))
+    renderRisk('/risk')
+    fireEvent.click(await screen.findByRole('button', { name: '保存风控参数' }))
     await waitFor(() => expect(screen.getAllByText('风控参数超出允许范围').length).toBeGreaterThan(0))
     expect(screen.queryByText(/^Error:/)).not.toBeInTheDocument()
-  })
-})
-
-const dirtyBaseRisk = {
-  ...baseRisk,
-  max_symbol_pct: 20,
-  stale_data_seconds: 120,
-  cash_sweep_enabled: false,
-  cash_sweep_cooldown_minutes: 30,
-  cash_sweep_min_trade_usd: 500,
-}
-
-describe('Risk dirty-state protection and save feedback', () => {
-  beforeEach(() => {
-    api.mockReset()
-  })
-
-  afterEach(() => {
-    cleanup()
-    vi.restoreAllMocks()
   })
 
   it('preserves unsaved edits across background refetches and shows pending label + toast on save', async () => {
@@ -122,62 +116,80 @@ describe('Risk dirty-state protection and save feedback', () => {
     let resolveSave: ((value: unknown) => void) | undefined
 
     api.mockImplementation((path: string, init?: RequestInit) => {
-      if (path === '/api/engine') {
-        return Promise.resolve({ status: 'running', broker: 'alpaca', paper: true, control_context: 'ctx-1' })
-      }
-      if (path === '/api/portfolio') {
-        return Promise.resolve({ equity: 100000, cash: 50000, positions: [], open_orders: [] })
-      }
-      if (path === '/api/risk-settings' && !init) {
-        return Promise.resolve({ ...dirtyBaseRisk, max_symbol_pct: serverMaxSymbol })
-      }
+      if (path === '/api/engine') return Promise.resolve({ status: 'running', broker: 'alpaca', paper: true, control_context: 'ctx-1' })
+      if (path === '/api/portfolio') return Promise.resolve({ equity: 100000, cash: 50000, positions: [], open_orders: [] })
+      if (path === '/api/risk-settings' && !init) return Promise.resolve({ ...baseRisk, max_symbol_pct: serverMaxSymbol })
       if (path === '/api/risk-settings' && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body))
         serverMaxSymbol = body.max_symbol_pct
-        return new Promise((resolve) => {
-          resolveSave = resolve
-        })
+        return new Promise((resolve) => { resolveSave = resolve })
       }
-      if (path === '/api/cash-sweep/status') {
-        return Promise.resolve({ state: 'disabled', reason: '未启用', recent_orders: [] })
-      }
-      if (path.startsWith('/api/risk-actions')) {
-        return Promise.resolve([])
-      }
-      return Promise.resolve({})
+      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '未启用', recent_orders: [] })
+      return Promise.resolve([])
     })
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(
-      <ToastProvider>
-        <MemoryRouter>
-          <QueryClientProvider client={client}>
-            <Risk />
-          </QueryClientProvider>
-        </MemoryRouter>
-      </ToastProvider>,
-    )
-
+    const { client } = renderRisk('/risk')
     const input = await screen.findByLabelText('单只股票最大仓位 %')
     expect(input).toHaveValue(20)
 
-    // User edits the field
     fireEvent.change(input, { target: { value: '35' } })
     expect(input).toHaveValue(35)
 
-    // Background refetch returns different server data -> unsaved user value must remain intact
     serverMaxSymbol = 25
     await client.refetchQueries({ queryKey: ['risk-settings'] })
     expect(screen.getByLabelText('单只股票最大仓位 %')).toHaveValue(35)
 
-    // Click save -> pending label appears
-    fireEvent.click(screen.getByRole('button', { name: '保存风控与现金管理' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存风控参数' }))
     expect(await screen.findByRole('button', { name: '正在保存...' })).toBeDisabled()
 
-    // Complete save -> success toast appears
-    resolveSave?.({ ...dirtyBaseRisk, max_symbol_pct: 35 })
-    await waitFor(() => {
-      expect(screen.getByText('风控与现金管理设置已保存')).toBeInTheDocument()
+    resolveSave?.({ ...baseRisk, max_symbol_pct: 35 })
+    await waitFor(() => expect(screen.getAllByText('全局风控参数已保存').length).toBeGreaterThan(0))
+  })
+
+  it('hides cash management tab on IBKR accounts and falls back to limits if ?tab=cash is requested', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'paused', broker: 'ibkr', paper: true, control_context: 'ibkr-ctx' })
+      if (path === '/api/risk-settings') return Promise.resolve({ ...baseRisk, cash_sweep_enabled: false })
+      if (path === '/api/portfolio') return Promise.resolve({ as_of: '2026-12-21T00:00:00Z', source: 'ibkr', paper: true, status: 'ok', errors: [], checks: [] })
+      return Promise.resolve([])
     })
+
+    renderRisk('/risk?tab=cash')
+    expect(await screen.findByRole('heading', { name: '全局风险参数' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: '现金管理' })).not.toBeInTheDocument()
+  })
+
+  it('scopes global risk limit saves so unsaved cash sweep edits are never submitted', async () => {
+    let serverSettings = { ...baseRisk, cash_sweep_enabled: false }
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/engine') return Promise.resolve({ status: 'paused', broker: 'alpaca', paper: true, control_context: 'alpaca-ctx' })
+      if (path === '/api/risk-settings' && !init) return Promise.resolve(serverSettings)
+      if (path === '/api/risk-settings' && init?.method === 'PUT') {
+        serverSettings = JSON.parse(String(init.body))
+        return Promise.resolve(serverSettings)
+      }
+      if (path === '/api/cash-sweep/status') return Promise.resolve({ state: 'disabled', reason: '未启用', until: null, last_rotation_at: null, min_trade_usd: 500 })
+      if (path === '/api/portfolio') return Promise.resolve({ as_of: '2026-12-21T00:00:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [] })
+      return Promise.resolve([])
+    })
+
+    renderRisk('/risk')
+    fireEvent.click(await screen.findByRole('tab', { name: '现金管理' }))
+    expect(screen.getByTestId('location-search').textContent).toBe('?tab=cash')
+
+    const toggle = await screen.findByRole('switch', { name: '启用自动现金管理' })
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+    fireEvent.click(screen.getByRole('tab', { name: '全局风控' }))
+    expect(screen.getByTestId('location-search').textContent).toBe('?tab=limits')
+    fireEvent.change(screen.getByLabelText('单只股票最大仓位 %'), { target: { value: '15' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存风控参数' }))
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith('/api/risk-settings', expect.objectContaining({ method: 'PUT' })))
+    const putCall = api.mock.calls.find(([path, init]) => path === '/api/risk-settings' && init?.method === 'PUT')
+    const submitted = JSON.parse(String(putCall?.[1]?.body))
+    expect(submitted.max_symbol_pct).toBe(15)
+    expect(submitted.cash_sweep_enabled).toBe(false)
   })
 })

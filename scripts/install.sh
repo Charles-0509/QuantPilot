@@ -10,6 +10,7 @@ REPO_SLUG="Charles-0509/QuantPilot"
 IMAGE="ghcr.io/charles-0509/quantpilot:latest"
 INSTALL_REF="${QUANTPILOT_INSTALL_REF:-v1.5.0}"
 MARKER_FILE=".quantpilot-install"
+DATA_OWNER="10001:10001"
 
 die() {
     echo "Error: $*" >&2
@@ -299,6 +300,9 @@ install_or_repair() {
 
     mkdir -p "$directory/data"
     chmod 0750 "$directory" "$directory/data"
+    if [[ $EUID -eq 0 || "${QUANTPILOT_FORCE_CHOWN:-0}" == "1" ]]; then
+        chown -R "$DATA_OWNER" "$directory/data"
+    fi
     write_default_env "$directory"
     write_compose "$directory" "$port"
     printf 'managed-by=quan\n' > "$directory/$MARKER_FILE"

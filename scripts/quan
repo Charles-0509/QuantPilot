@@ -41,6 +41,7 @@ IMAGE="${IMAGE:-ghcr.io/charles-0509/quantpilot:latest}"
 QUAN_BIN_PATH="${QUAN_BIN_PATH:-/usr/local/bin/quan}"
 HEALTH_URL="http://127.0.0.1:${QUANTPILOT_PORT}/api/health"
 GITHUB_API="https://api.github.com/repos/${REPO_SLUG}/tags?per_page=100"
+DATA_OWNER="10001:10001"
 
 if [[ $EUID -eq 0 ]]; then
     SUDO=()
@@ -182,6 +183,13 @@ do_update() {
     fi
 }
 
+ensure_data_ownership() {
+    local data_dir="$QUANTPILOT_DIR/data"
+    if [[ -d "$data_dir" ]]; then
+        "${SUDO[@]}" chown -R "$DATA_OWNER" "$data_dir"
+    fi
+}
+
 do_upgrade() {
     local latest previous_image_id
     check_installation
@@ -189,6 +197,7 @@ do_upgrade() {
     previous_image_id="$("${SUDO[@]}" docker inspect -f '{{.Image}}' quantpilot 2>/dev/null || true)"
     echo "$(message "正在将 QuantPilot 升级到 ${latest}……" "Upgrading QuantPilot to ${latest}...")"
     compose pull
+    ensure_data_ownership
     compose up -d --remove-orphans
     wait_for_health "$latest"
     if update_self "$latest"; then

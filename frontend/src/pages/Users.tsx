@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck, UserCog, UserPlus } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
@@ -13,6 +13,18 @@ export default function Users() {
   const [resetUser, setResetUser] = useState<AuthUser | null>(null)
   const [resetPassword, setResetPassword] = useState('')
   const [error, setError] = useState('')
+  const resetDialogRef = useRef<HTMLElement>(null)
+  const resetInputRef = useRef<HTMLInputElement>(null)
+  const resetTriggerRef = useRef<HTMLElement | null>(null)
+
+  useEffect(() => {
+    if (resetUser) {
+      resetInputRef.current?.focus()
+    } else if (resetTriggerRef.current) {
+      resetTriggerRef.current.focus()
+      resetTriggerRef.current = null
+    }
+  }, [resetUser])
   const me = useQuery({ queryKey: ['auth-me'], queryFn: () => api<AuthUser>('/api/auth/me') })
   const users = useQuery({
     queryKey: ['users'],
@@ -92,12 +104,30 @@ export default function Users() {
             <td><Badge tone={user.alpaca_configured ? 'success' : 'warning'}>{user.alpaca_configured ? '已配置' : '待配置'}</Badge></td>
             <td><Badge tone={user.is_active ? 'success' : 'danger'}>{user.is_active ? '启用' : '停用'}</Badge></td>
             <td>{formatTime(user.last_login_at)}</td>
-            <td><div className="row-actions"><Button variant="ghost" disabled={user.id === me.data?.id} onClick={() => { setResetUser(user); setResetPassword(''); setError('') }}><KeyRound size={14} />重置密码</Button><Button variant={user.is_active ? 'danger' : 'secondary'} disabled={user.id === me.data?.id || update.isPending} onClick={() => update.mutate({ id: user.id, body: { is_active: !user.is_active } })}>{user.is_active ? '停用' : '启用'}</Button></div></td>
+            <td><div className="row-actions"><Button type="button" variant="ghost" disabled={user.id === me.data?.id} onClick={(event) => { resetTriggerRef.current = event.currentTarget; setResetUser(user); setResetPassword(''); setError('') }}><KeyRound size={14} />重置密码</Button><Button type="button" variant={user.is_active ? 'danger' : 'secondary'} disabled={user.id === me.data?.id || update.isPending} onClick={() => update.mutate({ id: user.id, body: { is_active: !user.is_active } })}>{user.is_active ? '停用' : '启用'}</Button></div></td>
           </tr>)}
         </tbody></table></div>
       </Card>
     </div>
-    {resetUser && <div className="modal-backdrop" role="presentation" onMouseDown={() => setResetUser(null)}><section className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="reset-title" onMouseDown={(event) => event.stopPropagation()}><div className="card-header"><div><h2 id="reset-title">重置 {resetUser.username} 的密码</h2><p>保存后会立即注销该用户的全部会话</p></div><KeyRound size={19} color="#f2bd5c" /></div><form className="form-section" onSubmit={submitReset}><Field label="新密码" hint="至少12位"><input aria-label="重置后的密码" type="password" autoFocus autoComplete="new-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></Field>{error && <div className="form-error" role="alert">{error}</div>}<div className="settings-actions"><Button type="submit" disabled={reset.isPending}>确认重置</Button><Button type="button" variant="ghost" onClick={() => setResetUser(null)}>取消</Button></div></form></section></div>}
+    {resetUser && <div className="modal-backdrop" role="presentation" onMouseDown={() => { if (!reset.isPending) setResetUser(null) }} onKeyDown={(event) => {
+      if (event.key === 'Escape' && !reset.isPending) {
+        event.preventDefault()
+        setResetUser(null)
+      }
+      if (event.key === 'Tab') {
+        const items = resetDialogRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled), [tabindex]:not([tabindex="-1"])')
+        if (!items?.length) return
+        const first = items[0]
+        const last = items[items.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
+    }}><section ref={resetDialogRef} className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="reset-title" onMouseDown={(event) => event.stopPropagation()}><div className="card-header"><div><h2 id="reset-title">重置 {resetUser.username} 的密码</h2><p>保存后会立即注销该用户的全部会话</p></div><KeyRound size={19} color="#f2bd5c" /></div><form className="form-section" onSubmit={submitReset}><Field label="新密码" hint="至少12位"><input ref={resetInputRef} aria-label="重置后的密码" type="password" autoFocus autoComplete="new-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></Field>{error && <div className="form-error" role="alert">{error}</div>}<div className="settings-actions"><Button type="submit" disabled={reset.isPending}>确认重置</Button><Button type="button" variant="ghost" disabled={reset.isPending} onClick={() => setResetUser(null)}>取消</Button></div></form></section></div>}
   </>
 }
 

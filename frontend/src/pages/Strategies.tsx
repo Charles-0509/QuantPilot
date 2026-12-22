@@ -203,7 +203,10 @@ function StrategyCard({
             </Button>
             {!strategy.enabled && (
               <Button
+                type="button"
                 variant="ghost"
+                aria-label={`删除策略 ${strategy.name}`}
+                title={`删除策略 ${strategy.name}`}
                 style={{ color: '#ff647c' }}
                 onClick={() => {
                   if (window.confirm(`确定要删除策略“${strategy.name}”吗？`)) {

@@ -37,11 +37,11 @@ function GroupEditor({ value, onChange, depth, onRemove }: { value: ConditionGro
   return <div className={`condition-group ${depth ? 'nested' : ''}`}>
     <div className="condition-group-header">
       <div className="condition-group-actions"><Braces size={15} color="#a775ff" /><select value={value.op} onChange={(e) => onChange({ ...value, op: e.target.value as 'AND' | 'OR' })}><option value="AND">全部满足 AND</option><option value="OR">任一满足 OR</option></select>
-        <button className={`badge ${value.negate ? 'badge-warning' : 'badge-neutral'}`} onClick={() => onChange({ ...value, negate: !value.negate })}>{value.negate ? '已取反 NOT' : '取反'}</button></div>
+        <button type="button" aria-pressed={value.negate} className={`badge ${value.negate ? 'badge-warning' : 'badge-neutral'}`} onClick={() => onChange({ ...value, negate: !value.negate })}>{value.negate ? '已取反 NOT' : '取反'}</button></div>
       <div className="condition-group-actions">
         <Button type="button" variant="ghost" onClick={() => onChange({ ...value, children: [...value.children, defaultCondition()] })}><Plus size={13} />条件</Button>
         {depth < 3 && <Button type="button" variant="ghost" onClick={() => onChange({ ...value, children: [...value.children, { type: 'group', op: 'AND', negate: false, children: [defaultCondition()] }] })}><GitBranchPlus size={13} />分组</Button>}
-        {onRemove && <Button type="button" variant="danger" className="icon-button" onClick={onRemove}><Trash2 size={14} /></Button>}
+        {onRemove && <Button type="button" variant="danger" className="icon-button" aria-label="删除条件分组" title="删除条件分组" onClick={onRemove}><Trash2 size={14} /></Button>}
       </div>
     </div>
     {value.children.length === 0 && <div className="warning-callout">这个分组没有条件，因此永远不会触发。</div>}
@@ -56,7 +56,7 @@ function ConditionEditor({ value, onChange, onRemove }: { value: Condition; onCh
     <OperandEditor value={value.left} onChange={(left) => onChange({ ...value, left })} />
     <Field label="比较关系"><select value={value.operator} onChange={(e) => onChange({ ...value, operator: e.target.value as Condition['operator'] })}>{operators.map((operator) => <option key={operator} value={operator}>{operatorLabel(operator)}</option>)}</select></Field>
     <OperandEditor value={value.right} onChange={(right) => onChange({ ...value, right })} />
-    <Button type="button" variant="danger" className="icon-button" onClick={onRemove}><Trash2 size={14} /></Button>
+    <Button type="button" variant="danger" className="icon-button" aria-label="删除条件" title="删除条件" onClick={onRemove}><Trash2 size={14} /></Button>
     <div style={{ gridColumn: '1 / -1' }}><input value={value.label || ''} placeholder="条件说明，例如：价格突破20周期高点" onChange={(e) => onChange({ ...value, label: e.target.value })} /></div>
   </div>
 }

@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WsStatusContext, type WsConnectionState } from '../components/Shell'
 import Dashboard from './Dashboard'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -11,9 +12,15 @@ vi.mock('../api', () => ({
   number: (value: unknown) => String(value),
 }))
 
-function renderPage() {
+function renderPage(wsStatus: WsConnectionState = 'connected') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><Dashboard /></QueryClientProvider>)
+  return render(
+    <QueryClientProvider client={client}>
+      <WsStatusContext.Provider value={wsStatus}>
+        <Dashboard />
+      </WsStatusContext.Provider>
+    </QueryClientProvider>,
+  )
 }
 
 describe('Dashboard connection degradation', () => {
@@ -114,5 +121,49 @@ describe('Dashboard snapshot consistency', () => {
     expect(screen.queryByText(/7,041,418\.00/)).toBeInTheDocument()
     expect(screen.queryByText('US$7041418.00')).not.toBeInTheDocument()
     expect(screen.getByText('持仓数据暂不可用')).toBeInTheDocument()
+  })
+})
+
+describe('Dashboard live event stream badge', () => {
+  afterEach(cleanup)
+
+  const baseDashboard = {
+    connection: { configured: true, connected: true, state: 'connected', paper: true, feed: 'iex', message: '正常' },
+    account: { equity: '100000', last_equity: '100000', buying_power: '200000' },
+    positions: [],
+    orders: [],
+    clock: { is_open: false },
+    portfolio: {
+      as_of: '2026-07-15T01:05:00Z', source: 'alpaca', paper: true, status: 'ok', errors: [], checks: [], market_open: false,
+      account: { equity: 100000, last_equity: 100000, cash: 100000, buying_power: 200000, market_value: 0, day_change: 0, day_change_pct: 0, exposure_pct: 0, trading_blocked: false },
+      positions: [], orders: [],
+    },
+    engine: { status: 'paused', operational_status: 'paused', accepting_new_orders: false, reason: '用户暂停', last_heartbeat: null },
+    events: [],
+    signals: [],
+  }
+
+  it('shows LIVE only when WebSocket is connected', async () => {
+    api.mockResolvedValue(baseDashboard)
+    renderPage('connected')
+    expect(await screen.findByText('LIVE')).toBeInTheDocument()
+    expect(screen.queryByText('重连中')).not.toBeInTheDocument()
+    expect(screen.queryByText('离线')).not.toBeInTheDocument()
+  })
+
+  it('shows a muted reconnecting badge when WebSocket is reconnecting', async () => {
+    api.mockResolvedValue(baseDashboard)
+    renderPage('reconnecting')
+    const badge = await screen.findByText('重连中')
+    expect(badge).toHaveClass('system-pulse-reconnecting')
+    expect(screen.queryByText('LIVE')).not.toBeInTheDocument()
+  })
+
+  it('shows a muted offline badge when WebSocket is disconnected', async () => {
+    api.mockResolvedValue(baseDashboard)
+    renderPage('disconnected')
+    const badge = await screen.findByText('离线')
+    expect(badge).toHaveClass('system-pulse-offline')
+    expect(screen.queryByText('LIVE')).not.toBeInTheDocument()
   })
 })

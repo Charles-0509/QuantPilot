@@ -68,13 +68,12 @@ export default function Risk() {
                 checked={form.cash_sweep_enabled}
                 disabled={!supportsSweep && !form.cash_sweep_enabled}
                 onChange={(e) => setForm({ ...form, cash_sweep_enabled: e.target.checked })}
-                style={{ width: 18, height: 18 }}
               />
               <span style={{ fontWeight: 600, color: form.cash_sweep_enabled ? '#42e6a4' : '#94a3b8' }}>
                 {form.cash_sweep_enabled ? '启用自动现金管理' : '关闭自动现金管理'}
               </span>
             </label>
-            <div className="form-grid">
+            <div className="form-grid-responsive">
               <Field label="现金管理标的 (默认 SGOV)">
                 <input
                   type="text"

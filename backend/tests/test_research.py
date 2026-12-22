@@ -181,3 +181,125 @@ def test_loss_concentration_does_not_pick_the_best_year_or_include_profitable_tr
     assert "BBB" in data["answers"]["single_symbol"]["detail"]
     assert "2025" in data["answers"]["single_year"]["detail"]
     assert "80.0%" in data["answers"]["single_year"]["detail"]
+
+
+def test_list_get_and_artifact_defer_unused_json_columns_and_count_trials_in_sql(auth_app, monkeypatch) -> None:  # noqa: F811
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import event, text
+    from app.models import ResearchArtifact, ResearchStudy
+
+    app, sessions = auth_app
+    monkeypatch.setattr(api_module, "SessionLocal", sessions)
+    app.dependency_overrides[api_module.get_alpaca] = lambda: Broker()
+
+    with TestClient(app) as test_client:
+        setup(test_client)
+        now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        sample_trial = {
+            "id": "t1", "label": "原始参数", "kind": "base", "definition": DEFINITION,
+            "definition_hash": "h1", "dataset_sha256": "d1", "metrics": {"total_return_pct": 1.0},
+        }
+        with sessions() as db:
+            db.add(Strategy(id="s", owner_user_id=1, name="均线", definition=DEFINITION, version=4))
+            db.add_all([
+                ResearchStudy(
+                    id="study-null", user_id=1, strategy_id="s", strategy_version=4, status="preparing",
+                    train_start=now, train_end=now, oos_end=now, parameters={"p": 0},
+                    base_definition=DEFINITION, trials=[], frozen_definition=DEFINITION, report={"ok": True},
+                    created_at=now, updated_at=now,
+                ),
+                ResearchStudy(
+                    id="study-zero", user_id=1, strategy_id="s", strategy_version=4, status="preparing",
+                    train_start=now, train_end=now, oos_end=now, parameters={"p": 1},
+                    base_definition=DEFINITION, trials=[], frozen_definition=DEFINITION, report={"ok": True},
+                    created_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1),
+                ),
+                ResearchStudy(
+                    id="study-one", user_id=1, strategy_id="s", strategy_version=4, status="exploring",
+                    train_start=now, train_end=now, oos_end=now, parameters={"base_trial_id": "t1"},
+                    base_definition=DEFINITION, trials=[sample_trial],
+                    frozen_definition=DEFINITION, report={"ok": True},
+                    created_at=now + timedelta(seconds=2), updated_at=now + timedelta(seconds=2),
+                ),
+                ResearchStudy(
+                    id="study-many", user_id=1, strategy_id="s", strategy_version=4, status="evaluated",
+                    train_start=now, train_end=now, oos_end=now, parameters={"base_trial_id": "t1"},
+                    base_definition=DEFINITION,
+                    trials=[sample_trial, {**sample_trial, "id": "t2"}, {**sample_trial, "id": "t3"}],
+                    frozen_trial_id="t1", frozen_definition=DEFINITION, report={"summary": "ok"},
+                    created_at=now + timedelta(seconds=3), updated_at=now + timedelta(seconds=3),
+                ),
+            ])
+            db.add(ResearchArtifact(study_id="study-many", content=b"gz-bytes"))
+            db.commit()
+            db.execute(text("UPDATE research_studies SET trials = 'null' WHERE id = 'study-null'"))
+            db.commit()
+            engine = db.get_bind()
+
+        executed_sql: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _executemany):
+            executed_sql.append(statement)
+
+        event.listen(engine, "before_cursor_execute", capture_sql)
+        try:
+            # 1. GET /api/research/studies: defers all 4 JSON blobs, computes trial_count in SQL, zero lazy loads.
+            executed_sql.clear()
+            list_res = test_client.get("/api/research/studies")
+            assert list_res.status_code == 200
+            items = list_res.json()
+            assert [item["id"] for item in items] == ["study-many", "study-one", "study-zero", "study-null"]
+            assert [item["trial_count"] for item in items] == [3, 1, 0, 0]
+            assert all(isinstance(item["trial_count"], int) for item in items)
+            expected_summary_keys = {
+                "id", "strategy_id", "strategy_version", "status", "train_start", "train_end",
+                "oos_end", "parameters", "trial_count", "frozen_trial_id", "frozen_at",
+                "error", "created_at", "updated_at",
+            }
+            assert all(set(item.keys()) == expected_summary_keys for item in items)
+
+            study_queries = [sql for sql in executed_sql if "research_studies" in sql]
+            assert len(study_queries) == 1, f"Expected single query without lazy loads, got: {study_queries}"
+            list_sql = study_queries[0]
+            select_clause = list_sql.split("FROM")[0]
+            assert "json_array_length" in select_clause.lower()
+            assert "base_definition" not in select_clause
+            assert "frozen_definition" not in select_clause
+            assert "report" not in select_clause
+            # Ensure research_studies.trials only appears inside json_array_length(...), never as a raw projected column.
+            stripped_select = select_clause.lower().replace("json_array_length(research_studies.trials)", "")
+            assert "trials" not in stripped_select
+
+            # 2. GET /api/research/studies/{study_id}: defers base_definition and frozen_definition.
+            executed_sql.clear()
+            detail_res = test_client.get("/api/research/studies/study-many")
+            assert detail_res.status_code == 200
+            detail = detail_res.json()
+            assert detail["id"] == "study-many"
+            assert detail["trial_count"] == 3
+            assert len(detail["trials"]) == 3
+            assert all("definition" not in trial for trial in detail["trials"])
+            assert detail["report"] == {"summary": "ok"}
+
+            detail_queries = [sql for sql in executed_sql if "research_studies" in sql]
+            assert len(detail_queries) == 1, f"Expected single query without lazy loads, got: {detail_queries}"
+            detail_select = detail_queries[0].split("FROM")[0]
+            assert "base_definition" not in detail_select
+            assert "frozen_definition" not in detail_select
+            assert "trials" in detail_select
+            assert "report" in detail_select
+
+            # 3. GET /api/research/studies/{study_id}/artifact: defers all 4 JSON blobs on ownership check.
+            executed_sql.clear()
+            artifact_res = test_client.get("/api/research/studies/study-many/artifact")
+            assert artifact_res.status_code == 200
+            assert artifact_res.content == b"gz-bytes"
+
+            artifact_study_queries = [sql for sql in executed_sql if "research_studies" in sql]
+            assert len(artifact_study_queries) == 1
+            artifact_select = artifact_study_queries[0].split("FROM")[0]
+            for col in ("base_definition", "trials", "frozen_definition", "report"):
+                assert col not in artifact_select
+        finally:
+            event.remove(engine, "before_cursor_execute", capture_sql)
+

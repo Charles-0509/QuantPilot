@@ -1,8 +1,9 @@
-import { useState, type SubmitEvent } from 'react'
+import { useRef, useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck, UserCog, UserPlus } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
 import { Badge, Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import Modal from '../components/Modal'
 import type { AuthUser } from '../types'
 
 export default function Users() {
@@ -13,6 +14,7 @@ export default function Users() {
   const [resetUser, setResetUser] = useState<AuthUser | null>(null)
   const [resetPassword, setResetPassword] = useState('')
   const [error, setError] = useState('')
+  const resetInputRef = useRef<HTMLInputElement>(null)
   const me = useQuery({ queryKey: ['auth-me'], queryFn: () => api<AuthUser>('/api/auth/me') })
   const users = useQuery({
     queryKey: ['users'],
@@ -97,7 +99,35 @@ export default function Users() {
         </tbody></table></div>
       </Card>
     </div>
-    {resetUser && <div className="modal-backdrop" role="presentation" onMouseDown={() => setResetUser(null)}><section className="modal-panel" role="dialog" aria-modal="true" aria-labelledby="reset-title" onMouseDown={(event) => event.stopPropagation()}><div className="card-header"><div><h2 id="reset-title">重置 {resetUser.username} 的密码</h2><p>保存后会立即注销该用户的全部会话</p></div><KeyRound size={19} color="#f2bd5c" /></div><form className="form-section" onSubmit={submitReset}><Field label="新密码" hint="至少12位"><input aria-label="重置后的密码" type="password" autoFocus autoComplete="new-password" value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></Field>{error && <div className="form-error" role="alert">{error}</div>}<div className="settings-actions"><Button type="submit" disabled={reset.isPending}>确认重置</Button><Button type="button" variant="ghost" onClick={() => setResetUser(null)}>取消</Button></div></form></section></div>}
+    <Modal
+      open={Boolean(resetUser)}
+      onClose={() => { if (!reset.isPending) { setResetUser(null); setResetPassword(''); setError('') } }}
+      title={resetUser ? `重置 ${resetUser.username} 的密码` : ''}
+      subtitle="保存后会立即注销该用户的全部会话"
+      icon={<KeyRound size={19} color="#f2bd5c" />}
+      size="sm"
+      dismissible={!reset.isPending}
+      initialFocusRef={resetInputRef}
+    >
+      <form className="stack" onSubmit={submitReset}>
+        <Field label="新密码" hint="至少12位">
+          <input
+            ref={resetInputRef}
+            aria-label="重置后的密码"
+            type="password"
+            autoComplete="new-password"
+            disabled={reset.isPending}
+            value={resetPassword}
+            onChange={(event) => setResetPassword(event.target.value)}
+          />
+        </Field>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <div className="settings-actions" style={{ justifyContent: 'flex-end' }}>
+          <Button type="button" variant="ghost" disabled={reset.isPending} onClick={() => { setResetUser(null); setResetPassword(''); setError('') }}>取消</Button>
+          <Button type="submit" disabled={reset.isPending}>{reset.isPending ? '正在重置...' : '确认重置'}</Button>
+        </div>
+      </form>
+    </Modal>
   </>
 }
 

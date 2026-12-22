@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react'
+import { forwardRef, type ButtonHTMLAttributes, type HTMLAttributes, type PropsWithChildren, type ReactNode } from 'react'
 import { AlertTriangle, LoaderCircle, TrendingDown, TrendingUp } from 'lucide-react'
 
 export function Card({ children, className = '', ...props }: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
@@ -35,20 +35,18 @@ export function Badge({
   return <span className={`badge badge-${tone}`}>{children}</span>
 }
 
-export function Button({
-  children,
-  variant = 'primary',
-  className = '',
-  ...props
-}: PropsWithChildren<
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' }
->) {
+export const Button = forwardRef<
+  HTMLButtonElement,
+  PropsWithChildren<
+    ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' }
+  >
+>(function Button({ children, variant = 'primary', className = '', ...props }, ref) {
   return (
-    <button className={`button button-${variant} ${className}`} {...props}>
+    <button ref={ref} className={`button button-${variant} ${className}`} {...props}>
       {children}
     </button>
   )
-}
+})
 
 export function StatCard({
   label,

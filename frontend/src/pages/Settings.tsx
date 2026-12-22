@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Save, Server, ShieldCheck, Trash2, UserRound, WifiOff } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
 import { Badge, Button, Callout, Card, Field, Loading, PageHeader, type CalloutVariant } from '../components/UI'
+import ConfirmDialog from '../components/ConfirmDialog'
 import { connectionPresentation, errorCategoryLabel, operationLabel } from '../status'
 import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
 import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
@@ -16,6 +17,8 @@ export default function SettingsPage() {
   const [showSecret, setShowSecret] = useState(false)
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
+  const [removeModalOpen, setRemoveModalOpen] = useState(false)
+  const [removeError, setRemoveError] = useState('')
   const connection = useQuery({ queryKey: ['connection'], queryFn: () => api<ConnectionStatus>('/api/connection'), refetchInterval: 15000 })
   const config = useQuery({ queryKey: ['connection-config'], queryFn: () => api<ConnectionConfig>('/api/connection/config') })
   const marketData = useMarketDataInfo()
@@ -50,10 +53,16 @@ export default function SettingsPage() {
       setApiKeyId('')
       setApiSecretKey('')
       setFormError('')
+      setRemoveError('')
+      setRemoveModalOpen(false)
       setNotice('当前账户的网页 Alpaca 配置已移除，交易引擎保持暂停。')
       refresh()
     },
-    onError: () => setFormError('移除网页配置失败，请稍后重试'),
+    onError: (error: Error) => {
+      const msg = error instanceof ApiError ? error.message : '移除网页配置失败，请稍后重试'
+      setRemoveError(msg)
+      setFormError(msg)
+    },
   })
 
   if (connection.isLoading || config.isLoading) return <Loading label="正在读取本机连接配置" />
@@ -80,10 +89,8 @@ export default function SettingsPage() {
     save.mutate()
   }
   const removeWebConfig = () => {
-    if (window.confirm(status?.broker === 'ibkr' ? '移除 Alpaca 行情密钥？行情将改用 IBKR。' : '移除当前账户保存的 Alpaca Paper 密钥并暂停交易引擎？')) {
-      setNotice('')
-      remove.mutate()
-    }
+    setRemoveError('')
+    setRemoveModalOpen(true)
   }
 
   return <>
@@ -151,6 +158,27 @@ export default function SettingsPage() {
       </div>
     </Card>
     <AccountSecurity />
+    <ConfirmDialog
+      open={removeModalOpen}
+      onClose={() => { if (!remove.isPending) { setRemoveModalOpen(false); setRemoveError('') } }}
+      onConfirm={() => {
+        setNotice('')
+        setRemoveError('')
+        remove.mutate()
+      }}
+      tier="standard"
+      tone="danger"
+      title={status?.broker === 'ibkr' ? '确认移除 Alpaca 行情密钥' : '确认移除 Alpaca 网页配置'}
+      description={
+        status?.broker === 'ibkr'
+          ? '移除 Alpaca 行情密钥后，行情数据源将改用 IBKR。确认移除吗？'
+          : '移除当前账户保存的 Alpaca Paper 密钥后，交易引擎将保持暂停，直到重新配置密钥。确认移除吗？'
+      }
+      confirmLabel="确认移除"
+      pendingLabel="正在移除..."
+      pending={remove.isPending}
+      error={removeError}
+    />
   </>
 }
 
@@ -159,6 +187,8 @@ function AccountSecurity() {
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [error, setError] = useState('')
+  const [logoutAllOpen, setLogoutAllOpen] = useState(false)
+  const [logoutAllError, setLogoutAllError] = useState('')
   const me = useQuery({ queryKey: ['auth-me'], queryFn: () => api<AuthUser>('/api/auth/me') })
   const changePassword = useMutation({
     mutationFn: () => api<void>('/api/auth/change-password', {
@@ -171,7 +201,11 @@ function AccountSecurity() {
   const logoutAll = useMutation({
     mutationFn: () => api<void>('/api/auth/logout-all', { method: 'POST' }),
     onSuccess: () => window.location.reload(),
-    onError: () => setError('注销会话失败，请稍后重试'),
+    onError: (requestError: Error) => {
+      const msg = requestError instanceof ApiError ? requestError.message : '注销会话失败，请稍后重试'
+      setLogoutAllError(msg)
+      setError(msg)
+    },
   })
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -187,7 +221,8 @@ function AccountSecurity() {
     changePassword.mutate()
   }
   const revokeAll = () => {
-    if (window.confirm('注销包括当前浏览器在内的全部登录会话？')) logoutAll.mutate()
+    setLogoutAllError('')
+    setLogoutAllOpen(true)
   }
 
   return <Card style={{ marginTop: 16 } as any}>
@@ -207,6 +242,22 @@ function AccountSecurity() {
         <Button type="submit" disabled={changePassword.isPending}><KeyRound size={15} />{changePassword.isPending ? '正在更新...' : '修改密码并注销会话'}</Button>
       </form>
     </div>
+    <ConfirmDialog
+      open={logoutAllOpen}
+      onClose={() => { if (!logoutAll.isPending) { setLogoutAllOpen(false); setLogoutAllError('') } }}
+      onConfirm={() => {
+        setLogoutAllError('')
+        logoutAll.mutate()
+      }}
+      tier="standard"
+      tone="danger"
+      title="确认退出所有设备"
+      description="此操作将立即注销包括当前浏览器在内的全部登录会话，所有设备都需要重新输入密码登录。确认继续吗？"
+      confirmLabel="确认退出全部会话"
+      pendingLabel="正在注销..."
+      pending={logoutAll.isPending}
+      error={logoutAllError}
+    />
   </Card>
 }
 

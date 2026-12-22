@@ -43,10 +43,12 @@ describe('WatchlistPanel', () => {
   })
 
   it('asks before deleting a group and says where its symbols go', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     show()
     fireEvent.click(screen.getByLabelText('删除ETF'))
-    expect(confirm).toHaveBeenCalledWith('删除分组“ETF”，其中 2 只股票会移到“股票”？')
+    expect(screen.getByRole('dialog', { name: '确认删除自选分组' })).toBeInTheDocument()
+    expect(screen.getByText('删除分组“ETF”后，其中 2 只股票会移到“股票”。确认删除吗？')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(api).not.toHaveBeenCalled()
   })
 

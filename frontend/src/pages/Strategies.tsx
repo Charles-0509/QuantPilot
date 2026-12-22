@@ -6,6 +6,7 @@ import { api } from '../api'
 import { timeframeLabel } from '../labels'
 import type { Strategy } from '../types'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
+import ConfirmDialog from '../components/ConfirmDialog'
 import { TRADE_KIND_LABEL, tradeKind } from '../components/InstrumentPanel'
 
 const PRESET_GROUPS = [
@@ -21,6 +22,8 @@ export default function Strategies() {
   const navigate = useNavigate()
   const [filter, setFilter] = useState('ALL')
   const [search, setSearch] = useState('')
+  const [deleteTarget, setDeleteTarget] = useState<Strategy | null>(null)
+  const [deleteError, setDeleteError] = useState('')
 
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => api<Strategy[]>('/api/strategies') })
   const mutate = useMutation({
@@ -113,6 +116,7 @@ export default function Strategies() {
             key={strategy.id}
             strategy={strategy}
             onAction={(action) => mutate.mutate({ id: strategy.id, action })}
+            onRequestDelete={() => { setDeleteError(''); setDeleteTarget(strategy) }}
             onQuickBacktest={() => navigate(`/backtests?strategy=${strategy.id}`)}
           />
         ))}
@@ -148,17 +152,42 @@ export default function Strategies() {
       </Card>
     )}
 
-    {mutate.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(mutate.error as Error).message} /></div>}
+    {mutate.error && !deleteTarget && <div style={{ marginTop: 16 }}><ErrorPanel message={(mutate.error as Error).message} /></div>}
+    <ConfirmDialog
+      open={Boolean(deleteTarget)}
+      onClose={() => { if (!mutate.isPending) { setDeleteTarget(null); setDeleteError('') } }}
+      onConfirm={() => {
+        if (!deleteTarget) return
+        setDeleteError('')
+        mutate.mutate(
+          { id: deleteTarget.id, action: 'delete' },
+          {
+            onSuccess: () => setDeleteTarget(null),
+            onError: (err) => setDeleteError((err as Error).message || '删除策略失败，请稍后重试'),
+          },
+        )
+      }}
+      tier="standard"
+      tone="danger"
+      title="确认删除策略"
+      description={deleteTarget ? `确定要永久删除策略“${deleteTarget.name}”吗？删除后该策略配置将无法恢复。` : ''}
+      confirmLabel="确认删除"
+      pendingLabel="正在删除..."
+      pending={mutate.isPending}
+      error={deleteError}
+    />
   </>
 }
 
 function StrategyCard({
   strategy,
   onAction,
+  onRequestDelete,
   onQuickBacktest,
 }: {
   strategy: Strategy
   onAction: (action: 'clone' | 'enable' | 'disable' | 'delete') => void
+  onRequestDelete?: () => void
   onQuickBacktest: () => void
 }) {
   return (
@@ -206,11 +235,8 @@ function StrategyCard({
               <Button
                 variant="ghost"
                 style={{ color: '#ff647c' }}
-                onClick={() => {
-                  if (window.confirm(`确定要删除策略“${strategy.name}”吗？`)) {
-                    onAction('delete')
-                  }
-                }}
+                aria-label={`删除策略 ${strategy.name}`}
+                onClick={() => onRequestDelete?.()}
               >
                 <Trash2 size={13} />
               </Button>

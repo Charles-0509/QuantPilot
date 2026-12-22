@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterable
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -95,6 +96,8 @@ logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 router = APIRouter(prefix="/api")
 backtest_semaphore = asyncio.Semaphore(2)
+MAX_SUBSCRIBED_SYMBOLS = 30
+SUBSCRIPTION_LIMIT_DETAIL = f"自选股与已启用策略合计最多订阅{MAX_SUBSCRIBED_SYMBOLS}个股票代码"
 
 
 def current_user_id(session: AuthenticatedSession = Depends(require_session)) -> int:
@@ -440,19 +443,7 @@ def update_watchlist(
     db: Session = Depends(get_db),
     user_id: int = Depends(current_user_id),
 ) -> list[str]:
-    enabled = db.scalars(
-        select(Strategy).where(
-            Strategy.enabled.is_(True), Strategy.owner_user_id == user_id
-        )
-    ).all()
-    subscribed_symbols = set(payload.symbols)
-    for strategy in enabled:
-        subscribed_symbols.update(strategy.definition.get("symbols", []))
-    if len(subscribed_symbols) > 30:
-        raise HTTPException(
-            status_code=409,
-            detail="自选股与已启用策略合计最多订阅30个股票代码",
-        )
+    ensure_subscription_limit(db, user_id, watchlist_symbols=payload.symbols)
     group_id = default_group(db, user_id).id
     existing = {row.symbol: row for row in db.scalars(select(WatchlistItem).where(WatchlistItem.user_id == user_id)).all()}
     for symbol, row in existing.items():
@@ -497,13 +488,61 @@ def owned_group(db: Session, user_id: int, group_id: int) -> WatchlistGroup:
     return group
 
 
-def subscribed_symbol_count(db: Session, user_id: int, extra: str | None = None) -> int:
-    symbols = set(db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)).all())
-    for strategy in db.scalars(select(Strategy).where(Strategy.enabled.is_(True), Strategy.owner_user_id == user_id)).all():
+def subscribed_symbol_count(
+    db: Session,
+    user_id: int,
+    extra: str | None = None,
+    *,
+    extra_symbols: Iterable[str] | None = None,
+    watchlist_symbols: Iterable[str] | None = None,
+    exclude_strategy_id: str | None = None,
+) -> int:
+    if watchlist_symbols is None:
+        symbols = set(
+            db.scalars(
+                select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)
+            ).all()
+        )
+    else:
+        symbols = set(watchlist_symbols)
+    strategy_query = select(Strategy).where(
+        Strategy.enabled.is_(True), Strategy.owner_user_id == user_id
+    )
+    if exclude_strategy_id is not None:
+        strategy_query = strategy_query.where(Strategy.id != exclude_strategy_id)
+    for strategy in db.scalars(strategy_query).all():
         symbols.update(strategy.definition.get("symbols", []))
     if extra:
         symbols.add(extra)
+    if extra_symbols:
+        symbols.update(extra_symbols)
     return len(symbols)
+
+
+def ensure_subscription_limit(
+    db: Session,
+    user_id: int,
+    *,
+    extra: str | None = None,
+    extra_symbols: Iterable[str] | None = None,
+    watchlist_symbols: Iterable[str] | None = None,
+    exclude_strategy_id: str | None = None,
+) -> None:
+    if (
+        subscribed_symbol_count(
+            db,
+            user_id,
+            extra,
+            extra_symbols=extra_symbols,
+            watchlist_symbols=watchlist_symbols,
+            exclude_strategy_id=exclude_strategy_id,
+        )
+        > MAX_SUBSCRIBED_SYMBOLS
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=SUBSCRIPTION_LIMIT_DETAIL,
+        )
 
 
 @router.get("/watchlist/groups")
@@ -563,8 +602,7 @@ async def add_watchlist_item(payload: WatchlistItemCreate, db: Session = Depends
     group = owned_group(db, user_id, payload.group_id)
     if db.get(WatchlistItem, (user_id, payload.symbol)) is not None:
         raise HTTPException(status_code=409, detail=f"{payload.symbol} 已在自选列表中")
-    if subscribed_symbol_count(db, user_id, payload.symbol) > 30:
-        raise HTTPException(status_code=409, detail="自选股与已启用策略合计最多订阅 30 个股票代码")
+    ensure_subscription_limit(db, user_id, extra=payload.symbol)
     if alpaca.configured:
         try:
             asset = await asyncio.to_thread(alpaca.get_asset, payload.symbol)
@@ -713,26 +751,12 @@ def update_strategy(
     ensure_strategy_definition_is_mutable(db, user_id, strategy_id)
     definition = payload.definition.model_dump(mode="json")
     if strategy.enabled:
-        subscribed_symbols = set(definition["symbols"])
-        subscribed_symbols.update(
-            db.scalars(
-                select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)
-            ).all()
+        ensure_subscription_limit(
+            db,
+            user_id,
+            extra_symbols=definition["symbols"],
+            exclude_strategy_id=strategy.id,
         )
-        other_enabled = db.scalars(
-            select(Strategy).where(
-                Strategy.enabled.is_(True),
-                Strategy.owner_user_id == user_id,
-                Strategy.id != strategy.id,
-            )
-        ).all()
-        for item in other_enabled:
-            subscribed_symbols.update(item.definition.get("symbols", []))
-        if len(subscribed_symbols) > 30:
-            raise HTTPException(
-                status_code=409,
-                detail="自选股与已启用策略合计最多订阅30个股票代码",
-            )
     strategy.version += 1
     strategy.name = payload.definition.name
     strategy.description = payload.definition.description
@@ -823,24 +847,11 @@ def enable_strategy(
         raise HTTPException(status_code=422, detail='当前券商接入不支持做空，请切换到 Alpaca 后再启用')
     if definition.is_option and not getattr(alpaca, 'supports_options', False):
         raise HTTPException(status_code=422, detail='当前券商接入不支持期权，请切换到 Alpaca 后再启用')
-    enabled = db.scalars(
-        select(Strategy).where(
-            Strategy.enabled.is_(True), Strategy.owner_user_id == user_id
-        )
-    ).all()
-    symbols = set(strategy.definition["symbols"])
-    for item in enabled:
-        symbols.update(item.definition.get("symbols", []))
-    symbols.update(
-        db.scalars(
-            select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)
-        ).all()
+    ensure_subscription_limit(
+        db,
+        user_id,
+        extra_symbols=strategy.definition["symbols"],
     )
-    if len(symbols) > 30:
-        raise HTTPException(
-            status_code=409,
-            detail="自选股与已启用策略合计最多订阅30个股票代码",
-        )
     strategy.enabled = True
     db.commit()
     db.refresh(strategy)
@@ -915,26 +926,12 @@ def restore_strategy(
     ensure_strategy_definition_is_mutable(db, user_id, strategy_id)
     definition = RuleDefinition.model_validate(saved.definition).model_dump(mode="json")
     if strategy.enabled:
-        subscribed_symbols = set(definition["symbols"])
-        subscribed_symbols.update(
-            db.scalars(
-                select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)
-            ).all()
+        ensure_subscription_limit(
+            db,
+            user_id,
+            extra_symbols=definition["symbols"],
+            exclude_strategy_id=strategy.id,
         )
-        other_enabled = db.scalars(
-            select(Strategy).where(
-                Strategy.enabled.is_(True),
-                Strategy.owner_user_id == user_id,
-                Strategy.id != strategy.id,
-            )
-        ).all()
-        for item in other_enabled:
-            subscribed_symbols.update(item.definition.get("symbols", []))
-        if len(subscribed_symbols) > 30:
-            raise HTTPException(
-                status_code=409,
-                detail="自选股与已启用策略合计最多订阅30个股票代码",
-            )
     strategy.version += 1
     strategy.definition = definition
     strategy.name = definition["name"]

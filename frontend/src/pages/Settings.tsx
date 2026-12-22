@@ -1,6 +1,7 @@
-import { useState, type SubmitEvent } from 'react'
+import { useEffect, useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Save, Server, ShieldCheck, Trash2, UserRound, WifiOff } from 'lucide-react'
+import { Link, useLocation } from 'react-router-dom'
 import { api, ApiError, formatTime } from '../api'
 import { Badge, Button, Callout, Card, Field, Loading, PageHeader, SubTabs, useUrlTab, type CalloutVariant } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -16,6 +17,7 @@ type SettingsTab = (typeof SETTINGS_TABS)[number]
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useUrlTab<SettingsTab>(SETTINGS_TABS, 'broker')
   const client = useQueryClient()
+  const location = useLocation()
   const [apiKeyId, setApiKeyId] = useState('')
   const [apiSecretKey, setApiSecretKey] = useState('')
   const [showSecret, setShowSecret] = useState(false)
@@ -23,9 +25,16 @@ export default function SettingsPage() {
   const [notice, setNotice] = useState('')
   const [removeModalOpen, setRemoveModalOpen] = useState(false)
   const [removeError, setRemoveError] = useState('')
+  const [savedCredentials, setSavedCredentials] = useState(false)
   const connection = useQuery({ queryKey: ['connection'], queryFn: () => api<ConnectionStatus>('/api/connection'), refetchInterval: 15000 })
   const config = useQuery({ queryKey: ['connection-config'], queryFn: () => api<ConnectionConfig>('/api/connection/config') })
   const marketData = useMarketDataInfo()
+
+  useEffect(() => {
+    if (location.hash === '#broker-credentials' && !connection.isLoading && !config.isLoading) {
+      document.getElementById('broker-credentials')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }
+  }, [location.hash, connection.isLoading, config.isLoading])
 
   const refresh = () => {
     for (const key of ['dashboard', 'portfolio', 'bars', 'watch-quotes', 'market-detail', 'performance', 'signals', 'engine']) {
@@ -46,6 +55,7 @@ export default function SettingsPage() {
       setApiKeyId('')
       setApiSecretKey('')
       setFormError('')
+      setSavedCredentials(true)
       setNotice(connection.data?.broker === 'ibkr' ? 'Alpaca 行情密钥已验证并保存，行情来源已更新；IBKR 交易不受影响。' : 'Alpaca Paper 配置已验证并保存。交易引擎已暂停，请在自动交易页面确认后重新启动。')
       refresh()
     },
@@ -59,6 +69,7 @@ export default function SettingsPage() {
       setFormError('')
       setRemoveError('')
       setRemoveModalOpen(false)
+      setSavedCredentials(false)
       setNotice('当前账户的网页 Alpaca 配置已移除，交易引擎保持暂停。')
       refresh()
     },
@@ -85,6 +96,7 @@ export default function SettingsPage() {
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setNotice('')
+    setSavedCredentials(false)
     if (!apiKeyId.trim() || !apiSecretKey.trim()) {
       setFormError('请完整填写 Alpaca Paper API Key 与 Secret')
       return
@@ -118,7 +130,7 @@ export default function SettingsPage() {
 
     {activeTab === 'broker' && <>
       <BrokerSettingsPanel />
-      <Card>
+      <Card id="broker-credentials">
         <div className="card-header"><div><h2>{status?.broker === 'ibkr' ? 'Alpaca 行情密钥' : 'Alpaca Paper 连接'}</h2><p>{status?.broker === 'ibkr' ? '只用于读取免费行情，不会在 Alpaca 下单；免费注册的 Paper 账户密钥即可' : '保存前会连接 Alpaca Paper 验证账户'}</p></div><ShieldCheck size={19} color="#3df6de" /></div>
         <form className="form-section" onSubmit={submit}>
           <Field label="API Key ID" hint="填入 Alpaca Paper Account 生成的 Key ID；保存后只显示末四位。">
@@ -131,7 +143,18 @@ export default function SettingsPage() {
             </div>
           </Field>
           {formError && <div className="form-error" role="alert">{formError}</div>}
-          {notice && <Callout variant="success" role="status">{notice}</Callout>}
+          {notice && (
+            <Callout variant="success" role="status">
+              <div>{notice}</div>
+              {savedCredentials && (
+                <div className="callout-actions">
+                  <Link to="/strategies" className="button button-ghost callout-link">前往策略库</Link>
+                  <Link to="/backtests" className="button button-ghost callout-link">运行回测</Link>
+                  <Link to="/trading" className="button button-primary callout-link">打开自动交易</Link>
+                </div>
+              )}
+            </Callout>
+          )}
           <div className="settings-actions">
             <Button type="submit" disabled={save.isPending || remove.isPending}><Save size={15} />{save.isPending ? '正在验证 Alpaca Paper...' : '验证并保存连接'}</Button>
             {saved?.source === 'web' && <Button type="button" variant="danger" disabled={save.isPending || remove.isPending} onClick={removeWebConfig}><Trash2 size={15} />{remove.isPending ? '正在移除...' : '移除网页配置'}</Button>}

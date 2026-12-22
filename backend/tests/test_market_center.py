@@ -141,3 +141,11 @@ def test_quotes_and_detail_endpoints(market_client):
     detail = client.get("/api/market/detail?symbol=AAPL").json()
     assert detail["name"] == "Apple Inc." and detail["exchange"] == "NASDAQ" and detail["price"] == 103.0
     assert client.get("/api/market/watch-quotes?symbols=SPY;DROP").status_code == 422
+
+
+def test_market_bars_returns_409_when_broker_unconfigured(market_client):
+    client, _, broker = market_client
+    broker.configured = False
+    response = client.get("/api/market/bars?symbol=SPY&timeframe=15Min")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "券商未配置"

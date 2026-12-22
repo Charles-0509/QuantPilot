@@ -130,4 +130,29 @@ describe('SettingsPage', () => {
     expect(screen.getByTestId('location-search').textContent).toBe('?tab=broker')
     expect(await screen.findByLabelText('API Key ID')).toBeInTheDocument()
   })
+
+  it('places the Alpaca credentials card with #broker-credentials below BrokerSettingsPanel and above AiSettingsPanel', async () => {
+    renderPage('/settings#broker-credentials')
+    const keyHeading = await screen.findByRole('heading', { name: 'Alpaca Paper 连接' })
+    const brokerHeading = screen.getByRole('heading', { name: '券商与交易账户' })
+    const aiHeading = screen.getByRole('heading', { name: /AI 策略助手/ })
+    const keyCard = document.getElementById('broker-credentials')
+
+    expect(keyCard).not.toBeNull()
+    expect(keyCard).toContainElement(keyHeading)
+    expect(brokerHeading.compareDocumentPosition(keyHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(keyHeading.compareDocumentPosition(aiHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows post-save links to strategies, backtests, and trading while keeping the engine-paused notice', async () => {
+    renderPage()
+    fireEvent.change(await screen.findByLabelText('API Key ID'), { target: { value: 'PK-ABCD' } })
+    fireEvent.change(screen.getByLabelText('API Secret Key'), { target: { value: 'paper-secret' } })
+    fireEvent.click(screen.getByRole('button', { name: '验证并保存连接' }))
+
+    expect(await screen.findByText(/交易引擎已暂停/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '前往策略库' })).toHaveAttribute('href', '/strategies')
+    expect(screen.getByRole('link', { name: '运行回测' })).toHaveAttribute('href', '/backtests')
+    expect(screen.getByRole('link', { name: '打开自动交易' })).toHaveAttribute('href', '/trading')
+  })
 })

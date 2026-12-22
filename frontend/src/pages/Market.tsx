@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { RefreshCw, Search } from 'lucide-react'
+import { PlugZap, RefreshCw, Search } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { api, formatTime } from '../api'
-import type { SymbolDetail, Timeframe, WatchlistGroup, WatchQuote } from '../types'
+import { connectionPresentation } from '../status'
+import type { ConnectionStatus, SymbolDetail, Timeframe, WatchlistGroup, WatchQuote } from '../types'
 import MarketChart from '../components/market/MarketChart'
 import WatchlistPanel from '../components/market/WatchlistPanel'
 import SymbolDetailPanel from '../components/market/SymbolDetailPanel'
@@ -14,6 +16,13 @@ import { formatTradingDate, parseUtcDate } from '../time'
 
 const TIMEFRAMES: Array<[Timeframe, string]> = [['5Min', '5分'], ['15Min', '15分'], ['30Min', '30分'], ['1Hour', '1小时'], ['1Day', '日']]
 const STORE = 'qp-market-view'
+
+function isUnconfiguredError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const status = 'status' in error ? (error as { status?: unknown }).status : undefined
+  const message = 'message' in error ? String((error as { message?: unknown }).message || '') : ''
+  return status === 409 || message.includes('券商未配置')
+}
 
 function loadView() {
   const defaults = { symbol: 'SPY', timeframe: '15Min' as Timeframe, ma: { 20: true, 50: true, 100: true } as Record<number, boolean> }
@@ -29,6 +38,15 @@ export default function Market() {
   const [search, setSearch] = useState('')
   useEffect(() => { writeJson(STORE, { symbol, timeframe, ma: visibleMa }) }, [symbol, timeframe, visibleMa])
 
+  const connection = useQuery({
+    queryKey: ['connection'],
+    queryFn: () => api<ConnectionStatus>('/api/connection'),
+    refetchInterval: 15000,
+    retry: false,
+  })
+  const connectionView = connectionPresentation(connection.data ?? undefined)
+  const brokerUnconfigured = connectionView.state === 'unconfigured'
+
   const marketData = useMarketDataInfo()
   const groups = useQuery({ queryKey: ['watchlist-groups'], queryFn: () => api<WatchlistGroup[]>('/api/watchlist/groups') })
   const allSymbols = useMemo(() => (groups.data || []).flatMap((group) => group.symbols), [groups.data])
@@ -36,19 +54,21 @@ export default function Market() {
   const quotes = useQuery({
     queryKey: ['watch-quotes', quoteSymbols.join(','), marketData.data?.source],
     queryFn: () => api<{ as_of: string; errors?: string[]; quotes: WatchQuote[] }>(`/api/market/watch-quotes?symbols=${encodeURIComponent(quoteSymbols.join(','))}`),
-    enabled: quoteSymbols.length > 0,
+    enabled: !brokerUnconfigured && quoteSymbols.length > 0,
     refetchInterval: 15000,
   })
   const quoteMap = useMemo(() => Object.fromEntries((quotes.data?.quotes || []).map((quote) => [quote.symbol, quote])), [quotes.data])
   const detail = useQuery({
     queryKey: ['market-detail', symbol, marketData.data?.source],
     queryFn: () => api<SymbolDetail>(`/api/market/detail?symbol=${encodeURIComponent(symbol)}`),
+    enabled: !brokerUnconfigured,
     refetchInterval: 15000,
     retry: false,
   })
   const bars = useQuery({
     queryKey: ['bars', symbol, timeframe, marketData.data?.source],
     queryFn: () => api<Bar[]>(`/api/market/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${timeframe === '1Day' ? 500 : 600}`),
+    enabled: !brokerUnconfigured,
     retry: false,
     refetchInterval: 15000,
   })
@@ -57,6 +77,8 @@ export default function Market() {
     onSuccess: (next) => client.setQueryData(['watchlist-groups'], next),
   })
 
+  const barsUnconfigured = brokerUnconfigured || isUnconfiguredError(bars.error)
+  const detailUnconfigured = brokerUnconfigured || isUnconfiguredError(detail.error)
   const last = bars.data?.[bars.data.length - 1]
   const selectedDetail = detail.data?.symbol === symbol ? detail.data : undefined
   const current = quoteMap[symbol] || selectedDetail
@@ -86,22 +108,33 @@ export default function Market() {
           {MA_LINES.map(({ period, color }) => <button key={period} className={visibleMa[period] ? 'active' : ''} aria-pressed={visibleMa[period]}
             onClick={() => setVisibleMa((value) => ({ ...value, [period]: !value[period] }))}><i style={{ background: color }} />MA{period}</button>)}
         </div>
-        <button className="icon-button" title="刷新" aria-label="刷新行情" onClick={() => { bars.refetch(); quotes.refetch(); detail.refetch() }}><RefreshCw size={15} className={bars.isFetching ? 'spin' : ''} /></button>
+        <button className="icon-button" title="刷新" aria-label="刷新行情" onClick={() => { connection.refetch(); if (!brokerUnconfigured) { bars.refetch(); quotes.refetch(); detail.refetch() } }}><RefreshCw size={15} className={bars.isFetching ? 'spin' : ''} /></button>
       </div>
       <div className="market-chart-area">
-        {bars.isLoading ? <Loading label={timeframe === '1Day' ? '正在获取日线（该股票首次加载约需半分钟，之后由服务器缓存直接返回）' : '正在获取K线'} /> : bars.error && !bars.data ? <div style={{ padding: 20 }}><ErrorPanel message={(bars.error as Error).message} /></div>
+        {barsUnconfigured && !bars.data ? (
+          <div className="market-setup-prompt">
+            <div className="market-setup-icon"><PlugZap size={24} /></div>
+            <span className="onboarding-badge">需要券商连接</span>
+            <h2>连接券商账户后即可查看实时行情与 K 线</h2>
+            <p>当前尚未配置 Alpaca Paper 或 IBKR 连接。完成模拟盘凭据配置后，即可查看 {symbol} 等美股 / ETF 的 K 线图表、实时报价与历史回测数据。</p>
+            <div className="onboarding-actions">
+              <Link to="/settings#broker-credentials" className="button button-primary">配置券商连接 →</Link>
+              <Link to="/strategies" className="button button-ghost">先浏览策略库</Link>
+            </div>
+          </div>
+        ) : bars.isLoading ? <Loading label={timeframe === '1Day' ? '正在获取日线（该股票首次加载约需半分钟，之后由服务器缓存直接返回）' : '正在获取K线'} /> : bars.error && !bars.data ? <div style={{ padding: 20 }}><ErrorPanel message={(bars.error as Error).message} /></div>
           : bars.data?.length ? <MarketChart bars={bars.data} viewKey={`${symbol}-${timeframe}`} visibleMa={visibleMa} daily={timeframe === '1Day'} /> : <Empty title="没有行情数据" detail="该代码在当前周期没有已完成的 K 线。" />}
       </div>
       <p className="market-footnote">
         数据：{last?.feed === 'sip' ? 'SIP 全市场（15 分钟前）' : last?.feed === 'iex' ? 'IEX 实时（成交量只含 IEX）' : last?.feed || '—'} · {timeframe === '1Day' ? <>最新日线：{last ? formatTradingDate(Math.floor(parseUtcDate(last.timestamp).getTime() / 1000)) : '—'}</> : <>最新已完成K线起始时间：{formatTime(last?.timestamp)}</>} · 最近采集 {last?.fetched_at ? formatTime(last.fetched_at) : '时间未知'}
-        {bars.error || last?.stale ? ' · 刷新未成功，当前为缓存' : ' · 每15秒刷新'}{marketData.data ? ` · ${marketData.data.label}` : ''}
+        {barsUnconfigured ? ' · 等待配置券商连接' : bars.error || last?.stale ? ' · 刷新未成功，当前为缓存' : ' · 每15秒刷新'}{marketData.data ? ` · ${marketData.data.label}` : ''}
       </p>
     </section>
     <aside className="market-side">
       {groups.isLoading ? <Loading label="正在读取自选" /> : groups.error ? <ErrorPanel message={(groups.error as Error).message} />
         : <WatchlistPanel groups={groups.data || []} quotes={quoteMap} selected={symbol} onSelect={setSymbol}
-          error={quotes.error ? (quotes.error as Error).message : quotes.data?.errors?.join('；')} />}
-      <SymbolDetailPanel detail={selectedDetail && { ...selectedDetail, ...current }} loading={detail.isLoading} error={detail.error ? (detail.error as Error).message : undefined}
+          error={brokerUnconfigured ? undefined : quotes.error ? (quotes.error as Error).message : quotes.data?.errors?.filter((item) => !item.includes('券商未配置')).join('；') || undefined} />}
+      <SymbolDetailPanel detail={selectedDetail && { ...selectedDetail, ...current }} loading={!brokerUnconfigured && detail.isLoading} error={detailUnconfigured ? '配置券商连接后可查看实时报价与标的详情' : detail.error ? (detail.error as Error).message : undefined}
         inWatchlist={allSymbols.includes(symbol)} onAdd={() => addCurrent.mutate()} />
     </aside>
   </div>

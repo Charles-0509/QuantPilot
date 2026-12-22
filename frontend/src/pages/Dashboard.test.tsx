@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Dashboard from './Dashboard'
 
@@ -13,7 +14,7 @@ vi.mock('../api', () => ({
 
 function renderPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><Dashboard /></QueryClientProvider>)
+  return render(<MemoryRouter><QueryClientProvider client={client}><Dashboard /></QueryClientProvider></MemoryRouter>)
 }
 
 describe('Dashboard connection degradation', () => {
@@ -141,5 +142,52 @@ describe('Dashboard snapshot consistency', () => {
     expect(screen.queryByText('partially_filled')).not.toBeInTheDocument()
     expect(screen.queryByText('submitted')).not.toBeInTheDocument()
     expect(screen.queryByText(/^RISK ·/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Dashboard unconfigured onboarding', () => {
+  afterEach(cleanup)
+
+  beforeEach(() => {
+    api.mockReset()
+  })
+
+  it('renders one guided setup card with settings and strategies links and suppresses SnapshotNotice when unconfigured', async () => {
+    api.mockResolvedValue({
+      connection: {
+        configured: false,
+        connected: false,
+        state: 'unconfigured',
+        paper: true,
+        feed: 'iex',
+        message: '尚未配置 Alpaca Paper 凭据',
+      },
+      account: null,
+      positions: null,
+      orders: null,
+      clock: null,
+      portfolio: { as_of: '2026-12-22T02:00:00Z', source: 'alpaca', paper: true, status: 'unavailable', errors: ['券商未配置'], checks: [] },
+      engine: {
+        status: 'paused',
+        operational_status: 'paused',
+        accepting_new_orders: false,
+        enabled_strategies: 0,
+        reason: '首次启动，等待用户开启',
+        last_heartbeat: null,
+      },
+      events: [],
+      signals: [],
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('连接券商模拟账户，解锁行情与自动交易')).toBeInTheDocument()
+    expect(screen.getByText('1. 连接模拟券商')).toBeInTheDocument()
+    expect(screen.getByText('2. 复制策略并回测')).toBeInTheDocument()
+    expect(screen.getByText('3. 启用策略并运行')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /配置券商连接/ })).toHaveAttribute('href', '/settings#broker-credentials')
+    expect(screen.getByRole('link', { name: '先浏览策略库' })).toHaveAttribute('href', '/strategies')
+    expect(screen.queryByText('账户快照暂不可用')).not.toBeInTheDocument()
+    expect(screen.queryByText('US$0.00')).not.toBeInTheDocument()
   })
 })

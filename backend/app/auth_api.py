@@ -1,13 +1,20 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .database import get_db
+from .dependencies import (
+    AuthSession,
+    DbSession,
+    get_db as get_db,
+    require_session as require_session,
+)
 from .models import AuthUser, ConnectionConfig, EngineState
 from .schemas import (
     AuthPasswordChange,
@@ -17,7 +24,6 @@ from .schemas import (
     OAuthTokenRead,
 )
 from .services.auth import (
-    AuthenticatedSession,
     authenticate_password,
     authenticate_request,
     clear_session_cookies,
@@ -67,15 +73,8 @@ def user_read(user: AuthUser, db: Session | None = None) -> AuthUserRead:
     )
 
 
-def require_session(request: Request) -> AuthenticatedSession:
-    session = getattr(request.state, "auth_session", None)
-    if session is None:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
-    return session
-
-
 @router.get("/status", response_model=AuthStatusRead)
-def auth_status(request: Request, db: Session = Depends(get_db)) -> AuthStatusRead:
+def auth_status(request: Request, db: DbSession) -> AuthStatusRead:
     user = db.get(AuthUser, 1)
     session = authenticate_request(db, request) if user is not None else None
     return AuthStatusRead(
@@ -89,7 +88,7 @@ def auth_status(request: Request, db: Session = Depends(get_db)) -> AuthStatusRe
 def setup_admin(
     payload: AuthSetupRequest,
     response: Response,
-    db: Session = Depends(get_db),
+    db: DbSession,
 ) -> OAuthTokenRead:
     if db.get(AuthUser, 1) is not None:
         raise HTTPException(status_code=409, detail="管理员已经初始化")
@@ -127,8 +126,8 @@ def setup_admin(
 @router.post("/token", response_model=OAuthTokenRead)
 def oauth_token(
     response: Response,
-    form: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db),
+    form: Annotated[OAuth2PasswordRequestForm, Depends()],
+    db: DbSession,
 ) -> OAuthTokenRead:
     if db.get(AuthUser, 1) is None:
         raise HTTPException(status_code=409, detail="请先创建管理员")
@@ -146,8 +145,8 @@ def oauth_token(
 
 @router.get("/me", response_model=AuthUserRead)
 def current_user(
-    session: AuthenticatedSession = Depends(require_session),
-    db: Session = Depends(get_db),
+    session: AuthSession,
+    db: DbSession,
 ) -> AuthUserRead:
     return user_read(session.user, db)
 
@@ -155,8 +154,8 @@ def current_user(
 @router.post("/logout", status_code=204)
 def logout(
     response: Response,
-    session: AuthenticatedSession = Depends(require_session),
-    db: Session = Depends(get_db),
+    session: AuthSession,
+    db: DbSession,
 ) -> None:
     revoke_session(db, session.token.id)
     clear_session_cookies(response, settings)
@@ -165,8 +164,8 @@ def logout(
 @router.post("/logout-all", status_code=204)
 def logout_all(
     response: Response,
-    session: AuthenticatedSession = Depends(require_session),
-    db: Session = Depends(get_db),
+    session: AuthSession,
+    db: DbSession,
 ) -> None:
     revoke_all_sessions(db, session.user.id)
     clear_session_cookies(response, settings)
@@ -176,8 +175,8 @@ def logout_all(
 def change_password(
     payload: AuthPasswordChange,
     response: Response,
-    session: AuthenticatedSession = Depends(require_session),
-    db: Session = Depends(get_db),
+    session: AuthSession,
+    db: DbSession,
 ) -> None:
     if not verify_password(payload.current_password, session.user.password_hash):
         raise HTTPException(status_code=422, detail="当前密码不正确")

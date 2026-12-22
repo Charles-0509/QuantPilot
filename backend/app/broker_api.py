@@ -5,14 +5,12 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import select, update
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
-from .api import current_user_id, get_runtime
-from .database import get_db
 from .config import get_settings
+from .dependencies import ActiveRuntime, CurrentUserId, DbSession
 from .models import BrokerSettings, BrokerLiveChallenge, EventLog, RiskSettings
 from .schemas import BrokerConfigTarget, BrokerConfigUpdate, MarketDataSourceUpdate
 from .services.broker_config import (
@@ -24,7 +22,7 @@ from .services.broker_config import (
     DISCLAIMER_VERSION,
 )
 from .services.ibkr_service import IBKRService, IBKRError
-from .services.runtime import UserRuntime, UserRuntimeManager, build_alpaca, build_ibkr, with_market_data
+from .services.runtime import UserRuntimeManager, build_alpaca, build_ibkr, with_market_data
 from .services.market_data import market_data_info
 from .services.engine import ConnectionReconfigurationBlockedError
 
@@ -40,16 +38,16 @@ def target_values(payload):
 
 
 @router.get("/market-data")
-def market_data_status(runtime: UserRuntime = Depends(get_runtime)):
+def market_data_status(runtime: ActiveRuntime):
     return market_data_info(runtime.alpaca)
 
 
 @router.put("/market-data")
 async def set_market_data_source(
     payload: MarketDataSourceUpdate,
-    db: Session = Depends(get_db),
-    runtime: UserRuntime = Depends(get_runtime),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    runtime: ActiveRuntime,
+    user_id: CurrentUserId,
 ):
     """Only bar/quote reads move; orders, positions and account stay on the broker."""
     async with _configuration_lock:
@@ -73,7 +71,7 @@ async def set_market_data_source(
 
 
 @router.get("/config")
-def broker_config(db: Session = Depends(get_db), user_id: int = Depends(current_user_id)):
+def broker_config(db: DbSession, user_id: CurrentUserId):
     return {
         **current_config(
             db.get(BrokerSettings, user_id),
@@ -91,7 +89,7 @@ def broker_config(db: Session = Depends(get_db), user_id: int = Depends(current_
 
 
 @router.post("/ibkr/probe")
-async def probe_broker(payload: BrokerConfigTarget, runtime: UserRuntime = Depends(get_runtime)):
+async def probe_broker(payload: BrokerConfigTarget, runtime: ActiveRuntime):
     values = target_values(payload)
     client = IBKRService(
         runtime.alpaca.settings,
@@ -107,8 +105,8 @@ async def probe_broker(payload: BrokerConfigTarget, runtime: UserRuntime = Depen
 @router.post("/ibkr/live-challenge")
 def live_challenge(
     payload: BrokerConfigTarget,
-    db: Session = Depends(get_db),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    user_id: CurrentUserId,
 ):
     values = target_values(payload)
     if (
@@ -147,9 +145,9 @@ def live_challenge(
 @router.put("/config")
 async def change_broker(
     payload: BrokerConfigUpdate,
-    db: Session = Depends(get_db),
-    runtime: UserRuntime = Depends(get_runtime),
-    user_id: int = Depends(current_user_id),
+    db: DbSession,
+    runtime: ActiveRuntime,
+    user_id: CurrentUserId,
 ):
     values = target_values(payload)
     current = db.get(BrokerSettings, user_id)

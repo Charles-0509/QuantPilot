@@ -7,7 +7,7 @@ import pandas as pd
 
 from app.schemas import Condition, ConditionGroup, ConditionNode, Operand, RuleDefinition
 
-from .indicators import ensure_frame, indicator_series
+from .indicators import ensure_frame, indicator_series_normalized
 
 
 @dataclass(slots=True)
@@ -17,9 +17,21 @@ class RuleResult:
     labels: list[str]
 
 
-def _evaluate_condition(frame: pd.DataFrame, condition: Condition) -> pd.Series:
-    left = indicator_series(frame, condition.left)
-    right = indicator_series(frame, condition.right)
+def _normalize_node(node: ConditionNode | dict) -> ConditionNode:
+    if isinstance(node, dict):
+        if node.get("type") == "condition":
+            return Condition.model_validate(node)
+        return ConditionGroup.model_validate(node)
+    return node
+
+
+def _evaluate_condition(
+    frame: pd.DataFrame,
+    condition: Condition,
+    cache: dict[Any, Any] | None = None,
+) -> pd.Series:
+    left = indicator_series_normalized(frame, condition.left, cache=cache)
+    right = indicator_series_normalized(frame, condition.right, cache=cache)
     operator = condition.operator
 
     if operator == ">":
@@ -41,53 +53,51 @@ def _evaluate_condition(frame: pd.DataFrame, condition: Condition) -> pd.Series:
     return result.fillna(False)
 
 
-def evaluate_tree(frame: pd.DataFrame, node: ConditionNode | dict) -> pd.Series:
-    frame = ensure_frame(frame)
-    if isinstance(node, dict):
-        if node.get("type") == "condition":
-            node = Condition.model_validate(node)
-        else:
-            node = ConditionGroup.model_validate(node)
+def _evaluate_node(
+    frame: pd.DataFrame,
+    node: ConditionNode | dict,
+    cache: dict[Any, Any],
+    labels: list[str] | None = None,
+) -> pd.Series:
+    normalized_node = _normalize_node(node)
+    if isinstance(normalized_node, Condition):
+        result = _evaluate_condition(frame, normalized_node, cache)
+        if labels is not None and not result.empty and bool(result.iloc[-1]):
+            labels.append(normalized_node.label or _condition_text(normalized_node))
+        return result
 
-    if isinstance(node, Condition):
-        return _evaluate_condition(frame, node)
-
-    if not node.children:
-        result = pd.Series(False, index=frame.index)
+    if not normalized_node.children:
+        result = pd.Series(False, index=frame.index, dtype=bool)
     else:
-        children = [evaluate_tree(frame, child) for child in node.children]
+        children = [
+            _evaluate_node(frame, child, cache, labels)
+            for child in normalized_node.children
+        ]
         result = children[0].copy()
         for child in children[1:]:
-            result = result & child if node.op == "AND" else result | child
-    if node.negate:
+            result = result & child if normalized_node.op == "AND" else result | child
+    if normalized_node.negate:
         result = ~result
     return result.fillna(False)
 
 
-def _matched_labels(frame: pd.DataFrame, node: ConditionNode | dict) -> list[str]:
-    if isinstance(node, dict):
-        if node.get("type") == "condition":
-            node = Condition.model_validate(node)
-        else:
-            node = ConditionGroup.model_validate(node)
-    if isinstance(node, Condition):
-        result = _evaluate_condition(frame, node)
-        return [node.label or _condition_text(node)] if bool(result.iloc[-1]) else []
-    labels: list[str] = []
-    for child in node.children:
-        labels.extend(_matched_labels(frame, child))
-    return labels
+def evaluate_tree(frame: pd.DataFrame, node: ConditionNode | dict) -> pd.Series:
+    normalized_frame = ensure_frame(frame)
+    cache: dict[Any, Any] = {}
+    return _evaluate_node(normalized_frame, node, cache)
 
 
 def evaluate_latest(frame: pd.DataFrame, node: ConditionNode | dict) -> RuleResult:
-    frame = ensure_frame(frame)
-    if frame.empty:
+    normalized_frame = ensure_frame(frame)
+    if normalized_frame.empty:
         return RuleResult(False, None, [])
-    result = evaluate_tree(frame, node)
+    cache: dict[Any, Any] = {}
+    labels: list[str] = []
+    result = _evaluate_node(normalized_frame, node, cache, labels)
     return RuleResult(
         matched=bool(result.iloc[-1]),
-        timestamp=frame.index[-1],
-        labels=_matched_labels(frame, node),
+        timestamp=normalized_frame.index[-1],
+        labels=labels,
     )
 
 

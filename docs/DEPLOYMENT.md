@@ -38,11 +38,17 @@ QuantPilot 默认监听 `0.0.0.0:10000`。首次启动可直接访问初始化�
 
 ## Debian/Ubuntu 一键安装
 
+从 GitHub Releases 下载发布脚本与 `SHA256SUMS`，先用 `sha256sum -c` 校验哈希再以 `sudo` 执行（默认获取最新稳定版，也可将 `VERSION` 设为指定发布标签）：
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Charles-0509/QuantPilot/main/scripts/install.sh | sudo bash
+VERSION="$(curl -fsSL https://api.github.com/repos/Charles-0509/QuantPilot/releases/latest | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -n 1)"
+curl -fsSLO "https://github.com/Charles-0509/QuantPilot/releases/download/${VERSION}/install.sh"
+curl -fsSLO "https://github.com/Charles-0509/QuantPilot/releases/download/${VERSION}/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+sudo QUANTPILOT_INSTALL_REF="${VERSION}" bash install.sh
 ```
 
-安装器支持自定义目录与端口、修复现有安装，以及选择保留或删除数据的卸载流程。管理配置保存在 `/etc/quantpilot/quan.conf`，命令安装到 `/usr/local/bin/quan`。
+安装器支持自定义目录与端口、修复现有安装，以及选择保留或删除数据的卸载流程。管理配置保存在 `/etc/quantpilot/quan.conf`，命令在通过 `SHA256SUMS` 校验后安装到 `/usr/local/bin/quan`，并在 `docker-compose.yml` 中固定目标版本镜像标签。
 
 常用命令：
 
@@ -73,7 +79,7 @@ sudo chown -R 10001:10001 /opt/quantpilot/data
 
 完成此次迁移并升级后，后续版本的 `install.sh` 与 `quan upgrade` 会在启动容器前自动保持 `data/` 目录的 `10001:10001` 归属。
 
-`quan upgrade` 会保留 `.env`、`data/`、管理员、用户凭据、策略和交易记录，拉取新镜像并在健康检查成功后更新 `/usr/local/bin/quan`。升级完成后会自动清理旧的 QuantPilot 镜像，不影响其他项目的 Docker 镜像。
+`quan upgrade` 会保留 `.env`、`data/`、管理员、用户凭据、策略和交易记录，先备份当前 `docker-compose.yml` 与 `/etc/quantpilot/quan.conf`，再切换到目标版本标签并拉取镜像。若 60 秒内 `/api/health` 未通过，会自动恢复备份配置并重启升级前的本地镜像；健康检查通过后再从 GitHub Releases 校验 `SHA256SUMS` 并更新 `/usr/local/bin/quan`。只有在健康检查和自更新均成功后，才会清理旧的 QuantPilot 镜像，不影响其他项目的 Docker 镜像。
 
 生产服务器 `.env`：
 

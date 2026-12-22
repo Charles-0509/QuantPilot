@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertOctagon, Bot, CheckCircle, Pause, Play, RefreshCw, ShieldAlert, XCircle } from 'lucide-react'
 import { api, formatTime, money } from '../api'
-import { actionLabel, actionTone } from '../labels'
+import { actionLabel, actionTone, signalStatusLabel, timeframeLabel } from '../labels'
 import { enginePresentation } from '../status'
 import type { EngineStatus, EvaluationHealth, PortfolioSnapshot, Strategy } from '../types'
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
@@ -77,7 +77,7 @@ export default function Trading() {
     {clearIncident.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(clearIncident.error as Error).message} /></div>}
     <div className="two-column" style={{ marginTop: 16 }}>
       <Card><div className="card-header"><div><h2>已启用策略</h2><p>只有自定义策略可进入执行队列</p></div><Badge tone="info">{enabled.length}</Badge></div>
-        {enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className="toggle-row" key={strategy.id}><div><strong>{strategy.name}</strong><p className="field-hint">{strategy.definition.symbols.join(' · ')} / {strategy.definition.timeframe}</p></div><Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge></div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" />}
+        {enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className="toggle-row" key={strategy.id}><div><strong>{strategy.name}</strong><p className="field-hint">{strategy.definition.symbols.join(' · ')} / {timeframeLabel(strategy.definition.timeframe)}</p></div><Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge></div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" />}
       </Card>
       <Card><div className="card-header"><div><h2>开放订单</h2><p>与总览共用同一券商快照</p></div><RefreshCw size={16} color="#a775ff" /></div>
         {portfolio.isLoading ? <Loading label="正在确认开放订单" /> : portfolio.error ? <div style={{ padding: 16 }}><ErrorPanel message={(portfolio.error as Error).message} /></div> : <><div style={{ padding: '0 16px' }}><SnapshotNotice snapshot={portfolio.data} /></div><OrdersTable snapshot={portfolio.data} /></>}
@@ -85,16 +85,9 @@ export default function Trading() {
     </div>
     <EvaluationHealthCard health={engine.data?.evaluation_health} />
     <Card style={{ marginTop: 16 } as any}><div className="card-header"><div><h2>信号与执行记录</h2><p>重复的策略ID、代码、K线时间和动作不会再次下单</p></div><AlertOctagon size={17} color="#f2bd5c" /></div>
-      {signals.data?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>执行状态</th><th>已成交数量</th><th>原因</th></tr></thead><tbody>{signals.data.map((signal) => <tr key={signal.id}><td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td><td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td><td>{money(signal.price)}</td><td>{executionLabel(signal.execution_status || signal.status)}</td><td>{signal.filled_qty ?? '—'}</td><td>{signal.execution_error || signal.reason}</td></tr>)}</tbody></table></div> : <Empty title="尚无信号记录" />}
+      {signals.data?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>执行状态</th><th>已成交数量</th><th>原因</th></tr></thead><tbody>{signals.data.map((signal) => <tr key={signal.id}><td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td><td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td><td>{money(signal.price)}</td><td>{signalStatusLabel(signal.execution_status || signal.status)}</td><td>{signal.filled_qty ?? '—'}</td><td>{signal.execution_error || signal.reason}</td></tr>)}</tbody></table></div> : <Empty title="尚无信号记录" />}
     </Card>
   </>
-}
-
-function executionLabel(status: string) {
-  return ({ submitted: '已提交', filled: '已成交', partially_filled: '部分成交',
-    partially_filled_canceled: '部分成交后撤单/到期', canceled: '已撤单', rejected: '已拒绝',
-    pending_submission: '等待提交', pending_reconciliation: '等待对账', new: '待成交',
-    accepted: '已受理', expired: '已到期' } as Record<string, string>)[status] || status
 }
 
 const OUTCOME_LABELS: Record<string, string> = {
@@ -115,7 +108,7 @@ function EvaluationHealthCard({ health }: { health?: EvaluationHealth }) {
     {!!health?.missing?.length && <div className="card-pad field-hint">本版本尚未评估 · {health.missing.join('、')}</div>}
     {health?.rows.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>策略</th><th>代码</th><th>周期</th><th>最近K线</th><th>结果</th><th>最近检查</th></tr></thead>
       <tbody>{health.rows.map((row) => <tr key={`${row.strategy_id}-${row.symbol}`}>
-        <td>{row.strategy_name}</td><td className="symbol-cell">{row.symbol}</td><td>{row.timeframe}</td><td>{formatTime(row.bar_timestamp)}</td>
+        <td>{row.strategy_name}</td><td className="symbol-cell">{row.symbol}</td><td>{timeframeLabel(row.timeframe)}</td><td>{formatTime(row.bar_timestamp)}</td>
         <td>{row.stalled ? <Badge tone="danger">滞后</Badge> : null} {OUTCOME_LABELS[row.outcome] || row.outcome}{row.error ? `：${row.error}` : ''}</td>
         <td>{formatTime(row.checked_at)}</td></tr>)}</tbody></table></div>
       : <Empty title="尚无评估记录" detail="引擎重启后，首次进入交易时段评估后才会出现；休市期间不评估。" />}

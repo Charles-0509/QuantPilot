@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, PlugZap, ShieldCheck } from 'lucide-react'
 import { api } from '../api'
-import { Badge, Button, Card, Field } from './UI'
+import { Badge, Button, Callout, Card, Field, ToggleSwitch } from './UI'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
 
 export type BrokerConfig = {
@@ -96,17 +96,28 @@ export default function BrokerSettingsPanel() {
       {target.broker === 'ibkr' && <>
         <Field label="IBKR 网关地址" hint="先在 Client Portal Gateway 的浏览器页面完成登录和双重认证。地址须可由服务器访问。"><input aria-label="IBKR 网关地址" value={target.ibkr_gateway_url} onChange={(e) => edit({ ibkr_gateway_url: e.target.value })} /></Field>
         <Field label="IBKR 账户ID" hint="点击读取网关账户后选择；账户环境会由IBKR核验。"><input aria-label="IBKR 账户ID" value={target.ibkr_account_id} onChange={(e) => edit({ ibkr_account_id: e.target.value.toUpperCase() })} list="ibkr-accounts" /><datalist id="ibkr-accounts">{accounts.map((a) => <option key={a.account_id} value={a.account_id}>{a.paper ? 'Paper' : '真实账户'}</option>)}</datalist></Field>
-        <label className="toggle-row"><span>验证网关 TLS 证书<p className="field-hint">默认开启。仅对你信任的本机/内网自签名网关关闭。</p></span><input type="checkbox" aria-label="验证网关 TLS 证书" checked={target.ibkr_verify_tls} onChange={(e) => edit({ ibkr_verify_tls: e.target.checked })} /></label>
+        <ToggleSwitch
+          label="验证网关 TLS 证书"
+          hint="默认开启。仅对你信任的本机/内网自签名网关关闭。"
+          checked={target.ibkr_verify_tls}
+          onChange={(checked) => edit({ ibkr_verify_tls: checked })}
+        />
         <Button variant="secondary" disabled={probe.isPending || save.isPending} onClick={() => probe.mutate()}><PlugZap size={15} />{probe.isPending ? '正在读取账户...' : '读取网关账户'}</Button>
-        <label className="toggle-row"><span><strong>启用 IBKR 真实账户</strong><p className="field-hint">每次从模拟环境切入真实账户，均需重新阅读风险并输入确认。</p></span><input type="checkbox" aria-label="启用 IBKR 真实账户" checked={target.trading_mode === 'live'} disabled={save.isPending || requestLive.isPending} onChange={(e) => {
-          if (e.target.checked) openLive()
-          else save.mutate({ ...target, trading_mode: 'paper', ibkr_account_id: '' })
-        }} /></label>
+        <ToggleSwitch
+          label="启用 IBKR 真实账户"
+          hint="每次从模拟环境切入真实账户，均需重新阅读风险并输入确认。"
+          checked={target.trading_mode === 'live'}
+          disabled={save.isPending || requestLive.isPending}
+          onChange={(checked) => {
+            if (checked) openLive()
+            else save.mutate({ ...target, trading_mode: 'paper', ibkr_account_id: '' })
+          }}
+        />
         <p className="field-hint">当前IBKR接入使用REST轮询，支持美元美股/ETF、市价、限价和Bracket。移动止损与自动现金归集暂不启用。网关会话失效后需重新登录。</p>
       </>}
       {target.broker === 'alpaca' && <p className="field-hint">保存为当前券商后，在下方填写或更新 Alpaca Paper 密钥。</p>}
       {(error || config.error) && <div role="alert" className="form-error">{error || '无法读取券商配置，请刷新重试'}</div>}
-      {notice && <div role="status" className="success-callout">{notice}</div>}
+      {notice && <Callout variant="success" role="status">{notice}</Callout>}
       <Button disabled={save.isPending || requestLive.isPending || Boolean(config.error)} onClick={submit}><ShieldCheck size={15} />{save.isPending ? '正在验证连接...' : '保存券商与账户'}</Button>
     </div>
     {modalOpen && <div className="modal-backdrop" onKeyDown={(e) => {

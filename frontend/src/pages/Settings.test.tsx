@@ -72,5 +72,31 @@ describe('SettingsPage', () => {
     expect(screen.getByText('UTC+8 2026-07-15T01:06:00Z')).toBeInTheDocument()
     expect(screen.getByText('5 次')).toBeInTheDocument()
     expect(screen.getByText('TLS 安全连接')).toBeInTheDocument()
+    expect(screen.getByText('模拟账户')).toBeInTheDocument()
+    expect(screen.queryByText('Paper Trading')).not.toBeInTheDocument()
+    expect(screen.queryByText(/data\/\.credentials\.key/)).not.toBeInTheDocument()
+  })
+
+  it('renders connected status with success-callout and localizes operation issues', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') return Promise.resolve({
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        source: 'web',
+        message: '连接正常',
+        operation_issues: [{ operation: 'option_bars', channel: 'data', category: 'upstream_5xx', at: '2026-07-15T01:05:00Z' }],
+      })
+      if (path === '/api/connection/config') return Promise.resolve({ configured: true, paper: true, source: 'web', api_key_hint: '...ABCD', feed: 'iex', updated_at: '2026-07-15T00:00:00Z' })
+      return Promise.resolve({})
+    })
+
+    renderPage()
+    const statusBox = await screen.findByText('连接正常')
+    expect(statusBox).toHaveClass('success-callout')
+    expect(screen.getByText('待复核 · 期权K线')).toBeInTheDocument()
+    expect(screen.getByText(/券商上游服务/)).toBeInTheDocument()
   })
 })

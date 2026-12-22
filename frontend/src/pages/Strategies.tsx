@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, Copy, Filter, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { timeframeLabel } from '../labels'
 import type { Strategy } from '../types'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
 import { TRADE_KIND_LABEL, tradeKind } from '../components/InstrumentPanel'
@@ -171,7 +172,7 @@ function StrategyCard({
       <h3>{strategy.name}</h3>
       <p style={{ minHeight: 38 }}>{strategy.description}</p>
       <div className="strategy-meta">
-        <Badge>{strategy.definition.timeframe}</Badge>
+        <Badge>{timeframeLabel(strategy.definition.timeframe)}</Badge>
         {tradeKind(strategy.definition) !== 'long' && <Badge tone="warning">{TRADE_KIND_LABEL[tradeKind(strategy.definition)]}
           {strategy.definition.instrument === 'option' && strategy.definition.option ? (strategy.definition.option.right === 'call' ? ' · 看涨' : ' · 看跌') : ''}</Badge>}
         <Badge>{strategy.definition.symbols.join(' · ')}</Badge>

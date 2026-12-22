@@ -7,7 +7,7 @@ import type { RuleDefinition, Strategy } from '../types'
 import RuleBuilder from '../components/RuleBuilder'
 import StrategyAssistant from '../components/StrategyAssistant'
 import InstrumentPanel, { tradeKind } from '../components/InstrumentPanel'
-import { Badge, Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import { Badge, Button, Callout, Card, ErrorPanel, Field, Loading, PageHeader, ToggleSwitch } from '../components/UI'
 
 const defaultDefinition: RuleDefinition = {
   version: 1, name: '我的量化策略', description: '使用条件卡片创建的自定义策略。', symbols: ['SPY'], timeframe: '15Min', warmup_bars: 220,
@@ -46,7 +46,7 @@ export default function StrategyEditor() {
       <Link to="/strategies"><Button variant="ghost"><ArrowLeft size={14} />返回策略库</Button></Link>
       <Button disabled={save.isPending || readOnly} onClick={() => save.mutate()}><Save size={14} />保存新版本</Button>
     </>} />
-    {readOnly && <div className="warning-callout" style={{ marginBottom: 16 }}>内置模板保持只读。请从策略库点击“复制并编辑”。</div>}
+    {readOnly && <Callout variant="info" style={{ marginBottom: 16 }}>内置模板保持只读。请从策略库点击“复制并编辑”。</Callout>}
     {save.error && <div style={{ marginBottom: 16 }}><ErrorPanel message={(save.error as Error).message} /></div>}
     <StrategyAssistant current={id ? { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } : null} disabled={readOnly}
       onDraft={(draft) => { setDefinition(draft); setSymbolsText(draft.symbols.join(', ')) }} />
@@ -96,7 +96,13 @@ export default function StrategyEditor() {
               <Field label="仓位数值"><input type="number" step="0.1" value={definition.position.value} onChange={(e) => setDefinition({ ...definition, position: { ...definition.position, value: Number(e.target.value) } })} /></Field>
               <Field label="订单类型"><select value={definition.order.type} onChange={(e) => setDefinition({ ...definition, order: { ...definition.order, type: e.target.value as 'market' | 'limit' } })}><option value="market">市价单</option><option value="limit">限价单</option></select></Field></div>
             {definition.order.type === 'limit' && <Field label="限价偏移（基点）"><input type="number" value={definition.order.limit_offset_bps} onChange={(e) => setDefinition({ ...definition, order: { ...definition.order, limit_offset_bps: Number(e.target.value) } })} /></Field>}
-            <div className="toggle-row"><div><strong>允许追加仓位</strong><p className="field-hint">适合定投；达到最大建仓次数或仓位上限后停止。超过仓位上限的单笔加仓会被整单拒绝，不会自动缩量。</p></div><button className={`toggle ${definition.position.allow_pyramiding ? 'on' : ''}`} onClick={() => setDefinition({ ...definition, position: { ...definition.position, allow_pyramiding: !definition.position.allow_pyramiding } })}><span /></button></div>
+            <ToggleSwitch
+              label="允许追加仓位"
+              hint="适合定投；达到最大建仓次数或仓位上限后停止。超过仓位上限的单笔加仓会被整单拒绝，不会自动缩量。"
+              checked={definition.position.allow_pyramiding}
+              disabled={readOnly}
+              onChange={(checked) => setDefinition({ ...definition, position: { ...definition.position, allow_pyramiding: checked } })}
+            />
             {definition.position.allow_pyramiding && <Field label="最大建仓次数（含首次建仓）" hint="例如 3 表示首次建仓后最多再加仓 2 次；回测与模拟盘按同一规则计数。"><input type="number" min="1" max="20" value={definition.position.max_additions} onChange={(e) => setDefinition({ ...definition, position: { ...definition.position, max_additions: Number(e.target.value) } })} /></Field>}
             {kind !== 'option' && definition.symbols.length > 1 && <div className="form-grid">
               <Field label="多个标的同时触发时" hint="资金或持仓名额不够时决定谁先成交；回测与模拟盘使用同一顺序，落选原因会写入逐笔决策。">
@@ -111,9 +117,23 @@ export default function StrategyEditor() {
           </div>
           {kind !== 'option' && <div className="form-section">
             <div className="form-section-title"><div><h3>保护性订单</h3><p>Bracket 与移动止损互斥；前后端都会进行校验。</p></div><ShieldCheck size={18} color="#3df6de" /></div>
-            <div className="toggle-row"><div><strong>Bracket 止损止盈</strong><p className="field-hint">{kind === 'short' ? '开空成交后由券商管理：止损在开空价上方，止盈在下方。' : '买单成交后由当前券商管理止损和止盈。'}</p></div><button className={`toggle ${bracket ? 'on' : ''}`} onClick={() => setDefinition({ ...definition, order: { ...definition.order, stop_loss: bracket ? null : { mode: 'percent', value: 2, atr_period: 14 }, take_profit: bracket ? null : { mode: 'percent', value: 4, atr_period: 14 }, trailing_stop: null } })}><span /></button></div>
+            <ToggleSwitch
+              label="Bracket 止损止盈"
+              hint={kind === 'short' ? '开空成交后由券商管理：止损在开空价上方，止盈在下方。' : '买单成交后由当前券商管理止损和止盈。'}
+              checked={bracket}
+              disabled={readOnly}
+              onChange={(checked) => setDefinition({ ...definition, order: { ...definition.order, stop_loss: checked ? { mode: 'percent', value: 2, atr_period: 14 } : null, take_profit: checked ? { mode: 'percent', value: 4, atr_period: 14 } : null, trailing_stop: null } })}
+            />
             {bracket && <div className="form-grid"><Guard label="止损" value={definition.order.stop_loss!} onChange={(stop_loss) => setDefinition({ ...definition, order: { ...definition.order, stop_loss } })} /><Guard label="止盈" value={definition.order.take_profit!} onChange={(take_profit) => setDefinition({ ...definition, order: { ...definition.order, take_profit } })} /></div>}
-            {kind === 'long' && <div className="toggle-row"><div><strong>独立移动止损</strong><p className="field-hint">Alpaca 支持移动止损；当前 IBKR 接入暂不支持，启用时会拦截。</p></div><button className={`toggle ${trailing ? 'on' : ''}`} onClick={() => setDefinition({ ...definition, order: { ...definition.order, trailing_stop: trailing ? null : { mode: 'percent', value: 3 }, stop_loss: null, take_profit: null } })}><span /></button></div>}
+            {kind === 'long' && (
+              <ToggleSwitch
+                label="独立移动止损"
+                hint="Alpaca 支持移动止损；当前 IBKR 接入暂不支持，启用时会拦截。"
+                checked={trailing}
+                disabled={readOnly}
+                onChange={(checked) => setDefinition({ ...definition, order: { ...definition.order, trailing_stop: checked ? { mode: 'percent', value: 3 } : null, stop_loss: null, take_profit: null } })}
+              />
+            )}
             {kind === 'long' && trailing && <div className="form-grid"><Field label="移动方式"><select value={definition.order.trailing_stop!.mode} onChange={(e) => setDefinition({ ...definition, order: { ...definition.order, trailing_stop: { ...definition.order.trailing_stop!, mode: e.target.value as 'percent' | 'price' } } })}><option value="percent">百分比</option><option value="price">固定美元距离</option></select></Field><Field label="移动距离"><input type="number" step="0.1" value={definition.order.trailing_stop!.value} onChange={(e) => setDefinition({ ...definition, order: { ...definition.order, trailing_stop: { ...definition.order.trailing_stop!, value: Number(e.target.value) } } })} /></Field></div>}
           </div>}
           <div className="form-section"><div className="form-section-title"><div><h3>策略级风控</h3><p>全局风险中心仍会应用更严格的限制。</p></div></div>

@@ -585,6 +585,177 @@ def test_daily_bars_are_aggregated_only_from_regular_thirty_minute_volume(
     }
 
 
+def test_regular_hour_and_daily_bars_aggregate_trades_and_volume_weighted_vwap(
+    tmp_path: Path,
+) -> None:
+    index = pd.DatetimeIndex(
+        [
+            "2026-07-14 09:30:00-04:00",
+            "2026-07-14 10:00:00-04:00",
+            "2026-07-14 15:30:00-04:00",
+        ]
+    ).tz_convert("UTC")
+    frame = pd.DataFrame(
+        {
+            "open": [100.0, 102.0, 104.0],
+            "high": [103.0, 105.0, 107.0],
+            "low": [99.0, 101.0, 103.0],
+            "close": [102.0, 104.0, 106.0],
+            "volume": [100.0, 300.0, 600.0],
+            "trades": [10.0, 25.0, 40.0],
+            "vwap": [101.0, 103.0, 105.0],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = frame
+
+    class FakeHistorical:
+        def get_stock_bars(self, _request):
+            return Response()
+
+    service = attached_service(tmp_path, object(), FakeHistorical())
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+
+    hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
+    daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
+
+    assert len(hourly) == 2
+    assert hourly.iloc[0].to_dict() == {
+        "open": 100.0,
+        "high": 105.0,
+        "low": 99.0,
+        "close": 104.0,
+        "volume": 400.0,
+        "trades": 35.0,
+        "vwap": pytest.approx((101.0 * 100.0 + 103.0 * 300.0) / 400.0),
+    }
+    assert hourly.iloc[1].to_dict() == {
+        "open": 104.0,
+        "high": 107.0,
+        "low": 103.0,
+        "close": 106.0,
+        "volume": 600.0,
+        "trades": 40.0,
+        "vwap": pytest.approx(105.0),
+    }
+
+    assert len(daily) == 1
+    assert daily.iloc[0].to_dict() == {
+        "open": 100.0,
+        "high": 107.0,
+        "low": 99.0,
+        "close": 106.0,
+        "volume": 1000.0,
+        "trades": 75.0,
+        "vwap": pytest.approx(
+            (101.0 * 100.0 + 103.0 * 300.0 + 105.0 * 600.0) / 1000.0
+        ),
+    }
+
+
+def test_regular_hour_and_daily_bars_zero_volume_vwap_fallback_and_missing_volume(
+    tmp_path: Path,
+) -> None:
+    index = pd.DatetimeIndex(
+        [
+            "2026-07-14 09:30:00-04:00",
+            "2026-07-14 10:00:00-04:00",
+            "2026-07-14 15:30:00-04:00",
+        ]
+    ).tz_convert("UTC")
+    zero_vol_frame = pd.DataFrame(
+        {
+            "open": [100.0, 102.0, 104.0],
+            "high": [103.0, 105.0, 107.0],
+            "low": [99.0, 101.0, 103.0],
+            "close": [102.0, 104.0, 106.0],
+            "volume": [0.0, 0.0, 0.0],
+            "trades": [0.0, 0.0, 0.0],
+            "vwap": [101.5, 103.5, 105.5],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = zero_vol_frame
+
+    class FakeHistorical:
+        def get_stock_bars(self, _request):
+            return Response()
+
+    service = attached_service(tmp_path, object(), FakeHistorical())
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+
+    hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
+    daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
+
+    assert hourly.iloc[0]["volume"] == 0.0
+    assert hourly.iloc[0]["vwap"] == 103.5
+    assert daily.iloc[0]["volume"] == 0.0
+    assert daily.iloc[0]["vwap"] == 105.5
+
+    no_volume_frame = zero_vol_frame.drop(columns=["volume"])
+    end_ts = pd.Timestamp(end)
+    hourly_no_vol = service._aggregate_regular_hour_bars(no_volume_frame)
+    daily_no_vol = service._aggregate_regular_daily_bars(no_volume_frame, end_ts)
+
+    assert hourly_no_vol.iloc[0]["volume"] == 0.0
+    assert hourly_no_vol.iloc[0]["vwap"] == 103.5
+    assert daily_no_vol.iloc[0]["volume"] == 0.0
+    assert daily_no_vol.iloc[0]["vwap"] == 105.5
+
+
+def test_regular_hour_and_daily_bars_empty_result_columns(
+    tmp_path: Path,
+) -> None:
+    index = pd.DatetimeIndex(["2026-07-14 09:30:00-04:00"]).tz_convert("UTC")
+    frame = pd.DataFrame(
+        {
+            "open": [100.0],
+            "high": [103.0],
+            "low": [99.0],
+            "close": [102.0],
+            "volume": [100.0],
+            "trades": [5.0],
+            "vwap": [101.0],
+            "extra": [42.0],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = frame
+
+    class FakeHistorical:
+        def get_stock_bars(self, _request):
+            return Response()
+
+    service = attached_service(tmp_path, object(), FakeHistorical())
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+
+    hourly_via_api = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
+    daily_via_api = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
+
+    expected_standard = ["open", "high", "low", "close", "volume", "trades", "vwap"]
+    assert hourly_via_api.empty
+    assert list(hourly_via_api.columns) == expected_standard
+    assert daily_via_api.empty
+    assert list(daily_via_api.columns) == expected_standard
+
+    hourly_direct = service._aggregate_regular_hour_bars(frame)
+    daily_direct = service._aggregate_regular_daily_bars(frame, pd.Timestamp(end))
+
+    assert hourly_direct.empty
+    assert list(hourly_direct.columns) == expected_standard + ["extra"]
+    assert daily_direct.empty
+    assert list(daily_direct.columns) == expected_standard
+
+
 def test_recent_daily_cache_is_fifteen_minutes_and_refreshes_incrementally(
     tmp_path: Path,
 ) -> None:

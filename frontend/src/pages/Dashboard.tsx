@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Activity, CircleDollarSign, Landmark, Power, Radio, WalletCards } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
 import { actionLabel, actionTone } from '../labels'
 import { connectionPresentation, enginePresentation } from '../status'
@@ -27,9 +28,8 @@ export default function Dashboard() {
   const clockKnown = typeof portfolio?.market_open === 'boolean'
   const marketOpen = Boolean(portfolio?.market_open)
   const dayChange = account?.day_change_pct ?? undefined
-  const connectionDetail = connectionView.state === 'unconfigured'
-    ? '应用和策略模板已经可以浏览；配置券商模拟账户后即可获取行情、回测并自动交易。'
-    : data.connection.operation_issues?.length
+  const isUnconfigured = connectionView.state === 'unconfigured'
+  const connectionDetail = data.connection.operation_issues?.length
       ? data.connection.operation_issues.map(item => `${item.operation} · ${formatTime(item.at)}`).join('，')
     : data.connection.retry_at
       ? `系统会自动恢复连接，下次重试：${formatTime(data.connection.retry_at)}。`
@@ -47,12 +47,42 @@ export default function Dashboard() {
         actions={<Badge tone={marketOpen ? 'success' : 'neutral'}>{clockKnown ? (marketOpen ? '美股交易中' : '美股已休市') : '市场状态未知'}</Badge>}
       />
       {data.connection.paper === false && <div className="danger-callout" style={{ marginBottom: 16 }}>当前连接 IBKR 真实账户，策略下单将影响真实资金。</div>}
-      {connectionView.state !== 'connected' && (
-        <div className={connectionView.tone === 'danger' ? 'danger-callout' : 'warning-callout'} style={{ marginBottom: 16 }}>
-          <strong>{connectionView.label}</strong>：{data.connection.message || '暂时无法确认券商连接状态'}。{connectionDetail}
-        </div>
+      {isUnconfigured ? (
+        <Card className="onboarding-card">
+          <div className="onboarding-head">
+            <span className="onboarding-badge">快速开始 · 3 步完成模拟盘配置</span>
+            <h2>连接券商模拟账户，解锁行情与自动交易</h2>
+            <p>应用和策略模板已经可以浏览；完成 Alpaca Paper 或 IBKR 模拟连接即可查看行情、运行回测并交易。</p>
+          </div>
+          <div className="onboarding-steps">
+            <div className="onboarding-step active">
+              <strong>1. 连接模拟券商</strong>
+              <p>在设置页填入 Alpaca Paper 密钥或连接 IBKR</p>
+            </div>
+            <div className="onboarding-step">
+              <strong>2. 复制策略并回测</strong>
+              <p>从策略库复制模板并在回测实验室验证</p>
+            </div>
+            <div className="onboarding-step">
+              <strong>3. 启用策略并运行</strong>
+              <p>确认风控后在自动交易页启动引擎</p>
+            </div>
+          </div>
+          <div className="onboarding-actions">
+            <Link to="/settings#broker-credentials" className="button button-primary">配置券商连接 →</Link>
+            <Link to="/strategies" className="button button-ghost">先浏览策略库</Link>
+          </div>
+        </Card>
+      ) : (
+        <>
+          {connectionView.state !== 'connected' && (
+            <div className={connectionView.tone === 'danger' ? 'danger-callout' : 'warning-callout'} style={{ marginBottom: 16 }}>
+              <strong>{connectionView.label}</strong>：{data.connection.message || '暂时无法确认券商连接状态'}。{connectionDetail}
+            </div>
+          )}
+          <SnapshotNotice snapshot={portfolio} />
+        </>
       )}
-      <SnapshotNotice snapshot={portfolio} />
       <div className="stat-grid">
         <StatCard label="账户净值" value={account ? money(account.equity) : '—'} trend={dayChange} detail={account ? '相对上一交易日收盘净值' : '等待一致的券商快照'} icon={<Landmark size={18} />} />
         <StatCard label="可用购买力" value={account ? money(account.buying_power) : '—'} detail={account ? `现金 ${money(account.cash)}` : '账户数据暂不可用'} icon={<CircleDollarSign size={18} />} />

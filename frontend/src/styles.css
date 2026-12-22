@@ -447,3 +447,127 @@ select option { background: #0a111d; }
 .answer-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
 .answer-card strong { display: block; margin-bottom: 4px; }
 @media (max-width: 820px) { .answer-grid { grid-template-columns: 1fr; } }
+
+/* Guided onboarding setup & post-save navigation */
+.onboarding-card {
+  margin-bottom: 16px;
+  padding: 22px 24px;
+  border-color: rgba(61, 246, 222, 0.24);
+  background: linear-gradient(145deg, rgba(12, 22, 34, 0.92), rgba(9, 15, 25, 0.9));
+}
+.onboarding-head { margin-bottom: 18px; }
+.onboarding-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--cyan);
+  background: rgba(61, 246, 222, 0.12);
+  border: 1px solid rgba(61, 246, 222, 0.28);
+  margin-bottom: 10px;
+}
+.onboarding-head h2 {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text);
+  letter-spacing: -0.02em;
+}
+.onboarding-head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.onboarding-step {
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  padding: 14px 15px;
+}
+.onboarding-step.active {
+  border-color: rgba(61, 246, 222, 0.45);
+  background: rgba(61, 246, 222, 0.07);
+}
+.onboarding-step strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: #cbd5e1;
+}
+.onboarding-step.active strong {
+  color: var(--cyan);
+}
+.onboarding-step p {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #6b7f97;
+}
+.onboarding-step.active p {
+  color: #b7cadb;
+}
+.onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.market-setup-prompt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 36px 24px;
+  gap: 8px;
+}
+.market-setup-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--cyan);
+  background: rgba(61, 246, 222, 0.09);
+  border: 1px solid rgba(61, 246, 222, 0.25);
+  margin-bottom: 4px;
+}
+.market-setup-prompt h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+.market-setup-prompt p {
+  margin: 0 0 10px;
+  max-width: 480px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.callout-link {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 11px;
+}
+#broker-credentials {
+  scroll-margin-top: 84px;
+}
+@media (max-width: 820px) {
+  .onboarding-steps { grid-template-columns: 1fr; }
+}

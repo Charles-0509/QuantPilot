@@ -429,6 +429,8 @@ async def market_bars(
     limit: int = Query(default=200, ge=20, le=1000),
     alpaca: AlpacaService = Depends(get_alpaca),
 ) -> list[dict[str, Any]]:
+    if not alpaca.configured:
+        raise HTTPException(status_code=409, detail="券商未配置")
     try:
         cache = await asyncio.to_thread(market_cache_for, request, alpaca) if timeframe in CACHE_TIMEFRAMES else None
         if cache is not None:

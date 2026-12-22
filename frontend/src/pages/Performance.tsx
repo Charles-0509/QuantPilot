@@ -1,11 +1,12 @@
-import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
 import EquityChart from '../components/EquityChart'
-import { Badge, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
-import type { StrategyPerformance } from '../types'
+import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
+import type { StrategyPerformanceDetail, StrategyPerformanceSummary } from '../types'
 
+const TRADE_PAGE_SIZE = 25
 const OCC = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
 function unit(symbol: string) {
   return OCC.test(symbol) ? '张' : '股'
@@ -23,14 +24,31 @@ function minutes(value: number | null) {
 export default function Performance() {
   const query = useQuery({
     queryKey: ['performance'],
-    queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformance[]; paper?: boolean; broker?: string }>('/api/performance/strategies'),
+    queryFn: () => api<{ as_of: string; prices_status: string; closes_status?: string; strategies: StrategyPerformanceSummary[]; paper?: boolean; broker?: string }>('/api/performance/strategies'),
     refetchInterval: 60000,
   })
   const [selected, setSelected] = useState<string | null>(null)
+  const [tradePage, setTradePage] = useState(1)
+  const rows = query.data?.strategies ?? []
+  const current = rows.find((row) => row.strategy_id === selected) || rows[0]
+  const currentId = current?.strategy_id ?? null
+
+  useEffect(() => {
+    setTradePage(1)
+  }, [currentId])
+
+  const detailQuery = useQuery({
+    queryKey: ['performance-detail', currentId, tradePage, TRADE_PAGE_SIZE],
+    queryFn: () =>
+      api<StrategyPerformanceDetail>(
+        `/api/performance/strategies/${encodeURIComponent(currentId!)}?page=${tradePage}&page_size=${TRADE_PAGE_SIZE}`,
+      ),
+    enabled: Boolean(currentId),
+    placeholderData: keepPreviousData,
+  })
+
   if (query.isLoading) return <Loading label="正在按策略汇总模拟盘成交" />
   if (query.error) return <ErrorPanel message={(query.error as Error).message} />
-  const rows = query.data!.strategies
-  const current = rows.find((row) => row.strategy_id === selected) || rows[0]
   const total = rows.some(row => row.total_pnl == null) ? null : rows.reduce((sum, row) => sum + (row.total_pnl ?? 0), 0)
 
   return <>
@@ -44,11 +62,16 @@ export default function Performance() {
         <Badge tone={total == null ? 'warning' : total >= 0 ? 'success' : 'danger'}>{total == null ? '合计待估值' : `合计 ${money(total)}`}</Badge></div>
       {rows.length ? <div className="table-scroll"><table className="data-table">
         <thead><tr><th>策略</th><th>总盈亏</th><th>已实现</th><th>未实现</th><th>交易</th><th>胜率</th><th>盈亏比</th><th title="按每日收盘价盯市的策略净值最大回撤，含未实现盈亏">盯市最大回撤</th><th title="只看已平仓交易的累计盈亏，不含持仓浮亏">已实现盈亏回撤</th><th>状态</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.strategy_id} onClick={() => setSelected(row.strategy_id)} style={{ cursor: 'pointer', background: row.strategy_id === current?.strategy_id ? 'rgba(61,246,222,.06)' : undefined }}>
+        <tbody>{rows.map((row) => <tr key={row.strategy_id} onClick={() => {
+          if (row.strategy_id !== current?.strategy_id) {
+            setSelected(row.strategy_id)
+            setTradePage(1)
+          }
+        }} style={{ cursor: 'pointer', background: row.strategy_id === current?.strategy_id ? 'rgba(61,246,222,.06)' : undefined }}>
           <td><strong>{row.name}</strong><div className="field-hint">{row.symbols.join(' · ')}</div></td>
           <td className={pnlClass(row.total_pnl)}>{row.total_pnl == null ? '待估值' : money(row.total_pnl)}</td>
           <td className={pnlClass(row.realized_pnl)}>{money(row.realized_pnl)}</td>
-          <td className={pnlClass(row.unrealized_pnl)}>{row.open_lots.length && row.unrealized_pnl != null ? money(row.unrealized_pnl) : '—'}</td>
+          <td className={pnlClass(row.unrealized_pnl)}>{row.open_lot_count > 0 && row.unrealized_pnl != null ? money(row.unrealized_pnl) : '—'}</td>
           <td>{row.trades}</td>
           <td>{row.win_rate == null ? '—' : `${row.win_rate.toFixed(0)}%`}</td>
           <td>{row.profit_factor == null ? (row.trades && !row.losses ? '无亏损' : '—') : row.profit_factor.toFixed(2)}</td>
@@ -57,11 +80,34 @@ export default function Performance() {
           <td><Badge tone={row.enabled ? 'success' : 'neutral'}>{row.enabled ? '已启用' : '已停用'}</Badge></td>
         </tr>)}</tbody></table></div> : <Empty title="还没有策略成交" detail="策略在模拟盘成交后，这里会自动出现。" />}
     </Card>
-    {current && <StrategyDetail row={current} />}
+    {current && (
+      detailQuery.error
+        ? <div style={{ marginTop: 16 }}><ErrorPanel message={(detailQuery.error as Error).message} /></div>
+        : detailQuery.data
+          ? <StrategyDetail row={detailQuery.data} page={tradePage} pageSize={TRADE_PAGE_SIZE} onPageChange={setTradePage} />
+          : <div style={{ marginTop: 16 }}><Loading label="正在加载策略明细" /></div>
+    )}
   </>
 }
 
-function StrategyDetail({ row }: { row: StrategyPerformance }) {
+function StrategyDetail({
+  row,
+  page,
+  pageSize,
+  onPageChange,
+}: {
+  row: StrategyPerformanceDetail
+  page: number
+  pageSize: number
+  onPageChange: (nextPage: number) => void
+}) {
+  const equitySeries = useMemo(
+    () => (row.mtm_curve ?? []).map((point) => ({ timestamp: point.date, equity: point.equity })),
+    [row.mtm_curve],
+  )
+  const totalTrades = row.total_trades ?? row.trade_list.length
+  const totalPages = Math.max(1, row.total_pages ?? Math.ceil(totalTrades / pageSize))
+
   return <>
     <div className="two-column" style={{ marginTop: 16 }}>
       <Card>
@@ -83,14 +129,14 @@ function StrategyDetail({ row }: { row: StrategyPerformance }) {
         {row.valuation_complete === false && <div className="warning-callout" style={{ margin: '0 16px 12px' }}>
           估值不完整。{row.valuation_missing?.length ? `${row.valuation_missing.join('、')} 部分交易日缺价，沿用最近收盘价或开仓价。` : '暂时无法核对当前持仓价格。'}
         </div>}
-        {row.mtm_curve?.length ? <EquityChart equity={row.mtm_curve.map((point) => ({ timestamp: point.date, equity: point.equity }))} /> : <Empty title="尚无可估值的持仓或交易" />}
+        {equitySeries.length ? <EquityChart equity={equitySeries} /> : <Empty title="尚无可估值的持仓或交易" />}
         <p className="field-hint" style={{ padding: '0 16px 14px' }}>已实现盈亏最大回撤：{row.trades ? money(row.realized_max_drawdown ?? row.max_drawdown) : '—'}（只看已平仓交易，持仓浮亏不计入）{row.fees ? ` · 佣金合计 ${money(row.fees)}` : ''}</p>
       </Card>
     </div>
     <Card style={{ marginTop: 16 } as any}>
       <div className="card-header"><div><h2>逐笔交易</h2><p>入场理由来自开仓信号，离场方式来自成交订单类型；期权盈亏按每张 100 股计算</p></div></div>
       {row.open_lots.length > 0 && <div className="warning-callout" style={{ margin: '0 16px 12px' }}>未平仓：{row.open_lots.map((lot) => `${lot.symbol}${lot.side === 'short' ? '（空头）' : ''} ${lot.qty} ${unit(lot.symbol)} @ ${money(lot.entry_price)}`).join('；')}</div>}
-      {row.trade_list.length ? <div className="table-scroll"><table className="data-table">
+      {row.trade_list.length ? <><div className="table-scroll"><table className="data-table">
         <thead><tr><th>代码</th><th>入场</th><th>离场</th><th>数量</th><th>盈亏</th><th>持仓</th><th>离场方式</th><th>入场理由</th></tr></thead>
         <tbody>{row.trade_list.map((trade) => <tr key={`${trade.exit_order_id}-${trade.entry_time}`}>
           <td className="symbol-cell">{trade.symbol}{trade.side === 'short' && <div className="field-hint">做空</div>}</td>
@@ -101,7 +147,12 @@ function StrategyDetail({ row }: { row: StrategyPerformance }) {
           <td>{minutes(trade.holding_minutes)}</td>
           <td>{trade.exit_label}{trade.exit_reason ? `：${trade.exit_reason}` : ''}</td>
           <td>{trade.entry_reason || '—'}</td>
-        </tr>)}</tbody></table></div> : <Empty title="尚无已平仓交易" />}
+        </tr>)}</tbody></table></div>
+        {totalPages > 1 && <div className="table-pagination">
+          <Button variant="ghost" disabled={page <= 1} onClick={() => onPageChange(page - 1)}>上一页</Button>
+          <span>第 {page} / {totalPages} 页（共 {totalTrades} 笔）</span>
+          <Button variant="ghost" disabled={page >= totalPages} onClick={() => onPageChange(page + 1)}>下一页</Button>
+        </div>}</> : <Empty title="尚无已平仓交易" />}
     </Card>
   </>
 }

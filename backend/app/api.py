@@ -1810,7 +1810,41 @@ async def performance_strategies(
                     "closes_status": closes_status,
                     "paper": bool(getattr(alpaca, "paper", True)),
                     "broker": getattr(alpaca, "broker_name", "alpaca"),
-                    "strategies": strategy_performance(db, user_id, prices, closes, account=order_state.account_scope(alpaca))}
+                    "strategies": strategy_performance(
+                        db, user_id, prices, closes,
+                        account=order_state.account_scope(alpaca),
+                        include_details=False,
+                    )}
+    return await asyncio.to_thread(read)
+
+
+@router.get("/performance/strategies/{strategy_id}")
+async def performance_strategy_detail(
+    strategy_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    engine: TradingEngine = Depends(get_engine),
+    alpaca: AlpacaService = Depends(get_alpaca),
+    user_id: int = Depends(current_user_id),
+) -> dict[str, Any]:
+    portfolio_snapshot = await engine.portfolio_snapshot()
+
+    def read() -> dict[str, Any]:
+        with SessionLocal() as db:
+            prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []
+                      if portfolio_snapshot["status"] == "ok" and row.get("current_price")}
+            closes, _ = performance_daily_closes(alpaca, db, user_id)
+            rows = strategy_performance(
+                db, user_id, prices, closes,
+                account=order_state.account_scope(alpaca),
+                strategy_id=strategy_id,
+                include_details=True,
+                page=page,
+                page_size=page_size,
+            )
+            if not rows:
+                raise HTTPException(status_code=404, detail="Strategy performance not found")
+            return rows[0]
     return await asyncio.to_thread(read)
 
 

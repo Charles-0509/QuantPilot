@@ -20,6 +20,7 @@ Two drawdowns are reported (checklist 05):
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -62,7 +63,7 @@ def _fill_time(record: OrderRecord) -> datetime:
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
-def exit_kind(record: OrderRecord, signal: Signal | None) -> str:
+def exit_kind(record: OrderRecord, signal: Signal | Any | None) -> str:
     order_type = str(record.order_type or _order_payload(record).get("type") or "").lower().split(".")[-1]
     if order_type == "option_expiration":
         return "expiration"
@@ -169,7 +170,27 @@ def mark_to_market(trades: list[dict[str, Any]], open_lots: list[dict[str, Any]]
             "complete": all(point["complete"] for point in curve), "missing": sorted(missing)}
 
 
-def _max_drawdown(values: list[float]) -> float:
+_SIGNAL_QUERY_CHUNK_SIZE = 500
+
+
+def _load_signals(db: Session, user_id: int, signal_ids: set[str]) -> dict[str, Any]:
+    if not signal_ids:
+        return {}
+    ordered_ids = sorted(signal_ids)
+    signals: dict[str, Any] = {}
+    for offset in range(0, len(ordered_ids), _SIGNAL_QUERY_CHUNK_SIZE):
+        chunk = ordered_ids[offset:offset + _SIGNAL_QUERY_CHUNK_SIZE]
+        for row in db.execute(
+            select(Signal.id, Signal.action, Signal.reason).where(
+                Signal.user_id == user_id,
+                Signal.id.in_(chunk),
+            )
+        ).all():
+            signals[row.id] = row
+    return signals
+
+
+def _max_drawdown(values: Iterable[float]) -> float:
     peak, worst = 0.0, 0.0
     for value in values:
         peak = max(peak, value)
@@ -177,21 +198,42 @@ def _max_drawdown(values: list[float]) -> float:
     return worst
 
 
-def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | None = None,
-                         closes: dict[str, pd.Series] | None = None, *, account: str | None = None) -> list[dict[str, Any]]:
+def strategy_performance(
+    db: Session,
+    user_id: int,
+    prices: dict[str, float] | None = None,
+    closes: dict[str, pd.Series] | None = None,
+    *,
+    account: str | None = None,
+    strategy_id: str | None = None,
+    include_details: bool = True,
+    page: int | None = None,
+    page_size: int | None = None,
+) -> list[dict[str, Any]]:
     prices = prices or {}
-    strategies = {row.id: row for row in db.scalars(select(Strategy).where(
-        Strategy.owner_user_id == user_id, Strategy.is_template.is_(False))).all()}
+    strategy_stmt = select(Strategy).where(
+        Strategy.owner_user_id == user_id, Strategy.is_template.is_(False))
+    if strategy_id is not None:
+        strategy_stmt = strategy_stmt.where(Strategy.id == strategy_id)
+    strategies = {row.id: row for row in db.scalars(strategy_stmt).all()}
+
+    position_stmt = select(StrategyPosition).where(StrategyPosition.user_id == user_id)
+    if strategy_id is not None:
+        position_stmt = position_stmt.where(StrategyPosition.strategy_id == strategy_id)
     owned = defaultdict(float)
-    for row in db.scalars(select(StrategyPosition).where(StrategyPosition.user_id == user_id)).all():
+    for row in db.scalars(position_stmt).all():
         owned[(row.strategy_id, row.symbol.upper())] += abs(row.qty)
+
     statement = select(OrderRecord).where(
         OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0)
+    if strategy_id is not None:
+        statement = statement.where(OrderRecord.strategy_id == strategy_id)
     if account is not None:
         statement = statement.where((OrderRecord.account_scope == account) |
             (OrderRecord.account_scope.is_(None) if account.startswith("alpaca:paper:") else False))
     records = db.scalars(statement).all()
-    signals = {row.id: row for row in db.scalars(select(Signal).where(Signal.user_id == user_id)).all()}
+    signal_ids = {record.signal_id for record in records if record.signal_id}
+    signals = _load_signals(db, user_id, signal_ids)
 
     lots: dict[tuple[str, str], list] = defaultdict(list)
     trades: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -249,79 +291,101 @@ def strategy_performance(db: Session, user_id: int, prices: dict[str, float] | N
     open_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
     cleared_by_strategy: dict[str, float] = defaultdict(float)
     unpriced_by_strategy: dict[str, float] = defaultdict(float)
-    for strategy_id, symbol in sorted(set(owned) | set(lots)):
-        queue = lots[(strategy_id, symbol)]
-        held = owned.get((strategy_id, symbol), 0.0)
+    for sid, symbol in sorted(set(owned) | set(lots)):
+        queue = lots[(sid, symbol)]
+        held = owned.get((sid, symbol), 0.0)
         for lot in queue:
             # A historical adjustment can have no attributable exit.
             qty = min(lot["qty"], held)
             held -= qty
             if lot["qty"] - qty > 1e-9:
-                cleared_by_strategy[strategy_id] += lot["qty"] - qty
+                cleared_by_strategy[sid] += lot["qty"] - qty
             if qty > 1e-9:
                 mark = prices.get(symbol)
                 sign = -1 if lot.get("short") else 1
-                open_by_strategy[strategy_id].append({
+                open_by_strategy[sid].append({
                     "symbol": symbol, "qty": qty, "side": "short" if lot.get("short") else "long",
                     "entry_price": lot["price"], "entry_time": lot["time"], "current_price": mark,
                     "entry_fee": qty * lot["fee_per_unit"],
                     "unrealized_pnl": ((mark - lot["price"]) * qty * sign * multiplier(symbol)
                                        - qty * lot["fee_per_unit"]) if mark else None})
         if held > 1e-9:
-            unpriced_by_strategy[strategy_id] += held
+            unpriced_by_strategy[sid] += held
 
     result = []
-    for strategy_id in set(strategies) | set(trades) | set(open_by_strategy) | set(unpriced_by_strategy):
-        strategy = strategies.get(strategy_id)
-        rows = sorted(trades.get(strategy_id, []), key=lambda item: item["exit_time"])
-        open_rows = open_by_strategy.get(strategy_id, [])
-        if not rows and not open_rows and not unpriced_by_strategy.get(strategy_id) and not (strategy and strategy.enabled):
+    for sid in set(strategies) | set(trades) | set(open_by_strategy) | set(unpriced_by_strategy):
+        strategy = strategies.get(sid)
+        rows = sorted(trades.get(sid, []), key=lambda item: item["exit_time"])
+        open_rows = open_by_strategy.get(sid, [])
+        if not rows and not open_rows and not unpriced_by_strategy.get(sid) and not (strategy and strategy.enabled):
             continue
         wins = [row["pnl"] for row in rows if row["pnl"] > 0]
         losses = [row["pnl"] for row in rows if row["pnl"] <= 0]
-        cumulative, curve = 0.0, []
+        cumulative = 0.0
+        peak = 0.0
+        realized_drawdown = 0.0
         for row in rows:
             cumulative += row["pnl"]
-            curve.append({"time": row["exit_time"], "pnl": cumulative})
-        by_exit: dict[str, dict[str, float]] = {}
-        for row in rows:
-            bucket = by_exit.setdefault(row["exit_label"], {"count": 0, "pnl": 0.0})
-            bucket["count"] += 1
-            bucket["pnl"] += row["pnl"]
-        current_complete = (not unpriced_by_strategy.get(strategy_id)
+            peak = max(peak, cumulative)
+            realized_drawdown = min(realized_drawdown, cumulative - peak)
+        current_complete = (not unpriced_by_strategy.get(sid)
                             and all(row["unrealized_pnl"] is not None for row in open_rows))
-        reconciled = not (cleared_by_strategy.get(strategy_id) or unmatched_sells.get(strategy_id))
+        reconciled = not (cleared_by_strategy.get(sid) or unmatched_sells.get(sid))
         unrealized = sum(row["unrealized_pnl"] for row in open_rows) if current_complete else None
         realized = sum(row["pnl"] for row in rows)
         mtm = mark_to_market(rows, open_rows, closes, prices)
-        realized_drawdown = _max_drawdown([point["pnl"] for point in curve])
-        result.append({
-            "strategy_id": strategy_id, "name": strategy.name if strategy else strategy_id,
+        item: dict[str, Any] = {
+            "strategy_id": sid, "name": strategy.name if strategy else sid,
             "enabled": bool(strategy and strategy.enabled),
             "symbols": (strategy.definition or {}).get("symbols", []) if strategy else [],
             "realized_pnl": realized, "unrealized_pnl": unrealized,
             "total_pnl": realized + unrealized if current_complete and reconciled else None,
             "trades": len(rows), "wins": len(wins), "losses": len(losses),
             "win_rate": len(wins) / len(rows) * 100 if rows else None,
-            "avg_win": sum(wins) / len(wins) if wins else None,
-            "avg_loss": sum(losses) / len(losses) if losses else None,
             "profit_factor": sum(wins) / abs(sum(losses)) if losses and sum(losses) < 0 else None,
             "max_drawdown": realized_drawdown,
             "realized_max_drawdown": realized_drawdown,
             "mtm_max_drawdown_pct": mtm["max_drawdown_pct"],
+            "valuation_complete": mtm["complete"] and current_complete and reconciled,
+            "open_lot_count": len(open_rows),
+        }
+        if not include_details:
+            result.append(item)
+            continue
+        by_exit: dict[str, dict[str, float]] = {}
+        for row in rows:
+            bucket = by_exit.setdefault(row["exit_label"], {"count": 0, "pnl": 0.0})
+            bucket["count"] += 1
+            bucket["pnl"] += row["pnl"]
+        ordered_trades = list(reversed(rows))
+        total_trades = len(ordered_trades)
+        if page is not None and page_size is not None:
+            start = (page - 1) * page_size
+            trade_list = ordered_trades[start:start + page_size]
+            total_pages = max(1, (total_trades + page_size - 1) // page_size)
+        else:
+            trade_list = ordered_trades
+            total_pages = None
+        item.update({
+            "avg_win": sum(wins) / len(wins) if wins else None,
+            "avg_loss": sum(losses) / len(losses) if losses else None,
             "capital_base": mtm["capital_base"],
             "mtm_curve": mtm["curve"],
-            "valuation_complete": mtm["complete"] and current_complete and reconciled,
-            "unpriced_owned_qty": unpriced_by_strategy.get(strategy_id, 0.0),
+            "unpriced_owned_qty": unpriced_by_strategy.get(sid, 0.0),
             "valuation_missing": mtm["missing"],
             "fees": sum(row.get("fees", 0.0) for row in rows) + sum(lot["entry_fee"] for lot in open_rows),
             "avg_holding_minutes": sum(row["holding_minutes"] for row in rows) / len(rows) if rows else None,
-            "exit_breakdown": by_exit, "curve": curve, "trade_list": list(reversed(rows)),
-            "open_lots": open_rows, "ownership_cleared_qty": cleared_by_strategy.get(strategy_id, 0.0),
-            "unmatched_sell_qty": unmatched_sells.get(strategy_id, 0.0),
+            "exit_breakdown": by_exit, "trade_list": trade_list, "total_trades": total_trades,
+            "open_lots": open_rows, "ownership_cleared_qty": cleared_by_strategy.get(sid, 0.0),
+            "unmatched_sell_qty": unmatched_sells.get(sid, 0.0),
             "diagnosis": diagnose(rows, by_exit, open_rows),
             "first_trade_at": rows[0]["entry_time"] if rows else None,
         })
+        if total_pages is not None:
+            item["page"] = page
+            item["page_size"] = page_size
+            item["total_pages"] = total_pages
+        result.append(item)
     return sorted(result, key=lambda item: (item["total_pnl"] is not None, item["total_pnl"] or 0), reverse=True)
 
 

@@ -187,3 +187,149 @@ async def test_responses_api_reasoning_model_drops_unsupported_parameters():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         assert await test_connection(provider='openai_responses', base_url='https://api.openai.com/v1', model='o3', api_key='k', client=client) == '连接成功'
     assert 'max_output_tokens' not in bodies[-1] and len(bodies) == 2
+
+
+def test_signal_query_projects_columns_skips_when_empty_and_chunks_in_clause(tmp_path):
+    from datetime import timedelta
+    from sqlalchemy import event
+
+    db = session(tmp_path)
+    when = datetime(2026, 11, 3, 14, 30, tzinfo=timezone.utc)
+    db.add(Strategy(id='s', owner_user_id=1, name='策略A', enabled=True, definition={'symbols': ['SPY']}))
+    db.add(Signal(id='unlinked', user_id=1, strategy_id='s', symbol='SPY', unique_key='unlinked',
+                  bar_timestamp=when, action='buy', price=100, reason='unused', payload={'huge': [1] * 100}))
+    db.add(order('buy-no-sig', 'buy', 1, 100, 0, signal_id=None))
+    db.commit()
+
+    signal_sqls: list[str] = []
+
+    def before_exec(conn, cursor, statement, parameters, context, executemany):
+        if 'signals' in statement.lower():
+            signal_sqls.append(statement)
+
+    event.listen(db.get_bind(), 'before_cursor_execute', before_exec)
+    try:
+        strategy_performance(db, 1, {'SPY': 101})
+        assert signal_sqls == []
+
+        extra_objs = []
+        for idx in range(520):
+            ts = when + timedelta(seconds=idx + 1)
+            sig_id = f'sig-{idx}'
+            extra_objs.append(Signal(
+                id=sig_id, user_id=1, strategy_id='s', symbol='SPY', unique_key=sig_id,
+                bar_timestamp=ts, action='buy', price=100, reason=f'r-{idx}', payload={'blob': idx},
+            ))
+            extra_objs.append(OrderRecord(
+                id=f'ord-{idx}', user_id=1, strategy_id='s', signal_id=sig_id,
+                client_order_id=f'qp-ord-{idx}', symbol='SPY', side='buy', order_type='market',
+                qty=1, filled_qty=1, filled_avg_price=100, status='filled',
+                submitted_at=ts, raw={'filled_at': ts.isoformat()},
+            ))
+        db.add_all(extra_objs)
+        db.commit()
+
+        signal_sqls.clear()
+        strategy_performance(db, 1, {'SPY': 101})
+        assert len(signal_sqls) == 2
+        for sql in signal_sqls:
+            lower = sql.lower()
+            assert 'payload' not in lower
+            assert 'signals.id' in lower and 'signals.action' in lower and 'signals.reason' in lower
+    finally:
+        event.remove(db.get_bind(), 'before_cursor_execute', before_exec)
+
+
+@pytest.mark.asyncio
+async def test_performance_endpoints_split_summary_detail_and_paginate_trades(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from app import api as api_module
+
+    engine_db = create_engine(f"sqlite:///{tmp_path / 'perf_api.db'}")
+    Base.metadata.create_all(engine_db)
+    local_session = sessionmaker(bind=engine_db, expire_on_commit=False)
+
+    base_time = datetime(2026, 11, 3, 14, 30, tzinfo=timezone.utc)
+    with local_session() as db:
+        db.add_all([
+            Strategy(id='s1', owner_user_id=1, name='高频测试', enabled=True, definition={'symbols': ['SPY']}),
+            Strategy(id='s2', owner_user_id=1, name='低频测试', enabled=True, definition={'symbols': ['QQQ']}),
+        ])
+        objs = []
+        for idx in range(30):
+            t_in = base_time + timedelta(minutes=idx * 10)
+            t_out = t_in + timedelta(minutes=5)
+            objs.append(OrderRecord(
+                id=f's1-in-{idx}', user_id=1, strategy_id='s1', client_order_id=f'c-s1-in-{idx}',
+                symbol='SPY', side='buy', order_type='market', qty=1, filled_qty=1, filled_avg_price=100,
+                status='filled', submitted_at=t_in, raw={'filled_at': t_in.isoformat()},
+            ))
+            objs.append(OrderRecord(
+                id=f's1-out-{idx}', user_id=1, strategy_id='s1', client_order_id=f'c-s1-out-{idx}',
+                symbol='SPY', side='sell', order_type='market', qty=1, filled_qty=1, filled_avg_price=102 if idx % 2 == 0 else 99,
+                status='filled', submitted_at=t_out, raw={'filled_at': t_out.isoformat()},
+            ))
+        # Open lot for s1
+        t_open = base_time + timedelta(hours=10)
+        objs.append(OrderRecord(
+            id='s1-open', user_id=1, strategy_id='s1', client_order_id='c-s1-open',
+            symbol='SPY', side='buy', order_type='market', qty=2, filled_qty=2, filled_avg_price=100,
+            status='filled', submitted_at=t_open, raw={'filled_at': t_open.isoformat()},
+        ))
+        objs.append(StrategyPosition(user_id=1, strategy_id='s1', symbol='SPY', qty=2))
+        db.add_all(objs)
+        db.commit()
+
+    class DummyEngine:
+        async def portfolio_snapshot(self):
+            return {
+                'as_of': '2026-11-04T00:00:00Z',
+                'status': 'ok',
+                'positions': [{'symbol': 'SPY', 'current_price': 105.0}],
+            }
+
+    class DummyAlpaca:
+        configured = False
+        paper = True
+        broker_name = 'alpaca'
+
+    monkeypatch.setattr(api_module, 'SessionLocal', local_session)
+    monkeypatch.setattr(api_module.order_state, 'account_scope', lambda _a: None)
+
+    summary_resp = await api_module.performance_strategies(engine=DummyEngine(), alpaca=DummyAlpaca(), user_id=1)
+    by_id = {row['strategy_id']: row for row in summary_resp['strategies']}
+    assert set(by_id) == {'s1', 's2'}
+    s1_summary = by_id['s1']
+    assert s1_summary['open_lot_count'] == 1
+    assert s1_summary['trades'] == 30
+    assert s1_summary['unrealized_pnl'] == pytest.approx(10.0)
+    for omitted in ('curve', 'mtm_curve', 'trade_list', 'diagnosis', 'exit_breakdown', 'open_lots'):
+        assert omitted not in s1_summary
+
+    with local_session() as db:
+        full_rows = strategy_performance(db, 1, {'SPY': 105.0})
+    full_s1 = next(row for row in full_rows if row['strategy_id'] == 's1')
+    assert 'curve' not in full_s1
+    assert len(json.dumps(summary_resp['strategies'], default=str)) < len(json.dumps(full_rows, default=str))
+
+    page1 = await api_module.performance_strategy_detail(
+        strategy_id='s1', page=1, page_size=25, engine=DummyEngine(), alpaca=DummyAlpaca(), user_id=1,
+    )
+    page2 = await api_module.performance_strategy_detail(
+        strategy_id='s1', page=2, page_size=25, engine=DummyEngine(), alpaca=DummyAlpaca(), user_id=1,
+    )
+    assert page1['total_trades'] == 30 and page1['total_pages'] == 2 and page1['page'] == 1 and page1['page_size'] == 25
+    assert len(page1['trade_list']) == 25 and len(page2['trade_list']) == 5
+    assert page1['trade_list'] + page2['trade_list'] == full_s1['trade_list']
+    assert page1['diagnosis'] == full_s1['diagnosis']
+    assert page1['exit_breakdown'] == full_s1['exit_breakdown']
+    assert page1['mtm_curve'] == full_s1['mtm_curve']
+    assert 'curve' not in page1
+
+    with pytest.raises(HTTPException) as exc_info:
+        await api_module.performance_strategy_detail(
+            strategy_id='non-existent', page=1, page_size=25, engine=DummyEngine(), alpaca=DummyAlpaca(), user_id=1,
+        )
+    assert exc_info.value.status_code == 404
+

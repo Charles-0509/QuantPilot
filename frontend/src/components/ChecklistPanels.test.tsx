@@ -135,16 +135,26 @@ describe('checklist 02/04/03: backtest explanations', () => {
 
 describe('checklist 05: mark-to-market performance', () => {
   it('shows both drawdowns and flags incomplete valuation', async () => {
-    api.mockResolvedValue({ as_of: 'now', prices_status: 'ok', strategies: [{
+    const summary = {
       strategy_id: 's', name: '全仓', enabled: true, symbols: ['AAA'], realized_pnl: 5000, unrealized_pnl: 0, total_pnl: 5000,
-      trades: 1, wins: 1, losses: 0, win_rate: 100, avg_win: 5000, avg_loss: null, profit_factor: null, max_drawdown: 0,
-      realized_max_drawdown: 0, mtm_max_drawdown_pct: -30, capital_base: 100000, valuation_complete: false, valuation_missing: [],
+      trades: 1, wins: 1, losses: 0, win_rate: 100, profit_factor: null, max_drawdown: 0,
+      realized_max_drawdown: 0, mtm_max_drawdown_pct: -30, valuation_complete: false, open_lot_count: 0,
+    }
+    const detail = {
+      ...summary,
+      avg_win: 5000, avg_loss: null, capital_base: 100000, valuation_missing: [],
       mtm_curve: [{ date: '2026-03-02', equity: 100000, realized: 0, unrealized: 0, complete: true }],
-      avg_holding_minutes: 60, exit_breakdown: {}, curve: [], trade_list: [], open_lots: [], ownership_cleared_qty: 0,
-      unmatched_sell_qty: 0, diagnosis: [], first_trade_at: null }] })
+      avg_holding_minutes: 60, exit_breakdown: {}, trade_list: [], total_trades: 0, page: 1, page_size: 25, total_pages: 1,
+      open_lots: [], ownership_cleared_qty: 0, unmatched_sell_qty: 0, diagnosis: [], first_trade_at: null,
+    }
+    api.mockImplementation((path: string) => {
+      if (path === '/api/performance/strategies') return Promise.resolve({ as_of: 'now', prices_status: 'ok', strategies: [summary] })
+      if (path.startsWith('/api/performance/strategies/s')) return Promise.resolve(detail)
+      return Promise.reject(new Error(`Unexpected path: ${path}`))
+    })
     show(<Performance />)
     expect(await screen.findByText('-30.00%')).toBeInTheDocument()
-    expect(screen.getByText('最大回撤 -30.00%')).toBeInTheDocument()
+    expect(await screen.findByText('最大回撤 -30.00%')).toBeInTheDocument()
     expect(screen.getAllByText('估值不完整').length).toBeGreaterThan(0)
     expect(screen.getByText(/资本基准 = 历史最大占用资金（US\$100000.00）/)).toBeInTheDocument()
   })

@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, Copy, Filter, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
+import { BarChart3, Copy, LoaderCircle, Play, Plus, Settings2, Sparkles, Square, Trash2 } from 'lucide-react'
 import { Link, useNavigate } from 'react-router-dom'
 import { api } from '../api'
+import { formatErrorMessage } from '../errors'
 import type { Strategy } from '../types'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading, PageHeader } from '../components/UI'
+import { useToast } from '../components/Toast'
 import { TRADE_KIND_LABEL, tradeKind } from '../components/InstrumentPanel'
 
 const PRESET_GROUPS = [
@@ -15,15 +17,33 @@ const PRESET_GROUPS = [
   { label: '日线', value: '1Day' },
 ]
 
+type StrategyAction = 'clone' | 'enable' | 'disable' | 'delete'
+
+const ACTION_PENDING_LABELS: Record<StrategyAction, string> = {
+  clone: '正在复制...',
+  enable: '正在启用...',
+  disable: '正在停止...',
+  delete: '正在删除...',
+}
+
+const ACTION_SUCCESS_MESSAGES: Record<StrategyAction, string> = {
+  clone: '策略已复制，正在打开编辑器',
+  enable: '策略已启用',
+  disable: '策略已停止',
+  delete: '策略已删除',
+}
+
 export default function Strategies() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const toast = useToast()
   const [filter, setFilter] = useState('ALL')
   const [search, setSearch] = useState('')
+  const pendingIdsRef = useRef<Set<string>>(new Set())
 
   const strategies = useQuery({ queryKey: ['strategies'], queryFn: () => api<Strategy[]>('/api/strategies') })
   const mutate = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'clone' | 'enable' | 'disable' | 'delete' }) => {
+    mutationFn: ({ id, action }: { id: string; action: StrategyAction }) => {
       if (action === 'delete') {
         return api<any>(`/api/strategies/${id}`, { method: 'DELETE' })
       }
@@ -31,14 +51,38 @@ export default function Strategies() {
     },
     onSuccess: (strategy, variables) => {
       queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      toast.success(ACTION_SUCCESS_MESSAGES[variables.action])
       if (variables.action === 'clone' && strategy?.id) {
         navigate(`/strategies/${strategy.id}`)
       }
     },
+    onError: (err) => {
+      toast.error(formatErrorMessage(err, '策略操作失败，请稍后重试'))
+    },
+    onSettled: (_data, _error, variables) => {
+      if (variables?.id) pendingIdsRef.current.delete(variables.id)
+    },
   })
 
+  const handleAction = (id: string, action: StrategyAction) => {
+    if (pendingIdsRef.current.has(id)) return
+    if (mutate.isPending && mutate.variables?.id === id) return
+    pendingIdsRef.current.add(id)
+    mutate.mutate({ id, action })
+  }
+
   if (strategies.isLoading) return <Loading label="正在加载策略库" />
-  if (strategies.error) return <ErrorPanel message={(strategies.error as Error).message} />
+  if (strategies.error) {
+    return (
+      <ErrorPanel
+        title="暂时无法加载策略库"
+        error={strategies.error}
+        onRetry={() => strategies.refetch()}
+        retrying={strategies.isFetching}
+        secondaryAction={{ label: '返回总览', to: '/' }}
+      />
+    )
+  }
 
   const allStrategies = strategies.data || []
   const filterFn = (item: Strategy) => {
@@ -111,7 +155,8 @@ export default function Strategies() {
           <StrategyCard
             key={strategy.id}
             strategy={strategy}
-            onAction={(action) => mutate.mutate({ id: strategy.id, action })}
+            pendingAction={mutate.isPending && mutate.variables?.id === strategy.id ? mutate.variables.action : null}
+            onAction={(action) => handleAction(strategy.id, action)}
             onQuickBacktest={() => navigate(`/backtests?strategy=${strategy.id}`)}
           />
         ))}
@@ -136,7 +181,8 @@ export default function Strategies() {
           <StrategyCard
             key={strategy.id}
             strategy={strategy}
-            onAction={(action) => mutate.mutate({ id: strategy.id, action })}
+            pendingAction={mutate.isPending && mutate.variables?.id === strategy.id ? mutate.variables.action : null}
+            onAction={(action) => handleAction(strategy.id, action)}
             onQuickBacktest={() => navigate(`/backtests?strategy=${strategy.id}`)}
           />
         ))}
@@ -146,20 +192,22 @@ export default function Strategies() {
         <Empty title="无匹配模板" detail="尝试切换筛选器查看全部模板。" />
       </Card>
     )}
-
-    {mutate.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(mutate.error as Error).message} /></div>}
   </>
 }
 
 function StrategyCard({
   strategy,
+  pendingAction,
   onAction,
   onQuickBacktest,
 }: {
   strategy: Strategy
-  onAction: (action: 'clone' | 'enable' | 'disable' | 'delete') => void
+  pendingAction: StrategyAction | null
+  onAction: (action: StrategyAction) => void
   onQuickBacktest: () => void
 }) {
+  const isBusy = pendingAction !== null
+
   return (
     <Card className="strategy-card">
       <div className="strategy-card-top">
@@ -179,31 +227,51 @@ function StrategyCard({
       <div className="strategy-actions" style={{ marginTop: 14, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
         {strategy.is_template ? (
           <>
-            <Button variant="secondary" onClick={() => onAction('clone')}>
-              <Copy size={14} />复制并编辑
+            <Button variant="secondary" disabled={isBusy} onClick={() => onAction('clone')}>
+              {pendingAction === 'clone' ? <LoaderCircle className="spin" size={14} /> : <Copy size={14} />}
+              {pendingAction === 'clone' ? ACTION_PENDING_LABELS.clone : '复制并编辑'}
             </Button>
-            <Button variant="ghost" onClick={onQuickBacktest}>
+            <Button variant="ghost" disabled={isBusy} onClick={onQuickBacktest}>
               <BarChart3 size={14} />快速回测
             </Button>
           </>
         ) : (
           <>
-            <Link to={`/strategies/${strategy.id}`}>
-              <Button variant="ghost"><Settings2 size={14} />编辑</Button>
-            </Link>
-            <Button variant="ghost" onClick={onQuickBacktest}>
+            {isBusy ? (
+              <Button variant="ghost" disabled><Settings2 size={14} />编辑</Button>
+            ) : (
+              <Link to={`/strategies/${strategy.id}`}>
+                <Button variant="ghost"><Settings2 size={14} />编辑</Button>
+              </Link>
+            )}
+            <Button variant="ghost" disabled={isBusy} onClick={onQuickBacktest}>
               <BarChart3 size={14} />回测
             </Button>
             <Button
               variant={strategy.enabled ? 'danger' : 'primary'}
+              disabled={isBusy}
               onClick={() => onAction(strategy.enabled ? 'disable' : 'enable')}
             >
-              {strategy.enabled ? <Square size={13} /> : <Play size={13} />}
-              {strategy.enabled ? '停止' : '启用'}
+              {pendingAction === 'enable' || pendingAction === 'disable' ? (
+                <LoaderCircle className="spin" size={13} />
+              ) : strategy.enabled ? (
+                <Square size={13} />
+              ) : (
+                <Play size={13} />
+              )}
+              {pendingAction === 'enable'
+                ? ACTION_PENDING_LABELS.enable
+                : pendingAction === 'disable'
+                  ? ACTION_PENDING_LABELS.disable
+                  : strategy.enabled
+                    ? '停止'
+                    : '启用'}
             </Button>
             {!strategy.enabled && (
               <Button
                 variant="ghost"
+                disabled={isBusy}
+                aria-label={pendingAction === 'delete' ? ACTION_PENDING_LABELS.delete : `删除策略 ${strategy.name}`}
                 style={{ color: '#ff647c' }}
                 onClick={() => {
                   if (window.confirm(`确定要删除策略“${strategy.name}”吗？`)) {
@@ -211,7 +279,8 @@ function StrategyCard({
                   }
                 }}
               >
-                <Trash2 size={13} />
+                {pendingAction === 'delete' ? <LoaderCircle className="spin" size={13} /> : <Trash2 size={13} />}
+                {pendingAction === 'delete' ? ACTION_PENDING_LABELS.delete : null}
               </Button>
             )}
           </>

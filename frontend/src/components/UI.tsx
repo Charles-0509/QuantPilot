@@ -1,5 +1,7 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react'
-import { AlertTriangle, LoaderCircle, TrendingDown, TrendingUp } from 'lucide-react'
+import { AlertTriangle, LoaderCircle, RefreshCw, TrendingDown, TrendingUp } from 'lucide-react'
+import { Link, useInRouterContext } from 'react-router-dom'
+import { formatErrorMessage } from '../errors'
 
 export function Card({ children, className = '', ...props }: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
   return <section className={`glass-card ${className}`} {...props}>{children}</section>
@@ -91,13 +93,86 @@ export function Loading({ label = '正在读取数据' }: { label?: string }) {
   )
 }
 
-export function ErrorPanel({ message }: { message: string }) {
+export interface ErrorPanelAction {
+  label: string
+  to?: string
+  onClick?: () => void
+}
+
+export function ErrorPanel({
+  message,
+  error,
+  title = '暂时无法完成请求',
+  onRetry,
+  retryLabel = '重试',
+  retrying = false,
+  secondaryAction,
+  layout,
+}: {
+  message?: string
+  error?: unknown
+  title?: string
+  onRetry?: () => void
+  retryLabel?: string
+  retrying?: boolean
+  secondaryAction?: ErrorPanelAction
+  layout?: 'inline' | 'centered'
+}) {
+  const inRouter = useInRouterContext()
+  const formatted = formatErrorMessage(error !== undefined ? error : message)
+  const centered = layout === 'centered' || (layout !== 'inline' && Boolean(onRetry || secondaryAction))
+
+  const secondaryNode = secondaryAction ? (
+    secondaryAction.to ? (
+      inRouter ? (
+        <Link to={secondaryAction.to} onClick={secondaryAction.onClick}>
+          <Button type="button" variant="ghost">{secondaryAction.label}</Button>
+        </Link>
+      ) : (
+        <a href={secondaryAction.to} onClick={secondaryAction.onClick}>
+          <Button type="button" variant="ghost">{secondaryAction.label}</Button>
+        </a>
+      )
+    ) : (
+      <Button type="button" variant="ghost" onClick={secondaryAction.onClick}>{secondaryAction.label}</Button>
+    )
+  ) : null
+
+  if (centered) {
+    return (
+      <Card className="error-panel-centered" role="alert">
+        <div className="error-panel-icon" aria-hidden="true">
+          <AlertTriangle size={20} />
+        </div>
+        <h3 className="error-panel-title">{title}</h3>
+        <p className="error-panel-message">{formatted}</p>
+        {(onRetry || secondaryNode) && (
+          <div className="error-panel-actions">
+            {onRetry && (
+              <Button
+                type="button"
+                variant="ghost"
+                className="button-retry"
+                onClick={onRetry}
+                disabled={retrying}
+              >
+                <RefreshCw size={14} className={retrying ? 'spin' : undefined} />
+                {retrying ? '正在重试...' : retryLabel}
+              </Button>
+            )}
+            {secondaryNode}
+          </div>
+        )}
+      </Card>
+    )
+  }
+
   return (
-    <Card className="error-panel">
+    <Card className="error-panel" role="alert">
       <AlertTriangle size={20} />
       <div>
-        <strong>暂时无法完成请求</strong>
-        <p>{message}</p>
+        <strong>{title}</strong>
+        <p>{formatted}</p>
       </div>
     </Card>
   )

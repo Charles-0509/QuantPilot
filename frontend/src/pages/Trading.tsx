@@ -33,7 +33,17 @@ export default function Trading() {
   })
 
   if (engine.isLoading) return <Loading label="正在读取交易引擎" />
-  if (engine.error) return <ErrorPanel message={(engine.error as Error).message} />
+  if (engine.error) {
+    return (
+      <ErrorPanel
+        title="暂时无法读取交易引擎"
+        error={engine.error}
+        onRetry={() => engine.refetch()}
+        retrying={engine.isFetching}
+        secondaryAction={{ label: '返回总览', to: '/' }}
+      />
+    )
+  }
   const running = engine.data?.status === 'running'
   const engineView = enginePresentation(engine.data)
   const activeIncidents = engine.data?.active_incidents || []
@@ -73,19 +83,41 @@ export default function Trading() {
     </div>}
     <ExecutionIncidents incidents={engine.data?.execution_incidents} />
     <RiskActions limit={5} />
-    {action.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(action.error as Error).message} /></div>}
-    {clearIncident.error && <div style={{ marginTop: 16 }}><ErrorPanel message={(clearIncident.error as Error).message} /></div>}
+    {action.error && <div style={{ marginTop: 16 }}><ErrorPanel error={action.error} /></div>}
+    {clearIncident.error && <div style={{ marginTop: 16 }}><ErrorPanel error={clearIncident.error} /></div>}
     <div className="two-column" style={{ marginTop: 16 }}>
-      <Card><div className="card-header"><div><h2>已启用策略</h2><p>只有自定义策略可进入执行队列</p></div><Badge tone="info">{enabled.length}</Badge></div>
-        {enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className="toggle-row" key={strategy.id}><div><strong>{strategy.name}</strong><p className="field-hint">{strategy.definition.symbols.join(' · ')} / {strategy.definition.timeframe}</p></div><Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge></div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" />}
+      <Card><div className="card-header"><div><h2>已启用策略</h2><p>只有自定义策略可进入执行队列</p></div><Badge tone="info">{strategies.error ? '—' : enabled.length}</Badge></div>
+        {strategies.isLoading ? (
+          <Loading label="正在读取策略" />
+        ) : strategies.error ? (
+          <div style={{ padding: 16 }}>
+            <ErrorPanel
+              title="暂时无法加载已启用策略"
+              error={strategies.error}
+              onRetry={() => strategies.refetch()}
+              retrying={strategies.isFetching}
+            />
+          </div>
+        ) : enabled.length ? <div className="card-pad stack">{enabled.map((strategy) => <div className="toggle-row" key={strategy.id}><div><strong>{strategy.name}</strong><p className="field-hint">{strategy.definition.symbols.join(' · ')} / {strategy.definition.timeframe}</p></div><Badge tone={engineView.strategyTone}>{engineView.strategyLabel}</Badge></div>)}</div> : <Empty title="没有启用策略" detail="请在策略库复制模板、完成回测并启用。" />}
       </Card>
       <Card><div className="card-header"><div><h2>开放订单</h2><p>与总览共用同一券商快照</p></div><RefreshCw size={16} color="#a775ff" /></div>
-        {portfolio.isLoading ? <Loading label="正在确认开放订单" /> : portfolio.error ? <div style={{ padding: 16 }}><ErrorPanel message={(portfolio.error as Error).message} /></div> : <><div style={{ padding: '0 16px' }}><SnapshotNotice snapshot={portfolio.data} /></div><OrdersTable snapshot={portfolio.data} /></>}
+        {portfolio.isLoading ? <Loading label="正在确认开放订单" /> : portfolio.error ? <div style={{ padding: 16 }}><ErrorPanel error={portfolio.error} onRetry={() => portfolio.refetch()} retrying={portfolio.isFetching} /></div> : <><div style={{ padding: '0 16px' }}><SnapshotNotice snapshot={portfolio.data} /></div><OrdersTable snapshot={portfolio.data} /></>}
       </Card>
     </div>
     <EvaluationHealthCard health={engine.data?.evaluation_health} />
     <Card style={{ marginTop: 16 } as any}><div className="card-header"><div><h2>信号与执行记录</h2><p>重复的策略ID、代码、K线时间和动作不会再次下单</p></div><AlertOctagon size={17} color="#f2bd5c" /></div>
-      {signals.data?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>执行状态</th><th>已成交数量</th><th>原因</th></tr></thead><tbody>{signals.data.map((signal) => <tr key={signal.id}><td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td><td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td><td>{money(signal.price)}</td><td>{executionLabel(signal.execution_status || signal.status)}</td><td>{signal.filled_qty ?? '—'}</td><td>{signal.execution_error || signal.reason}</td></tr>)}</tbody></table></div> : <Empty title="尚无信号记录" />}
+      {signals.isLoading ? (
+        <Loading label="正在读取信号记录" />
+      ) : signals.error ? (
+        <div style={{ padding: 16 }}>
+          <ErrorPanel
+            title="暂时无法加载信号记录"
+            error={signals.error}
+            onRetry={() => signals.refetch()}
+            retrying={signals.isFetching}
+          />
+        </div>
+      ) : signals.data?.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>时间</th><th>代码</th><th>动作</th><th>信号价</th><th>执行状态</th><th>已成交数量</th><th>原因</th></tr></thead><tbody>{signals.data.map((signal) => <tr key={signal.id}><td>{formatTime(signal.created_at)}</td><td className="symbol-cell">{signal.symbol}</td><td><Badge tone={actionTone(signal.action)}>{actionLabel(signal.action)}</Badge></td><td>{money(signal.price)}</td><td>{executionLabel(signal.execution_status || signal.status)}</td><td>{signal.filled_qty ?? '—'}</td><td>{signal.execution_error || signal.reason}</td></tr>)}</tbody></table></div> : <Empty title="尚无信号记录" />}
     </Card>
   </>
 }

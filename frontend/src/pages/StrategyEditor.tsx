@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Code2, Save, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, Code2, LoaderCircle, Save, ShieldCheck } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
+import { formatErrorMessage } from '../errors'
 import type { RuleDefinition, Strategy } from '../types'
 import RuleBuilder from '../components/RuleBuilder'
 import StrategyAssistant from '../components/StrategyAssistant'
 import InstrumentPanel, { tradeKind } from '../components/InstrumentPanel'
 import { Badge, Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import { useToast } from '../components/Toast'
 
 const defaultDefinition: RuleDefinition = {
   version: 1, name: '我的量化策略', description: '使用条件卡片创建的自定义策略。', symbols: ['SPY'], timeframe: '15Min', warmup_bars: 220,
@@ -23,16 +25,35 @@ export default function StrategyEditor() {
   const { id } = useParams()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const toast = useToast()
   const strategy = useQuery({ queryKey: ['strategy', id], queryFn: () => api<Strategy>(`/api/strategies/${id}`), enabled: Boolean(id) })
   const [definition, setDefinition] = useState<RuleDefinition>(defaultDefinition)
   const [symbolsText, setSymbolsText] = useState('SPY')
   useEffect(() => { if (strategy.data) { setDefinition(strategy.data.definition); setSymbolsText(strategy.data.definition.symbols.join(', ')) } }, [strategy.data])
   const save = useMutation({
     mutationFn: () => api<Strategy>(id ? `/api/strategies/${id}` : '/api/strategies', { method: id ? 'PUT' : 'POST', body: JSON.stringify({ definition: { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } }) }),
-    onSuccess: (saved) => { queryClient.invalidateQueries({ queryKey: ['strategies'] }); navigate(`/strategies/${saved.id}`, { replace: true }) },
+    onSuccess: (saved) => {
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
+      toast.success(id ? '策略新版本已保存' : '策略已创建并保存')
+      navigate(`/strategies/${saved.id}`, { replace: true })
+    },
+    onError: (err) => {
+      toast.error(formatErrorMessage(err, '保存策略失败'))
+    },
   })
   if (id && strategy.isLoading) return <Loading label="正在读取策略定义" />
-  if (strategy.error) return <ErrorPanel message={(strategy.error as Error).message} />
+  if (strategy.error) {
+    return (
+      <ErrorPanel
+        title="暂时无法读取策略定义"
+        error={strategy.error}
+        onRetry={() => strategy.refetch()}
+        retrying={strategy.isFetching}
+        secondaryAction={{ label: '返回策略库', to: '/strategies' }}
+      />
+    )
+  }
   const readOnly = strategy.data?.is_template
   const bracket = Boolean(definition.order.stop_loss && definition.order.take_profit)
   const trailing = Boolean(definition.order.trailing_stop)
@@ -44,10 +65,13 @@ export default function StrategyEditor() {
   return <>
     <PageHeader eyebrow="RULE DEFINITION V1" title={id ? '策略规则编辑器' : '创建量化策略'} description="使用递归条件树组合价格、成交量和技术指标。所有条件在完成K线后计算。" actions={<>
       <Link to="/strategies"><Button variant="ghost"><ArrowLeft size={14} />返回策略库</Button></Link>
-      <Button disabled={save.isPending || readOnly} onClick={() => save.mutate()}><Save size={14} />保存新版本</Button>
+      <Button disabled={save.isPending || readOnly} onClick={() => save.mutate()}>
+        {save.isPending ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}
+        {save.isPending ? '正在保存...' : '保存新版本'}
+      </Button>
     </>} />
     {readOnly && <div className="warning-callout" style={{ marginBottom: 16 }}>内置模板保持只读。请从策略库点击“复制并编辑”。</div>}
-    {save.error && <div style={{ marginBottom: 16 }}><ErrorPanel message={(save.error as Error).message} /></div>}
+    {save.error && <div style={{ marginBottom: 16 }}><ErrorPanel error={save.error} /></div>}
     <StrategyAssistant current={id ? { ...definition, symbols: symbolsText.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean) } : null} disabled={readOnly}
       onDraft={(draft) => { setDefinition(draft); setSymbolsText(draft.symbols.join(', ')) }} />
     <div className="editor-layout">

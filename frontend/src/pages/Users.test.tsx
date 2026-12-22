@@ -50,4 +50,25 @@ describe('Users', () => {
     expect(await screen.findByText('仅管理员可以创建和管理 QuantPilot 用户。')).toBeInTheDocument()
     expect(api).toHaveBeenCalledTimes(1)
   })
+
+  it('displays retryable ErrorPanel instead of 0 users when /api/users fails', async () => {
+    let calls = 0
+    api.mockImplementation((path: string) => {
+      if (path === '/api/auth/me') return Promise.resolve(admin)
+      if (path === '/api/users') {
+        calls += 1
+        if (calls === 1) return Promise.reject(new Error('用户接口 500'))
+        return Promise.resolve([admin])
+      }
+      return Promise.resolve({})
+    })
+
+    renderPage()
+    expect(await screen.findByText('暂时无法加载用户目录')).toBeInTheDocument()
+    expect(screen.getByText('用户接口 500')).toBeInTheDocument()
+    expect(screen.queryByText('0 个 QuantPilot 用户')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('1 个 QuantPilot 用户')).toBeInTheDocument()
+  })
 })

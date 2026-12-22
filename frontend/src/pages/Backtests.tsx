@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Clock3, FlaskConical, History, Play, RotateCcw, Target } from 'lucide-react'
-import { api, ApiError, formatTime, money, number } from '../api'
+import { api, formatTime, money, number } from '../api'
 import type { BacktestRun, BacktestSummary, Strategy } from '../types'
 import EquityChart from '../components/EquityChart'
 import { Badge, Button, Card, Empty, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
@@ -152,6 +152,17 @@ export default function Backtests() {
   const strategyNames = useMemo(() => new Map(available.map((item) => [item.id, item.name])), [available])
 
   if (strategies.isLoading) return <Loading label="正在载入策略" />
+  if (strategies.error) {
+    return (
+      <ErrorPanel
+        title="暂时无法加载策略列表"
+        error={strategies.error}
+        onRetry={() => strategies.refetch()}
+        retrying={strategies.isFetching}
+        secondaryAction={{ label: '返回总览', to: '/' }}
+      />
+    )
+  }
 
   const submit = () => {
     if (!selectedStrategy || symbolError || !start || !end || start >= end || capital <= 0 || slippage < 0 || commission < 0) return
@@ -206,7 +217,7 @@ export default function Backtests() {
         </div>
         {symbolError && <div className="form-error" role="alert">{symbolError}</div>}
         {start >= end && <div className="form-error" role="alert">结束日期必须晚于开始日期</div>}
-        {run.error && <ErrorPanel message={run.error instanceof ApiError ? run.error.message : (run.error as Error).message} />}
+        {run.error && <ErrorPanel error={run.error} />}
       </div>
     </Card>
 
@@ -215,7 +226,14 @@ export default function Backtests() {
       <div><p className="eyebrow">BACKGROUND COMPUTE</p><h2>{result?.status === 'queued' ? '回测已进入队列' : '正在计算历史交易'}</h2><p>{resultSymbols.join('、')} · 对比 {resultBenchmark}。页面仍可正常操作，结果完成后会自动刷新。</p></div>
     </Card>}
 
-    {result && !running ? <div className="stack">
+    {detail.error ? (
+      <ErrorPanel
+        title="暂时无法加载回测详情"
+        error={detail.error}
+        onRetry={() => detail.refetch()}
+        retrying={detail.isFetching}
+      />
+    ) : result && !running ? <div className="stack">
       {result.error && <ErrorPanel message={result.error} />}
       {result.status === 'completed' && <>
         <div className="warning-callout">
@@ -244,7 +262,18 @@ export default function Backtests() {
     </div> : !running && !detail.isLoading && <Card><Empty title="还没有回测结果" detail="选择策略、回测标的与日期区间，然后运行第一次回测。" /></Card>}
 
     <ResearchPanel strategies={available} />
-    <BacktestHistory items={history.data || []} activeId={activeRunId} strategyNames={strategyNames} onSelect={(id) => { setActiveRunId(id); setTradePage(0) }} />
+    {history.error ? (
+      <div style={{ marginTop: 16 }}>
+        <ErrorPanel
+          title="暂时无法加载回测历史"
+          error={history.error}
+          onRetry={() => history.refetch()}
+          retrying={history.isFetching}
+        />
+      </div>
+    ) : (
+      <BacktestHistory items={history.data || []} activeId={activeRunId} strategyNames={strategyNames} onSelect={(id) => { setActiveRunId(id); setTradePage(0) }} />
+    )}
   </>
 }
 

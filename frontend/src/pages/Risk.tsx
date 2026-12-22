@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bomb, Coins, Save, ShieldAlert, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Bomb, Coins, LoaderCircle, Save, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { api, formatTime } from '../api'
+import { formatErrorMessage } from '../errors'
 import type { CashSweepStatus, EngineStatus, PortfolioSnapshot, RiskSettings } from '../types'
 import { Button, Card, ErrorPanel, Field, Loading, PageHeader } from '../components/UI'
+import { useToast } from '../components/Toast'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 import { SnapshotNotice } from '../components/PortfolioPanels'
 
 export default function Risk() {
   const client = useQueryClient()
+  const toast = useToast()
   const engine = useQuery({ queryKey: ['engine'], queryFn: () => api<EngineStatus>('/api/engine'), refetchInterval: 5000 })
   const portfolio = useQuery({ queryKey: ['portfolio'], queryFn: () => api<PortfolioSnapshot>('/api/portfolio'), retry: false, refetchInterval: 10000 })
   const active = !engine.error && engine.data?.control_context && engine.data.broker && engine.data.paper != null ? engine.data : null
@@ -17,26 +20,71 @@ export default function Risk() {
   const query = useQuery({ queryKey: ['risk-settings'], queryFn: () => api<RiskSettings>('/api/risk-settings') })
   const sweepStatus = useQuery({ queryKey: ['cash-sweep-status'], queryFn: () => api<CashSweepStatus>('/api/cash-sweep/status'), refetchInterval: 30000 })
   const [form, setForm] = useState<RiskSettings | null>(null)
-  useEffect(() => { if (query.data) setForm(query.data) }, [query.data])
-  const save = useMutation({ mutationFn: () => api<RiskSettings>('/api/risk-settings', { method: 'PUT', body: JSON.stringify(form) }), onSuccess: () => { client.invalidateQueries({ queryKey: ['risk-settings'] }); client.invalidateQueries({ queryKey: ['cash-sweep-status'] }) } })
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => {
+    if (query.data && !dirty) {
+      setForm(query.data)
+    }
+  }, [query.data, dirty])
+  const updateForm = (next: RiskSettings) => {
+    setForm(next)
+    setDirty(true)
+  }
+  const save = useMutation({
+    mutationFn: () => api<RiskSettings>('/api/risk-settings', { method: 'PUT', body: JSON.stringify(form) }),
+    onSuccess: (saved) => {
+      setForm(saved)
+      setDirty(false)
+      client.setQueryData(['risk-settings'], saved)
+      client.invalidateQueries({ queryKey: ['risk-settings'] })
+      client.invalidateQueries({ queryKey: ['cash-sweep-status'] })
+      toast.success('风控与现金管理设置已保存')
+    },
+    onError: (err) => {
+      toast.error(formatErrorMessage(err, '保存风控设置失败'))
+    },
+  })
   const emergency = useMutation({
     mutationFn: (context: string) => api('/api/engine/emergency-liquidate', {
       method: 'POST', body: JSON.stringify({ reason: '用户从风险中心触发紧急平仓', confirm_account_scope: true, control_context: context }),
     }),
+    onError: (err) => {
+      toast.error(formatErrorMessage(err, '紧急平仓指令发送失败'))
+    },
     onSettled: () => ['portfolio', 'engine', 'risk-actions'].forEach(key => client.invalidateQueries({ queryKey: [key] })),
   })
-  if (query.error) return <ErrorPanel message={(query.error as Error).message} />
+  if (query.error) {
+    return (
+      <ErrorPanel
+        title="暂时无法加载风险闸门"
+        error={query.error}
+        onRetry={() => query.refetch()}
+        retrying={query.isFetching}
+        secondaryAction={{ label: '返回总览', to: '/' }}
+      />
+    )
+  }
   if (query.isLoading || !form) return <Loading label="正在加载风险闸门" />
 
   return <>
-    <PageHeader eyebrow="RISK SENTINEL" title="风险中心" description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎停止新开仓，只撤销策略尚未成交的入场单；已有持仓的止损止盈单和你的手工订单保持有效。" actions={<Button disabled={save.isPending} onClick={() => save.mutate()}><Save size={14} />保存风控与现金管理</Button>} />
-    {(save.error || emergency.error) && <ErrorPanel message={String((save.error || emergency.error) as Error)} />}
+    <PageHeader
+      eyebrow="RISK SENTINEL"
+      title="风险中心"
+      description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎停止新开仓，只撤销策略尚未成交的入场单；已有持仓的止损止盈单和你的手工订单保持有效。"
+      actions={
+        <Button disabled={save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? <LoaderCircle className="spin" size={14} /> : <Save size={14} />}
+          {save.isPending ? '正在保存...' : '保存风控与现金管理'}
+        </Button>
+      }
+    />
+    {(save.error || emergency.error) && <ErrorPanel error={save.error || emergency.error} />}
     <div className="three-column" style={{ marginBottom: 16 }}>
       <RiskGauge title="单股票仓位上限" value={form.max_symbol_pct} icon={<ShieldCheck size={18} />} />
       <RiskGauge title="总持仓暴露上限" value={form.max_total_exposure_pct} icon={<ShieldAlert size={18} />} />
       <RiskGauge title="日内回撤熔断" value={form.max_intraday_drawdown_pct} icon={<AlertTriangle size={18} />} />
     </div>
-    {portfolio.error ? <ErrorPanel message={portfolio.error.message} /> : <>
+    {portfolio.error ? <ErrorPanel error={portfolio.error} onRetry={() => portfolio.refetch()} retrying={portfolio.isFetching} /> : <>
       <SnapshotNotice snapshot={portfolio.data} />
       <ProtectionPanel snapshot={portfolio.data} />
     </>}
@@ -44,12 +92,12 @@ export default function Risk() {
       <Card>
         <div className="form-section"><div className="form-section-title"><div><h3>全局风险参数</h3><p>{accountLabel} · 仓位百分比按当前账户净值计算。</p></div></div>
           <div className="form-grid">
-            <RiskField label="单只股票最大仓位 %" keyName="max_symbol_pct" form={form} setForm={setForm} />
-            <RiskField label="总持仓最大暴露 %" keyName="max_total_exposure_pct" form={form} setForm={setForm} />
-            <RiskField label="最大同时持仓只数" keyName="max_positions" form={form} setForm={setForm} />
-            <RiskField label="单日最大亏损 %" keyName="max_daily_loss_pct" form={form} setForm={setForm} />
-            <RiskField label="日内高点最大回撤 %" keyName="max_intraday_drawdown_pct" form={form} setForm={setForm} />
-            <RiskField label="行情过期阈值（秒）" keyName="stale_data_seconds" form={form} setForm={setForm} />
+            <RiskField label="单只股票最大仓位 %" keyName="max_symbol_pct" form={form} setForm={updateForm} />
+            <RiskField label="总持仓最大暴露 %" keyName="max_total_exposure_pct" form={form} setForm={updateForm} />
+            <RiskField label="最大同时持仓只数" keyName="max_positions" form={form} setForm={updateForm} />
+            <RiskField label="单日最大亏损 %" keyName="max_daily_loss_pct" form={form} setForm={updateForm} />
+            <RiskField label="日内高点最大回撤 %" keyName="max_intraday_drawdown_pct" form={form} setForm={updateForm} />
+            <RiskField label="行情过期阈值（秒）" keyName="stale_data_seconds" form={form} setForm={updateForm} />
           </div>
         </div>
       </Card>
@@ -67,7 +115,7 @@ export default function Risk() {
                 type="checkbox"
                 checked={form.cash_sweep_enabled}
                 disabled={!supportsSweep && !form.cash_sweep_enabled}
-                onChange={(e) => setForm({ ...form, cash_sweep_enabled: e.target.checked })}
+                onChange={(e) => updateForm({ ...form, cash_sweep_enabled: e.target.checked })}
                 style={{ width: 18, height: 18 }}
               />
               <span style={{ fontWeight: 600, color: form.cash_sweep_enabled ? '#42e6a4' : '#94a3b8' }}>
@@ -79,7 +127,7 @@ export default function Risk() {
                 <input
                   type="text"
                   value={form.cash_sweep_symbol}
-                  onChange={(e) => setForm({ ...form, cash_sweep_symbol: e.target.value.toUpperCase().trim() })}
+                  onChange={(e) => updateForm({ ...form, cash_sweep_symbol: e.target.value.toUpperCase().trim() })}
                   disabled={!form.cash_sweep_enabled}
                 />
               </Field>
@@ -87,21 +135,21 @@ export default function Risk() {
                 <input
                   type="datetime-local"
                   value={toLocalInput(form.cash_sweep_paused_until)}
-                  onChange={(e) => setForm({ ...form, cash_sweep_paused_until: e.target.value ? new Date(e.target.value).toISOString() : null })}
+                  onChange={(e) => updateForm({ ...form, cash_sweep_paused_until: e.target.value ? new Date(e.target.value).toISOString() : null })}
                   disabled={!form.cash_sweep_enabled}
                 />
               </Field>
               <Field label="买入/赎回后冷却（分钟）">
-                <input type="number" value={form.cash_sweep_cooldown_minutes} onChange={(e) => setForm({ ...form, cash_sweep_cooldown_minutes: Number(e.target.value) })} disabled={!form.cash_sweep_enabled} />
+                <input type="number" value={form.cash_sweep_cooldown_minutes} onChange={(e) => updateForm({ ...form, cash_sweep_cooldown_minutes: Number(e.target.value) })} disabled={!form.cash_sweep_enabled} />
               </Field>
               <Field label="最小买入金额（USD）">
-                <input type="number" value={form.cash_sweep_min_trade_usd} onChange={(e) => setForm({ ...form, cash_sweep_min_trade_usd: Number(e.target.value) })} disabled={!form.cash_sweep_enabled} />
+                <input type="number" value={form.cash_sweep_min_trade_usd} onChange={(e) => updateForm({ ...form, cash_sweep_min_trade_usd: Number(e.target.value) })} disabled={!form.cash_sweep_enabled} />
               </Field>
               <Field label="赎回缓冲超额 % (默认 2%)">
                 <input
                   type="number"
                   value={form.cash_sweep_buffer_pct}
-                  onChange={(e) => setForm({ ...form, cash_sweep_buffer_pct: Number(e.target.value) })}
+                  onChange={(e) => updateForm({ ...form, cash_sweep_buffer_pct: Number(e.target.value) })}
                   disabled={!form.cash_sweep_enabled}
                 />
               </Field>
@@ -113,7 +161,7 @@ export default function Risk() {
             <div className="warning-callout" style={{ borderColor: 'rgba(245,158,11,.2)', color: '#cbd5e1' }}>
               冷却结束后，系统按可用现金和风控上限计算买入量。策略买单资金不足时，按现金缺口加 {form.cash_sweep_buffer_pct}% 缓冲估算赎回股数，等待成交和余额确认。暂停期间仅允许赎回。关闭后不再发起买卖，原持仓保留。
             </div>
-            {sweepStatus.error && <ErrorPanel message={sweepStatus.error.message} />}
+            {sweepStatus.error && <ErrorPanel error={sweepStatus.error} onRetry={() => sweepStatus.refetch()} retrying={sweepStatus.isFetching} />}
             {!!sweepStatus.data?.recent_orders?.length && <details>
               <summary>现金管理最近委托及结果</summary>
               {sweepStatus.data.recent_orders.map(row => <p key={row.reference} className="field-hint">

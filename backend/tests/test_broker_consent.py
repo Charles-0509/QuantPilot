@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
-from app import broker_api
+from app import broker_api, database
 from app.config import Settings, get_settings
 from app.database import Base
 from app.models import BrokerSettings, BrokerLiveChallenge, EngineState, RiskSettings
@@ -19,9 +19,13 @@ from app.services.broker_config import LIVE_CONFIRMATION_TEXT
 
 @pytest.fixture
 def context(tmp_path, monkeypatch):
-    db_engine = create_engine(f"sqlite:///{tmp_path / 'brokers.db'}")
+    db_engine = create_engine(
+        f"sqlite:///{tmp_path / 'brokers.db'}",
+        connect_args={"check_same_thread": False},
+    )
     Base.metadata.create_all(db_engine)
     sessions = sessionmaker(bind=db_engine, expire_on_commit=False)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
     monkeypatch.setattr(engine_module, "SessionLocal", sessions)
     monkeypatch.setattr(runtime_module, "SessionLocal", sessions)
     monkeypatch.setattr(
@@ -80,7 +84,6 @@ async def test_direct_live_request_requires_exact_phrase(context, phrase):
     with pytest.raises(HTTPException) as exc:
         await broker_api.change_broker(
             BrokerConfigUpdate(**target(), confirmation_text=phrase),
-            db=db,
             runtime=runtime,
             user_id=7,
         )
@@ -94,7 +97,6 @@ async def test_correct_phrase_without_modal_challenge_is_rejected(context):
     with pytest.raises(HTTPException) as exc:
         await broker_api.change_broker(
             BrokerConfigUpdate(**target(), confirmation_text=LIVE_CONFIRMATION_TEXT),
-            db=db,
             runtime=runtime,
             user_id=7,
         )
@@ -109,7 +111,6 @@ async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(cont
         BrokerConfigUpdate(
             **target(), confirmation_text=LIVE_CONFIRMATION_TEXT, challenge_token=token
         ),
-        db=db,
         runtime=runtime,
         user_id=7,
     )
@@ -123,17 +124,16 @@ async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(cont
                 confirmation_text=LIVE_CONFIRMATION_TEXT,
                 challenge_token=token,
             ),
-            db=db,
             runtime=runtime,
             user_id=7,
         )
     saved = await broker_api.change_broker(
         BrokerConfigUpdate(**target(revision=1, mode="paper", account="DU12345")),
-        db=db,
         runtime=runtime,
         user_id=7,
     )
     assert saved["trading_mode"] == "paper" and not previous._guard()
+    db.expire_all()
     assert db.get(BrokerSettings, 7).live_consent_at is None
     with pytest.raises(HTTPException):
         await broker_api.change_broker(
@@ -142,7 +142,6 @@ async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(cont
                 confirmation_text=LIVE_CONFIRMATION_TEXT,
                 challenge_token=token,
             ),
-            db=db,
             runtime=runtime,
             user_id=7,
         )
@@ -151,16 +150,15 @@ async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(cont
         BrokerConfigUpdate(
             **target(revision=2), confirmation_text=LIVE_CONFIRMATION_TEXT, challenge_token=token2
         ),
-        db=db,
         runtime=runtime,
         user_id=7,
     )
     await broker_api.change_broker(
         BrokerConfigUpdate(**target(revision=3, broker="alpaca", mode="paper")),
-        db=db,
         runtime=runtime,
         user_id=7,
     )
+    db.expire_all()
     assert db.get(BrokerSettings, 7).live_consent_context is None
     assert runtime.alpaca.paper is True
     assert db.scalar(select(EngineState)).status == "paused"
@@ -185,7 +183,6 @@ async def test_confirmation_cannot_cross_context(context, kind):
             BrokerConfigUpdate(
                 **payload, confirmation_text=LIVE_CONFIRMATION_TEXT, challenge_token=token
             ),
-            db=db,
             runtime=runtime,
             user_id=7,
         )
@@ -198,7 +195,7 @@ async def test_alpaca_cannot_be_changed_to_live(context):
     db, runtime = context
     with pytest.raises(HTTPException) as exc:
         await broker_api.change_broker(
-            BrokerConfigUpdate(**target(broker="alpaca")), db=db, runtime=runtime, user_id=7
+            BrokerConfigUpdate(**target(broker="alpaca")), runtime=runtime, user_id=7
         )
     assert exc.value.status_code == 422
 

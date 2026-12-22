@@ -40,7 +40,7 @@ async def test_queued_backtest_releases_request_connection_before_background_wor
             end=datetime(2025, 2, 1, tzinfo=timezone.utc),
         )
         broker = type('ConfiguredBroker', (), {'configured': True})()
-        queued = await api.create_backtest(request, tasks, db=db, alpaca=broker, user_id=1)
+        queued = api.create_backtest(request, tasks, db=db, alpaca=broker, user_id=1)
         assert len(tasks.tasks) == 1
         assert database_engine.pool.checkedout() == 0
         # A worker must be able to use the only connection while request cleanup

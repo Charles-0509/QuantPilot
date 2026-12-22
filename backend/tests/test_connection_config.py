@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app import api as api_module
 from app.api import update_connection_config
 from app.config import Settings
 from app.database import Base
@@ -116,9 +117,14 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     settings = local_settings(tmp_path)
-    database_engine = create_engine(f"sqlite:///{tmp_path / 'endpoint.db'}")
+    database_engine = create_engine(
+        f"sqlite:///{tmp_path / 'endpoint.db'}",
+        connect_args={"check_same_thread": False},
+    )
     Base.metadata.create_all(database_engine)
-    session = sessionmaker(bind=database_engine, expire_on_commit=False)()
+    sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
+    monkeypatch.setattr(api_module, "SessionLocal", sessions)
+    session = sessions()
 
     class FakeAlpaca:
         def __init__(self) -> None:
@@ -159,7 +165,6 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
     secret = "paper-secret-not-in-database"
     result = await update_connection_config(
         ConnectionConfigUpdate(api_key_id="PK-ABCD", api_secret_key=secret),
-        db=session,
         alpaca=fake_alpaca,
         engine=fake_engine,
         user_id=1,
@@ -182,9 +187,13 @@ async def test_web_config_change_is_blocked_while_strategy_owns_position(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     settings = local_settings(tmp_path)
-    database_engine = create_engine(f"sqlite:///{tmp_path / 'blocked-endpoint.db'}")
+    database_engine = create_engine(
+        f"sqlite:///{tmp_path / 'blocked-endpoint.db'}",
+        connect_args={"check_same_thread": False},
+    )
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
+    monkeypatch.setattr(api_module, "SessionLocal", sessions)
     monkeypatch.setattr(engine_module, "SessionLocal", sessions)
     with sessions() as db:
         db.add_all(
@@ -246,7 +255,6 @@ async def test_web_config_change_is_blocked_while_strategy_owns_position(
                     api_key_id="PK-NEW1",
                     api_secret_key="new-paper-secret",
                 ),
-                db=db,
                 alpaca=fake_alpaca,
                 engine=engine,
                 user_id=1,

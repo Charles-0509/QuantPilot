@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -61,8 +62,7 @@ def recover_interrupted_studies(db) -> None:
             study.error = "服务重启，研究计算中断，请核对后重试"
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+def _bootstrap_database() -> None:
     init_db()
     with SessionLocal() as db:
         seed_templates(db)
@@ -84,6 +84,11 @@ async def lifespan(app: FastAPI):
             if engine_state is not None and engine_state.reason == "首次启动，等待用户开启":
                 engine_state.reason = "等待用户开启交易引擎"
         db.commit()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await asyncio.to_thread(_bootstrap_database)
     runtime_manager = UserRuntimeManager(settings)
     app.state.runtime_manager = runtime_manager
     await runtime_manager.start()
@@ -124,19 +129,27 @@ async def _authenticated_request(request: Request, call_next):
     path = request.url.path
     protected = (path.startswith("/api/") and path not in PUBLIC_API_PATHS) or path in PROTECTED_DOC_PATHS
     if protected:
-        with SessionLocal() as db:
-            auth_session = authenticate_request(db, request)
-            if auth_session is None:
-                return JSONResponse(
-                    status_code=401,
-                    content={"detail": "请先登录"},
-                    headers={"WWW-Authenticate": "Bearer"},
-                )
-            if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not validate_csrf(
-                db, request, auth_session
-            ):
-                return JSONResponse(status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"})
-            request.state.auth_session = auth_session
+        def _authenticate():
+            with SessionLocal() as db:
+                auth_session = authenticate_request(db, request)
+                if auth_session is None:
+                    return None, True
+                if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not validate_csrf(
+                    db, request, auth_session
+                ):
+                    return auth_session, False
+                return auth_session, True
+
+        auth_session, csrf_ok = await asyncio.to_thread(_authenticate)
+        if auth_session is None:
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "请先登录"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not csrf_ok:
+            return JSONResponse(status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"})
+        request.state.auth_session = auth_session
     return await call_next(request)
 
 
@@ -214,16 +227,22 @@ async def events_socket(websocket: WebSocket) -> None:
     if not origin or not host or origin.split("://", 1)[-1].rstrip("/") != host:
         await websocket.close(code=4403)
         return
-    with SessionLocal() as db:
-        auth_session = authenticate_raw_token(
-            db,
-            websocket.cookies.get(SESSION_COOKIE),
-            via_cookie=True,
-        )
-    if auth_session is None:
+    raw_token = websocket.cookies.get(SESSION_COOKIE)
+
+    def _authenticate_ws() -> int | None:
+        with SessionLocal() as db:
+            auth_session = authenticate_raw_token(
+                db,
+                raw_token,
+                via_cookie=True,
+            )
+            return auth_session.user.id if auth_session is not None else None
+
+    user_id = await asyncio.to_thread(_authenticate_ws)
+    if user_id is None:
         await websocket.close(code=4401)
         return
-    await websocket_endpoint(websocket, auth_session.user.id)
+    await websocket_endpoint(websocket, user_id)
 
 
 frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"

@@ -24,7 +24,6 @@ from app.models import (
     EngineState,
     EventLog,
     ExecutionIncident,
-    MarketBar,
     OrderRecord,
     RiskAction,
     RiskSettings,
@@ -152,6 +151,13 @@ class EvaluationSnapshot:
     position_map: dict[str, dict[str, Any]]
     open_orders: list[dict[str, Any]]
     bars_by_timeframe: dict[str, dict[str, pd.DataFrame]]
+
+
+@dataclass(slots=True)
+class StrategyEvaluationState:
+    unresolved_symbols: set[str]
+    positions_by_symbol: dict[str, list[StrategyPosition]]
+    option_positions_by_underlying: dict[str, list[StrategyPosition]]
 
 
 class TradingEngine:
@@ -783,7 +789,49 @@ class TradingEngine:
         signal = db.get(Signal, record.signal_id)
         return signal is not None and signal.action in SHORT_ACTIONS
 
-    def _owned_qty(self, strategy_id: str, symbol: str) -> float:
+    def _load_strategy_evaluation_state(self, strategy_id: str) -> StrategyEvaluationState:
+        with SessionLocal() as db:
+            unresolved_raw = db.scalars(
+                select(Signal.symbol).where(
+                    Signal.user_id == self.user_id,
+                    Signal.strategy_id == strategy_id,
+                    Signal.status.in_(UNRESOLVED_ORDER_STATUSES),
+                )
+            ).all()
+            position_rows = db.scalars(
+                select(StrategyPosition).where(
+                    StrategyPosition.user_id == self.user_id,
+                    StrategyPosition.strategy_id == strategy_id,
+                )
+            ).all()
+        unresolved_symbols: set[str] = set()
+        for item in unresolved_raw:
+            unresolved_symbols.add(str(item).upper())
+            if is_option_symbol(item):
+                unresolved_symbols.add(underlying_of(item))
+        positions_by_symbol: dict[str, list[StrategyPosition]] = defaultdict(list)
+        option_positions_by_underlying: dict[str, list[StrategyPosition]] = defaultdict(list)
+        for row in position_rows:
+            positions_by_symbol[row.symbol.upper()].append(row)
+            if is_option_symbol(row.symbol):
+                option_positions_by_underlying[underlying_of(row.symbol)].append(row)
+        return StrategyEvaluationState(
+            unresolved_symbols=unresolved_symbols,
+            positions_by_symbol=dict(positions_by_symbol),
+            option_positions_by_underlying=dict(option_positions_by_underlying),
+        )
+
+    def _owned_qty(
+        self,
+        strategy_id: str,
+        symbol: str,
+        *,
+        state: StrategyEvaluationState | None = None,
+    ) -> float:
+        if state is not None:
+            rows = state.positions_by_symbol.get(symbol.upper(), ())
+            position = next((row for row in rows if row.symbol == symbol), rows[0]) if rows else None
+            return max(0.0, position.qty if position else 0.0)
         with SessionLocal() as db:
             position = db.scalar(
                 select(StrategyPosition).where(
@@ -794,7 +842,17 @@ class TradingEngine:
             )
             return max(0.0, position.qty if position else 0.0)
 
-    def _owned_short_qty(self, strategy_id: str, symbol: str) -> float:
+    def _owned_short_qty(
+        self,
+        strategy_id: str,
+        symbol: str,
+        *,
+        state: StrategyEvaluationState | None = None,
+    ) -> float:
+        if state is not None:
+            rows = state.positions_by_symbol.get(symbol.upper(), ())
+            position = next((row for row in rows if row.symbol == symbol), rows[0]) if rows else None
+            return max(0.0, -(position.qty if position else 0.0))
         with SessionLocal() as db:
             position = db.scalar(
                 select(StrategyPosition).where(
@@ -805,8 +863,17 @@ class TradingEngine:
             )
             return max(0.0, -(position.qty if position else 0.0))
 
-    def _owned_option_contracts(self, strategy_id: str, underlying: str) -> dict[str, float]:
+    def _owned_option_contracts(
+        self,
+        strategy_id: str,
+        underlying: str,
+        *,
+        state: StrategyEvaluationState | None = None,
+    ) -> dict[str, float]:
         """Contracts this strategy holds for one underlying (ledger only)."""
+        if state is not None:
+            rows = state.option_positions_by_underlying.get(underlying.upper(), ())
+            return {row.symbol.upper(): row.qty for row in rows if row.qty > 0}
         with SessionLocal() as db:
             rows = db.scalars(select(StrategyPosition).where(
                 StrategyPosition.user_id == self.user_id,
@@ -2581,6 +2648,7 @@ class TradingEngine:
         definition = item.definition
         bars_by_symbol = snapshot.bars_by_timeframe.get(definition.timeframe, {})
         candidates: list[tuple] = []
+        eval_state = self._load_strategy_evaluation_state(strategy.id)
         for symbol in definition.symbols:
             if self._abort_new_orders_for_cycle or not self._snapshot_connection_ready(
                 self._alpaca_connection_status()
@@ -2622,7 +2690,7 @@ class TradingEngine:
                 if key in self._evaluation_status:
                     self._evaluation_status[key]['checked_at'] = datetime.now(timezone.utc).isoformat()
                 continue
-            if self._has_pending_reconciliation(strategy.id, symbol):
+            if self._has_pending_reconciliation(strategy.id, symbol, state=eval_state):
                 self._record_evaluation(strategy, symbol, definition.timeframe, 'waiting_reconciliation', latest_timestamp)
                 # The previous submit may already exist remotely. Leave this bar
                 # unconsumed and wait for reconciliation instead of risking a duplicate.
@@ -2630,7 +2698,6 @@ class TradingEngine:
 
             outcome = 'no_trigger'
             try:
-                self.cache_bars(symbol, definition.timeframe, frame.tail(5))
                 entry = evaluate_latest(frame, definition.entry)
                 exit_ = evaluate_latest(frame, definition.exit)
                 account_position_qty = as_float(
@@ -2638,7 +2705,8 @@ class TradingEngine:
                 )
                 if definition.is_short or definition.is_option:
                     outcome, has_position = await self._evaluate_derived_strategy(
-                        strategy, definition, symbol, frame, entry, exit_, snapshot, account_position_qty)
+                        strategy, definition, symbol, frame, entry, exit_, snapshot, account_position_qty,
+                        state=eval_state)
                     if outcome == "entry_candidate":
                         candidates.append((symbol, frame, entry, exit_, has_position, key, latest_key,
                                            latest_timestamp))
@@ -2649,7 +2717,7 @@ class TradingEngine:
                                             has_position=has_position)
                     continue
                 owned_qty = min(
-                    self._owned_qty(strategy.id, symbol), account_position_qty
+                    self._owned_qty(strategy.id, symbol, state=eval_state), account_position_qty
                 )
                 has_position = owned_qty > 0
 
@@ -2679,8 +2747,10 @@ class TradingEngine:
                         snapshot.positions,
                     )
                 else:
-                    blocked = (self._entry_block(strategy.id, symbol, definition, frame, has_position)
-                               if entry.matched else '')
+                    blocked = (
+                        self._entry_block(strategy.id, symbol, definition, frame, has_position, state=eval_state)
+                        if entry.matched else ''
+                    )
                     if entry.matched and not blocked:
                         # Created after every symbol was evaluated, in allocation order.
                         candidates.append((symbol, frame, entry, exit_, has_position, key, latest_key,
@@ -2754,6 +2824,7 @@ class TradingEngine:
     async def _evaluate_derived_strategy(
         self, strategy: Strategy, definition: RuleDefinition, symbol: str, frame: pd.DataFrame,
         entry: RuleResult, exit_: RuleResult, snapshot: "EvaluationSnapshot", account_position_qty: float,
+        *, state: StrategyEvaluationState | None = None,
     ) -> tuple[str, bool]:
         """Short-stock and long-option strategies; long stocks keep the original path."""
         unsupported = self._supports(definition)
@@ -2765,7 +2836,7 @@ class TradingEngine:
         if expired:
             exit_ = RuleResult(True, frame.index[-1], ['Paper验证截止，仅平掉测试策略归属仓位'])
         if definition.is_short:
-            owned = min(self._owned_short_qty(strategy.id, symbol), max(0.0, -account_position_qty))
+            owned = min(self._owned_short_qty(strategy.id, symbol, state=state), max(0.0, -account_position_qty))
             has_position = owned > 0
             if has_position and exit_.matched:
                 await self._create_exit_signal(strategy, definition, symbol, frame, exit_, owned,
@@ -2774,7 +2845,7 @@ class TradingEngine:
         else:
             contracts = {
                 contract: min(qty, as_float(snapshot.position_map.get(contract, {}).get("qty")))
-                for contract, qty in self._owned_option_contracts(strategy.id, symbol).items()
+                for contract, qty in self._owned_option_contracts(strategy.id, symbol, state=state).items()
             }
             contracts = {contract: qty for contract, qty in contracts.items() if qty > 0}
             has_position = bool(contracts)
@@ -2790,7 +2861,10 @@ class TradingEngine:
             except StrategyExecutionActiveError:
                 pass
             return "validation_finished", False
-        blocked = self._entry_block(strategy.id, symbol, definition, frame, has_position) if entry.matched else ''
+        blocked = (
+            self._entry_block(strategy.id, symbol, definition, frame, has_position, state=state)
+            if entry.matched else ''
+        )
         if entry.matched and not blocked:
             if definition.is_short:
                 return "entry_candidate", has_position
@@ -3035,11 +3109,20 @@ class TradingEngine:
             if db.dirty:
                 db.commit()
 
-    def _has_pending_reconciliation(self, strategy_id: str, symbol: str) -> bool:
+    def _has_pending_reconciliation(
+        self,
+        strategy_id: str,
+        symbol: str,
+        *,
+        state: StrategyEvaluationState | None = None,
+    ) -> bool:
         """Return whether any unresolved order intent blocks another signal.
 
         Option intents are stored under the contract symbol and block their underlying.
         """
+        target = symbol.upper()
+        if state is not None:
+            return target in state.unresolved_symbols
         with SessionLocal() as db:
             symbols = db.scalars(
                 select(Signal.symbol).where(
@@ -3048,26 +3131,32 @@ class TradingEngine:
                     Signal.status.in_(UNRESOLVED_ORDER_STATUSES),
                 )
             ).all()
-        target = symbol.upper()
         return any(str(item).upper() == target
                    or (is_option_symbol(item) and underlying_of(item) == target) for item in symbols)
 
     def _entry_state(self, strategy_id: str, symbol: str, definition: RuleDefinition,
-                     *, include_fill: bool = False):
+                     *, include_fill: bool = False,
+                     state: StrategyEvaluationState | None = None):
         """Entries in the open position and the signal bar of the latest filled entry.
 
         Options are tracked per contract; the underlying aggregates its contracts.
         """
-        with SessionLocal() as db:
-            rows = db.scalars(select(StrategyPosition).where(
-                StrategyPosition.user_id == self.user_id,
-                StrategyPosition.strategy_id == strategy_id,
-            )).all()
         target = symbol.upper()
-        if definition.is_option:
-            rows = [row for row in rows if is_option_symbol(row.symbol) and underlying_of(row.symbol) == target]
+        if state is not None:
+            if definition.is_option:
+                rows = state.option_positions_by_underlying.get(target, ())
+            else:
+                rows = state.positions_by_symbol.get(target, ())
         else:
-            rows = [row for row in rows if row.symbol.upper() == target]
+            with SessionLocal() as db:
+                rows = db.scalars(select(StrategyPosition).where(
+                    StrategyPosition.user_id == self.user_id,
+                    StrategyPosition.strategy_id == strategy_id,
+                )).all()
+            if definition.is_option:
+                rows = [row for row in rows if is_option_symbol(row.symbol) and underlying_of(row.symbol) == target]
+            else:
+                rows = [row for row in rows if row.symbol.upper() == target]
         entries = sum(int(row.entry_count or 0) for row in rows if abs(row.qty or 0) > 1e-9)
         latest = max((row for row in rows if row.last_entry_bar is not None),
                      key=lambda row: order_state.parse_time(row.last_entry_bar), default=None)
@@ -3077,9 +3166,12 @@ class TradingEngine:
         return entries, anchor
 
     def _entry_block(self, strategy_id: str, symbol: str, definition: RuleDefinition,
-                     frame: pd.DataFrame, has_position: bool) -> str:
+                     frame: pd.DataFrame, has_position: bool,
+                     *, state: StrategyEvaluationState | None = None) -> str:
         """Shared pyramiding, max_additions and bar-counted cooldown rule (see entry_decision)."""
-        entries, anchor, filled = self._entry_state(strategy_id, symbol, definition, include_fill=True)
+        entries, anchor, filled = self._entry_state(
+            strategy_id, symbol, definition, include_fill=True, state=state,
+        )
         if has_position and entries <= 0:
             entries = 1
         return entry_eligibility(definition, has_position=has_position, entries=entries,
@@ -5141,42 +5233,6 @@ class TradingEngine:
         # Long: stop below, take above. Short: stop above, take below.
         upward = is_take != short
         return round(price + distance if upward else price - distance, 2)
-
-    def cache_bars(self, symbol: str, timeframe: str, frame: pd.DataFrame) -> None:
-        # This legacy table has no provider in its uniqueness key. IBKR keeps
-        # its own adapter cache; frozen backtests store their full input separately.
-        if getattr(self.alpaca, 'broker_name', 'alpaca') != 'alpaca':
-            return
-        with SessionLocal() as db:
-            for timestamp, row in frame.iterrows():
-                existing = db.scalar(
-                    select(MarketBar).where(
-                        MarketBar.symbol == symbol,
-                        MarketBar.timeframe == timeframe,
-                        MarketBar.timestamp == timestamp.to_pydatetime(),
-                    )
-                )
-                if existing:
-                    existing.open = float(row["open"])
-                    existing.high = float(row["high"])
-                    existing.low = float(row["low"])
-                    existing.close = float(row["close"])
-                    existing.volume = float(row["volume"])
-                else:
-                    db.add(
-                        MarketBar(
-                            symbol=symbol,
-                            timeframe=timeframe,
-                            timestamp=timestamp.to_pydatetime(),
-                            open=float(row["open"]),
-                            high=float(row["high"]),
-                            low=float(row["low"]),
-                            close=float(row["close"]),
-                            volume=float(row["volume"]),
-                            feed="iex",
-                        )
-                    )
-            db.commit()
 
     @classmethod
     def _flatten_orders(cls, orders: list[dict[str, Any]]) -> list[dict[str, Any]]:

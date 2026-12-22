@@ -123,4 +123,3 @@ def market_quotes(client: Any, symbols: list[str]) -> dict[str, Any]:
         if len(_cache) > 64:
             _cache.pop(min(_cache, key=lambda item: _cache[item][0]))
     return result
-

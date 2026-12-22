@@ -1,0 +1,35 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.8
+    hooks:
+      - id: ruff-check
+        args: [--select, "E9,F63,F7,F82,F401,F841"]
+        files: ^backend/app/
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.12.0.1
+    hooks:
+      - id: shellcheck
+        files: ^scripts/(install\.sh|quan)$
+
+  - repo: local
+    hooks:
+      - id: bash-syntax-check
+        name: Check bash script syntax (bash -n)
+        entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
+        language: system
+        files: ^scripts/(install\.sh|quan)$
+      - id: frontend-typecheck
+        name: Frontend TypeScript typecheck
+        entry: bash -c 'cd frontend && npx --no-install tsc --noEmit -p tsconfig.app.json'
+        language: system
+        files: ^frontend/
+        pass_filenames: false

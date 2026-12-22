@@ -120,7 +120,7 @@ load_existing_config() {
 
 is_port_in_use() {
     local port="$1"
-    if command -v ss >/dev/null 2>&1 && ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "(^|:)$port$"; then
+    if command -v ss >/dev/null 2>&1 && grep -Eq "(^|:)$port$" < <(ss -H -ltn 2>/dev/null | awk '{print $4}'); then
         return 0
     fi
     (echo >/dev/tcp/127.0.0.1/"$port") >/dev/null 2>&1

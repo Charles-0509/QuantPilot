@@ -114,19 +114,43 @@ quan upgrade
 
 ## 开发与测试
 
+首次克隆仓库后建议安装 pre-commit 钩子，提交前自动执行 YAML/文件格式检查、Ruff、ShellCheck、`bash -n` 与前端类型检查：
+
+```bash
+pip install pre-commit
+pre-commit install
+# 如需手动全量运行
+pre-commit run --all-files
+```
+
 前端：
 
 ```bash
 cd frontend
 npm install
+npm test -- --run
 npm run build
-npm test
 ```
 
-后端测试建议在 Python 3.12 容器中执行：
+后端本地检查与测试（与 `.github/workflows/ci.yml` 一致，Python 3.12）：
+
+```bash
+ruff check backend/app --select E9,F63,F7,F82,F401,F841
+PYTHONPATH=backend python -m pytest backend/tests -q -p no:cacheprovider
+```
+
+也可以在 Python 3.12 容器中执行后端测试：
 
 ```bash
 docker compose run --rm quantpilot pytest -q
+```
+
+部署与管理脚本语法及 ShellCheck 检查：
+
+```bash
+bash -n scripts/install.sh
+bash -n scripts/quan
+shellcheck scripts/install.sh scripts/quan
 ```
 
 登录后的 API 文档位于 [http://localhost:10000/docs](http://localhost:10000/docs)。FRP、Nginx 与 HTTPS 配置参见 [部署说明](docs/DEPLOYMENT.md)。

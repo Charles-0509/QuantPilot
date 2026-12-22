@@ -44,3 +44,14 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check shell script syntax
+        run: |
+          bash -n scripts/install.sh
+          bash -n scripts/quan
+      - name: Lint shell scripts with ShellCheck
+        run: shellcheck scripts/install.sh scripts/quan

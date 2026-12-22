@@ -116,7 +116,7 @@ describe('SettingsPage', () => {
       return Promise.resolve({})
     })
 
-    renderPage()
+    renderPage('/settings?tab=diagnostics')
     const statusBox = await screen.findByText('连接正常')
     expect(statusBox).toHaveClass('success-callout')
     expect(screen.getByText('待复核 · 期权K线')).toBeInTheDocument()
@@ -135,13 +135,14 @@ describe('SettingsPage', () => {
     renderPage('/settings#broker-credentials')
     const keyHeading = await screen.findByRole('heading', { name: 'Alpaca Paper 连接' })
     const brokerHeading = screen.getByRole('heading', { name: '券商与交易账户' })
-    const aiHeading = screen.getByRole('heading', { name: /AI 策略助手/ })
     const keyCard = document.getElementById('broker-credentials')
 
     expect(keyCard).not.toBeNull()
     expect(keyCard).toContainElement(keyHeading)
     expect(brokerHeading.compareDocumentPosition(keyHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(keyHeading.compareDocumentPosition(aiHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('tab', { name: 'AI 助手' }))
+    expect(await screen.findByRole('heading', { name: /AI 策略助手/ })).toBeInTheDocument()
   })
 
   it('shows post-save links to strategies, backtests, and trading while keeping the engine-paused notice', async () => {

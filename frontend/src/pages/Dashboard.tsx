@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Activity, CircleDollarSign, Landmark, Power, Radio, WalletCards } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
 import { actionLabel, actionTone, eventCategoryLabel, operationLabel, signalStatusLabel } from '../labels'
 import { connectionPresentation, enginePresentation } from '../status'

@@ -282,16 +282,27 @@ export default function Risk() {
       tier="critical"
       tone="danger"
       title="确认紧急撤单并全部平仓"
+      badge={active ? {
+        label: accountLabel,
+        tone: active.paper ? 'info' : 'danger',
+      } : undefined}
       description="该操作属于账户级紧急处置：会立即暂停交易引擎，撤销该账户下的全部开放委托（包括手工订单与止损止盈保护单），并提交全部持仓（包括手工持仓）的平仓请求。"
       confirmPhrase="确认平仓"
-      confirmLabel="确认撤单并平仓"
+      confirmLabel="确认撤单并全部平仓"
       pendingLabel="正在发送指令..."
       pending={emergency.isPending}
       error={liquidateError}
-      accountBadge={active ? { label: accountLabel, tone: active.paper ? 'info' : 'danger' } : undefined}
       scopeItems={[
-        { label: '当前持仓', value: `${portfolio.data?.positions?.length ?? '—'} 只` },
-        { label: '开放委托', value: `${portfolio.data?.open_orders?.length ?? '—'} 笔` },
+        {
+          label: '目标账户',
+          value: accountLabel,
+        },
+        {
+          label: '影响范围',
+          value: portfolio.data && (portfolio.data.positions != null || portfolio.data.orders != null)
+            ? `${portfolio.data.positions?.length ?? 0} 个持仓 · ${portfolio.data.orders?.length ?? 0} 笔开放订单`
+            : '全部持仓与开放订单（含手工）',
+        },
       ]}
     />
   </>

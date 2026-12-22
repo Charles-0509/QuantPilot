@@ -42,7 +42,7 @@ export default function MarketDataSourcePanel({ broker, configuredSource }: { br
           <option value="alpaca">Alpaca 免费行情（推荐）</option>
           <option value="ibkr">IBKR 行情（取决于账户订阅）</option>
         </select>
-      </Field> : <p className="field-hint">当前券商为 Alpaca，行情直接使用 Alpaca。</p>}
+      </Field>
       {info.data && <Callout variant="info">盘中实时：{info.data.live}；历史与日线：{info.data.history}。</Callout>}
       {save.error && <ErrorPanel message={(save.error as Error).message} />}
     </div>

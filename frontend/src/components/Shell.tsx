@@ -294,8 +294,7 @@ export default function Shell() {
               <button type="button" className="button button-ghost icon-button" aria-label="退出登录" title="退出登录" onClick={() => logout.mutate()} disabled={logout.isPending}><LogOut size={15} /></button>
             </div>
           </div>
-        </div>
-        <div className="page-container">
+          <div className="page-container">
           <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
             <Suspense fallback={<Loading label="正在加载控制模块" />}>
               <Outlet />

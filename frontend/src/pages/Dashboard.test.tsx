@@ -273,6 +273,5 @@ describe('Dashboard live event stream badge', () => {
     expect(signalStratLink).toHaveAttribute('href', '/strategies/strat-2')
     const signalPerfLink = screen.getByRole('link', { name: '绩效' })
     expect(signalPerfLink).toHaveAttribute('href', '/performance?strategy=strat-2')
->>>>>>> pr/29
   })
 })

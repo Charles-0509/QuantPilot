@@ -558,6 +558,35 @@ def test_oco_top_level_take_profit_and_child_stop_share_one_reservation():
     assert TradingEngine._reserved_sell_qty(orders, 'SPY') == 14
 
 
+def test_reserved_cover_qty_parity_with_held_legs_exclusion_and_no_oco_capping():
+    parent = {
+        'id': 'short-entry', 'symbol': 'SPY', 'side': 'sell', 'status': 'partially_filled',
+        'order_class': 'bracket', 'qty': '20', 'filled_qty': '12',
+        'legs': [
+            {'id': 'take', 'symbol': 'SPY', 'side': 'buy', 'status': 'held', 'qty': '20'},
+            {'id': 'stop', 'symbol': 'SPY', 'side': 'buy', 'status': 'held', 'qty': '20'},
+        ],
+    }
+    assert TradingEngine._reserved_cover_qty([parent], 'SPY') == 0
+    parent['status'] = 'filled'
+    parent['filled_qty'] = '20'
+    for leg in parent['legs']:
+        leg['status'] = 'new'
+    assert TradingEngine._reserved_cover_qty([parent], 'SPY') == 20
+    # Unidentified held buy-to-cover orders remain conservatively reserved.
+    assert TradingEngine._reserved_cover_qty([parent['legs'][0] | {'status': 'held'}], 'SPY') == 20
+    # exclude_client_order_id omits the matching order.
+    excluded = {'id': 'cover-1', 'client_order_id': 'cid-1', 'symbol': 'SPY', 'side': 'buy', 'status': 'new', 'qty': '5'}
+    kept = {'id': 'cover-2', 'client_order_id': 'cid-2', 'symbol': 'SPY', 'side': 'buy', 'status': 'new', 'qty': '3'}
+    assert TradingEngine._reserved_cover_qty([excluded, kept], 'SPY', exclude_client_order_id='cid-1') == 3
+    # OCO sibling group_filled capping remains disabled for cover reservations.
+    sibling_legs = [
+        {'id': 'take', 'parent_order_id': 'p1', 'symbol': 'SPY', 'side': 'buy', 'status': 'partially_filled', 'qty': '10', 'filled_qty': '4'},
+        {'id': 'stop', 'parent_order_id': 'p1', 'symbol': 'SPY', 'side': 'buy', 'status': 'new', 'qty': '10', 'filled_qty': '0'},
+    ]
+    assert TradingEngine._reserved_cover_qty(sibling_legs, 'SPY') == 10
+
+
 @pytest.mark.asyncio
 async def test_bracket_leg_stream_without_parent_id_preserves_strategy_ownership(tmp_path, monkeypatch):
     db_engine = create_engine(f"sqlite:///{tmp_path / 'leg-stream.db'}")

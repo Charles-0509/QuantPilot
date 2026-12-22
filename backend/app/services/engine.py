@@ -881,12 +881,15 @@ class TradingEngine:
         return flat
 
     @classmethod
-    def _reserved_sell_qty(
+    def _reserved_qty(
         cls,
         orders: list[dict[str, Any]],
         symbol: str,
         *,
+        side: str,
+        parent_side: str,
         exclude_client_order_id: str = "",
+        track_oco_siblings: bool = False,
     ) -> float:
         groups: dict[str, float] = {}
         group_filled: dict[str, float] = defaultdict(float)
@@ -895,7 +898,7 @@ class TradingEngine:
         flattened = cls._flatten_orders(orders)
         by_id = {str(order.get('id')): order for order in flattened}
         for order in flattened:
-            if cls._order_side(order) != "sell":
+            if cls._order_side(order) != side:
                 continue
             if str(order.get("symbol", "")).upper() != normalized:
                 continue
@@ -903,13 +906,13 @@ class TradingEngine:
             order_identity = str(
                 order.get("id") or order.get("client_order_id") or id(order)
             )
-            if (not parent_id
+            if (track_oco_siblings and not parent_id
                 and str(order.get('order_class', '')).lower().split('.')[-1] == 'oco'):
                 # OCO's top-level take-profit is itself a sell, unlike bracket's
                 # buy parent. It and the nested stop consume the same shares.
                 parent_id = order_identity
             group = f"parent:{parent_id}" if parent_id else f"single:{order_identity}"
-            if parent_id:
+            if track_oco_siblings and parent_id:
                 # Sibling legs share one quantity: a fill on one leg shrinks what the
                 # other can still sell, even while its own remaining is not yet updated.
                 group_filled[group] += as_float(order.get("filled_qty"))
@@ -920,7 +923,7 @@ class TradingEngine:
             if cls._order_status_str(order) == 'held' and order.get("_unfilled_parent"):
                 continue
             if (cls._order_status_str(order) == 'held' and parent
-                and cls._order_side(parent) == 'buy'
+                and cls._order_side(parent) == parent_side
                 and str(parent.get('order_class', '')).lower().split('.')[-1] in {'bracket', 'oto'}
                 and not cls._order_is_terminal(parent)
                 and as_float(parent.get('filled_qty')) < as_float(parent.get('qty'))):
@@ -936,6 +939,8 @@ class TradingEngine:
             if remaining <= 0:
                 continue
             groups[group] = max(groups.get(group, 0.0), remaining)
+        if not track_oco_siblings:
+            return sum(groups.values())
         return sum(
             # A sibling still open after a complete fill must be reserved
             # until its terminal status has been verified.
@@ -943,6 +948,16 @@ class TradingEngine:
             if group in group_size and group_size[group] > group_filled[group] else value
             for group, value in groups.items()
         )
+
+    @classmethod
+    def _reserved_sell_qty(
+        cls,
+        orders: list[dict[str, Any]],
+        symbol: str,
+        *,
+        exclude_client_order_id: str = "",
+    ) -> float:
+        return cls._reserved_qty(orders, symbol, side="sell", parent_side="buy", exclude_client_order_id=exclude_client_order_id, track_oco_siblings=True)
 
     async def _verify_long_only_sell_capacity(
         self,
@@ -1005,34 +1020,7 @@ class TradingEngine:
         exclude_client_order_id: str = "",
     ) -> float:
         """Open buy quantity that would cover a short (mirror of _reserved_sell_qty)."""
-        groups: dict[str, float] = {}
-        normalized = symbol.upper()
-        flattened = cls._flatten_orders(orders)
-        by_id = {str(order.get('id')): order for order in flattened}
-        for order in flattened:
-            if cls._order_is_terminal(order) or cls._order_side(order) != "buy":
-                continue
-            if str(order.get("symbol", "")).upper() != normalized:
-                continue
-            parent = by_id.get(str(order.get('parent_order_id') or ''))
-            if cls._order_status_str(order) == 'held' and order.get("_unfilled_parent"):
-                continue
-            if (cls._order_status_str(order) == 'held' and parent
-                and cls._order_side(parent) == 'sell'
-                and str(parent.get('order_class', '')).lower().split('.')[-1] in {'bracket', 'oto'}
-                and not cls._order_is_terminal(parent)
-                and as_float(parent.get('filled_qty')) < as_float(parent.get('qty'))):
-                continue
-            if exclude_client_order_id and str(order.get("client_order_id") or "") == exclude_client_order_id:
-                continue
-            remaining = max(0.0, as_float(order.get("qty")) - as_float(order.get("filled_qty")))
-            if remaining <= 0:
-                continue
-            parent_id = str(order.get("parent_order_id") or "")
-            identity = str(order.get("id") or order.get("client_order_id") or id(order))
-            group = f"parent:{parent_id}" if parent_id else f"single:{identity}"
-            groups[group] = max(groups.get(group, 0.0), remaining)
-        return sum(groups.values())
+        return cls._reserved_qty(orders, symbol, side="buy", parent_side="sell", exclude_client_order_id=exclude_client_order_id, track_oco_siblings=False)
 
     @classmethod
     def _short_entry_sell_qty(cls, orders: list[dict[str, Any]], symbol: str) -> float:
@@ -1384,25 +1372,6 @@ class TradingEngine:
                     total += as_float(order.get('filled_qty'))
         return total
 
-    def _recent_owned_buy_fill_qty(self, symbol: str, orders: list[dict[str, Any]]) -> float:
-        now = datetime.now(timezone.utc)
-        total = 0.0
-        with SessionLocal() as db:
-            for order in self._flatten_orders(orders):
-                if (str(order.get('symbol', '')).upper() != symbol or self._order_side(order) != 'buy'
-                        or as_float(order.get('filled_qty')) <= 0):
-                    continue
-                seen = self._payload_datetime(order.get('filled_at') or order.get('updated_at'))
-                if seen is None or (now - seen).total_seconds() > ENTRY_FILL_LAG_WINDOW_SECONDS:
-                    continue
-                record = db.scalar(select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    OrderRecord.id == str(order.get('id') or ''),
-                ))
-                if record is not None and record.strategy_id:
-                    total += as_float(order.get('filled_qty'))
-        return total
-
     def _possible_entry_snapshot_race(
         self, symbol: str, positions: list[dict[str, Any]], open_orders: list[dict[str, Any]],
         observed_orders: list[dict[str, Any]],
@@ -1424,7 +1393,7 @@ class TradingEngine:
                 StrategyPosition.qty > 0,
             )).all())
         gap = owned - actual
-        return gap > 1e-6 and gap <= self._recent_owned_buy_fill_qty(symbol, observed_orders) + 1e-6
+        return gap > 1e-6 and gap <= self._recent_owned_fill_qty(symbol, observed_orders, 'buy') + 1e-6
 
     def _incident_snapshot_details(
         self, symbol: str, positions: list[dict[str, Any]], orders: list[dict[str, Any]],

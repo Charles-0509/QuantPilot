@@ -1,4 +1,10 @@
-import type { ConnectionState, ConnectionStatus, DataAvailability, EngineOperationalStatus, EngineStatus } from './types'
+import type {
+  ConnectionState,
+  ConnectionStatus,
+  DataAvailability,
+  EngineOperationalStatus,
+  EngineStatus,
+} from './types'
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral'
 
@@ -9,7 +15,9 @@ export type ConnectionPresentation = {
   dotClass: string
 }
 
-export function connectionState(status?: Partial<ConnectionStatus>): ConnectionState {
+export function connectionState(
+  status?: Partial<ConnectionStatus>,
+): ConnectionState {
   if (status?.state) return status.state
   if (!status) return 'unknown'
   if (!status.configured) return 'unconfigured'
@@ -21,26 +29,64 @@ export function connectionPresentation(
   requestFailed = false,
 ): ConnectionPresentation {
   if (requestFailed) {
-    return { state: 'unknown', label: '状态读取失败', tone: 'danger', dotClass: 'unknown' }
+    return {
+      state: 'unknown',
+      label: '状态读取失败',
+      tone: 'danger',
+      dotClass: 'unknown',
+    }
   }
   const state = connectionState(status)
   const broker = status?.broker === 'ibkr' ? 'IBKR' : 'Alpaca'
   if (state === 'connected') {
-    return { state, label: status?.paper === false ? '真实账户已连接' : '模拟盘已连接', tone: 'success', dotClass: 'online' }
+    return {
+      state,
+      label: status?.paper === false ? '真实账户已连接' : '模拟盘已连接',
+      tone: 'success',
+      dotClass: 'online',
+    }
   }
   if (state === 'degraded') {
-    if (status?.execution_dependencies_ready && status.operation_issues?.length) {
-      return { state, label: `${broker} 部分功能受限`, tone: 'warning', dotClass: 'degraded' }
+    if (
+      status?.execution_dependencies_ready &&
+      status.operation_issues?.length
+    ) {
+      return {
+        state,
+        label: `${broker} 部分功能受限`,
+        tone: 'warning',
+        dotClass: 'degraded',
+      }
     }
-    return { state, label: `${broker} 连接不稳定`, tone: 'warning', dotClass: 'degraded' }
+    return {
+      state,
+      label: `${broker} 连接不稳定`,
+      tone: 'warning',
+      dotClass: 'degraded',
+    }
   }
   if (state === 'circuit_open') {
-    return { state, label: `${broker} 连接保护中`, tone: 'danger', dotClass: 'circuit-open' }
+    return {
+      state,
+      label: `${broker} 连接保护中`,
+      tone: 'danger',
+      dotClass: 'circuit-open',
+    }
   }
   if (state === 'unconfigured') {
-    return { state, label: `未配置 ${broker}`, tone: 'warning', dotClass: 'unconfigured' }
+    return {
+      state,
+      label: `未配置 ${broker}`,
+      tone: 'warning',
+      dotClass: 'unconfigured',
+    }
   }
-  return { state: 'unknown', label: `${broker} 状态未知`, tone: 'neutral', dotClass: 'unknown' }
+  return {
+    state: 'unknown',
+    label: `${broker} 状态未知`,
+    tone: 'neutral',
+    dotClass: 'unknown',
+  }
 }
 
 export type EnginePresentation = {
@@ -53,18 +99,26 @@ export type EnginePresentation = {
   active: boolean
 }
 
-export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresentation {
+export function enginePresentation(
+  engine?: Partial<EngineStatus>,
+): EnginePresentation {
   let operationalStatus = engine?.operational_status
   if (!operationalStatus) {
     if (engine?.status !== 'running') operationalStatus = 'paused'
-    else if (engine.accepting_new_orders === false) operationalStatus = 'degraded'
+    else if (engine.accepting_new_orders === false)
+      operationalStatus = 'degraded'
     else operationalStatus = 'active'
   }
 
   if (operationalStatus === 'reconciling') {
     return {
-      operationalStatus, label: '等待对账', title: '新增订单暂缓', tone: 'warning',
-      strategyLabel: '等待核实', strategyTone: 'warning', active: false,
+      operationalStatus,
+      label: '等待对账',
+      title: '新增订单暂缓',
+      tone: 'warning',
+      strategyLabel: '等待核实',
+      strategyTone: 'warning',
+      active: false,
     }
   }
   if (operationalStatus === 'active') {
@@ -111,7 +165,10 @@ export function enginePresentation(engine?: Partial<EngineStatus>): EnginePresen
   }
 }
 
-export function dataAvailable(value: DataAvailability | undefined, fallback: boolean): boolean {
+export function dataAvailable(
+  value: DataAvailability | undefined,
+  fallback: boolean,
+): boolean {
   if (value === false || value === 'unavailable') return false
   if (value === true || value === 'fresh' || value === 'stale') return true
   return fallback

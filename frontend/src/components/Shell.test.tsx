@@ -16,7 +16,9 @@ class MockWebSocket {
 }
 
 function renderShell() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -36,23 +38,25 @@ describe('Shell connection status', () => {
     api.mockReset()
     api.mockImplementation((path: string) => {
       if (path === '/api/health') return Promise.resolve({ status: 'ok' })
-      if (path === '/api/connection') return Promise.resolve({
-        configured: true,
-        connected: false,
-        state: 'degraded',
-        paper: true,
-        feed: 'iex',
-        message: 'TLS连接暂时不稳定',
-      })
-      if (path === '/api/auth/me') return Promise.resolve({
-        id: 1,
-        username: 'charles',
-        role: 'admin',
-        is_active: true,
-        alpaca_configured: true,
-        created_at: '2026-07-15T00:00:00Z',
-        last_login_at: null,
-      })
+      if (path === '/api/connection')
+        return Promise.resolve({
+          configured: true,
+          connected: false,
+          state: 'degraded',
+          paper: true,
+          feed: 'iex',
+          message: 'TLS连接暂时不稳定',
+        })
+      if (path === '/api/auth/me')
+        return Promise.resolve({
+          id: 1,
+          username: 'charles',
+          role: 'admin',
+          is_active: true,
+          alpaca_configured: true,
+          created_at: '2026-07-15T00:00:00Z',
+          last_login_at: null,
+        })
       return Promise.resolve({})
     })
   })

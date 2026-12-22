@@ -1,8 +1,26 @@
-import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react'
-import { AlertTriangle, LoaderCircle, TrendingDown, TrendingUp } from 'lucide-react'
+import type {
+  ButtonHTMLAttributes,
+  HTMLAttributes,
+  PropsWithChildren,
+  ReactNode,
+} from 'react'
+import {
+  AlertTriangle,
+  LoaderCircle,
+  TrendingDown,
+  TrendingUp,
+} from 'lucide-react'
 
-export function Card({ children, className = '', ...props }: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
-  return <section className={`glass-card ${className}`} {...props}>{children}</section>
+export function Card({
+  children,
+  className = '',
+  ...props
+}: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
+  return (
+    <section className={`glass-card ${className}`} {...props}>
+      {children}
+    </section>
+  )
 }
 
 export function PageHeader({
@@ -31,7 +49,9 @@ export function PageHeader({
 export function Badge({
   children,
   tone = 'neutral',
-}: PropsWithChildren<{ tone?: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }>) {
+}: PropsWithChildren<{
+  tone?: 'success' | 'warning' | 'danger' | 'info' | 'neutral'
+}>) {
   return <span className={`badge badge-${tone}`}>{children}</span>
 }
 
@@ -41,7 +61,9 @@ export function Button({
   className = '',
   ...props
 }: PropsWithChildren<
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'ghost' }
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
+  }
 >) {
   return (
     <button className={`button button-${variant} ${className}`} {...props}>

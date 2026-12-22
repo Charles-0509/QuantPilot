@@ -118,10 +118,15 @@ quan upgrade
 
 ```bash
 cd frontend
-npm install
+npm ci
+npm run lint
+npm run format:check
+npm run typecheck
+npm test -- --run
 npm run build
-npm test
 ```
+
+如需自动格式化前端代码，可在 `frontend/` 目录下运行 `npm run format`。
 
 后端测试建议在 Python 3.12 容器中执行：
 

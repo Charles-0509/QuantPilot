@@ -346,3 +346,350 @@ def test_unfilled_ibkr_bracket_legs_do_not_reserve_nonexistent_position(client):
     for leg in result['legs']:
         leg['status'] = 'new'
     assert TradingEngine._reserved_sell_qty([result], 'AAPL') == 1
+
+
+def test_trading_calls_do_not_wait_for_blocked_history_request(tmp_path, monkeypatch):
+    import threading
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), account_id="DU123"
+    )
+    history_entered = threading.Event()
+    release_history = threading.Event()
+
+    class Response:
+        def __init__(self, payload, status_code=200):
+            self._payload = payload
+            self.status_code = status_code
+
+        def json(self):
+            return self._payload
+
+    def fake_request(method, url, **kwargs):
+        if url.endswith("/iserver/marketdata/history"):
+            history_entered.set()
+            assert release_history.wait(timeout=5)
+            return Response({"data": []})
+        if url.endswith("/portfolio/DU123/summary"):
+            return Response({"netliquidation": {"amount": 100000, "currency": "USD"}})
+        if url.endswith("/iserver/account/DU123/orders"):
+            return Response([{"order_id": "201", "order_status": "Submitted"}])
+        raise AssertionError((method, url, kwargs))
+
+    monkeypatch.setattr(service._session, "request", fake_request)
+
+    errors = []
+    history_result = []
+
+    def run_history():
+        try:
+            history_result.append(
+                service._request(
+                    "GET", "/iserver/marketdata/history", operation="stock_bars", channel="data"
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            errors.append(exc)
+
+    worker = threading.Thread(target=run_history)
+    worker.start()
+    assert history_entered.wait(timeout=2)
+
+    summary = service._request("GET", "/portfolio/DU123/summary", operation="account")
+    order_reply = service._request(
+        "POST",
+        "/iserver/account/DU123/orders",
+        payload={"orders": []},
+        operation="submit_order",
+    )
+    assert summary["netliquidation"]["amount"] == 100000
+    assert order_reply == [{"order_id": "201", "order_status": "Submitted"}]
+    assert worker.is_alive()
+
+    release_history.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert not errors
+    assert history_result == [{"data": []}]
+
+
+def test_same_path_rate_limit_spaces_orders_without_blocking_unrelated_paths(tmp_path, monkeypatch):
+    import threading
+    from app.services import ibkr_service as ibkr_mod
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), account_id="DU123"
+    )
+    orders_sleeping = threading.Event()
+    release_sleep = threading.Event()
+    recorded_sleeps = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_request(method, url, **kwargs):
+        if url.endswith("/iserver/account/orders"):
+            return Response({"orders": []})
+        if url.endswith("/portfolio/DU123/summary"):
+            return Response({"netliquidation": {"amount": 50000, "currency": "USD"}})
+        raise AssertionError((method, url, kwargs))
+
+    def fake_sleep(seconds):
+        recorded_sleeps.append(seconds)
+        if seconds >= 5.0:
+            orders_sleeping.set()
+            assert release_sleep.wait(timeout=5)
+
+    monkeypatch.setattr(ibkr_mod.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(ibkr_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(service._session, "request", fake_request)
+
+    results = []
+    errors = []
+
+    def fetch_orders():
+        try:
+            results.append(
+                service._request("GET", "/iserver/account/orders", operation="orders:open")
+            )
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            errors.append(exc)
+
+    t1 = threading.Thread(target=fetch_orders)
+    t2 = threading.Thread(target=fetch_orders)
+    t1.start()
+    t2.start()
+
+    assert orders_sleeping.wait(timeout=2)
+
+    # Unrelated path must complete immediately while the second orders call sleeps 5s.
+    summary = service._request("GET", "/portfolio/DU123/summary", operation="account")
+    assert summary["netliquidation"]["amount"] == 50000
+
+    release_sleep.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert not errors
+    assert len(results) == 2
+    assert any(delay >= 5.0 for delay in recorded_sleeps)
+
+
+def test_cached_single_flight_coalesces_same_key_and_runs_distinct_keys_in_parallel(tmp_path):
+    import threading
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), account_id="DU123"
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    call_count = 0
+    count_lock = threading.Lock()
+
+    def slow_orders():
+        nonlocal call_count
+        with count_lock:
+            call_count += 1
+        entered.set()
+        assert release.wait(timeout=5)
+        return {"orders": [1, 2]}
+
+    results = []
+    errors = []
+
+    def call_cached():
+        try:
+            results.append(service._cached("orders", slow_orders, ttl=5, fresh=False))
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            errors.append(exc)
+
+    t1 = threading.Thread(target=call_cached)
+    t1.start()
+    assert entered.wait(timeout=2)
+
+    t2 = threading.Thread(target=call_cached)
+    t2.start()
+
+    # Wait briefly until t2 is queued on the same in-flight key.
+    while t2.is_alive() and "orders" not in service._inflight:  # pragma: no cover
+        pass
+
+    # Unrelated key must execute in parallel without waiting for "orders".
+    positions = service._cached("positions", lambda: [{"symbol": "AAPL"}], ttl=5, fresh=False)
+    assert positions == [{"symbol": "AAPL"}]
+
+    # fresh=True must bypass in-flight non-fresh call and return current state immediately.
+    fresh_orders = service._cached("orders", lambda: {"orders": [99]}, ttl=5, fresh=True)
+    assert fresh_orders == {"orders": [99]}
+
+    release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert not errors
+    assert call_count == 1
+    assert len(results) == 2
+    assert results[0] == {"orders": [1, 2]}
+    assert results[1] == {"orders": [1, 2]}
+    assert results[0] is not results[1]
+
+    # Stale in-flight call must not overwrite the fresher fresh=True cache entry.
+    cached_after = service._cached("orders", lambda: {"orders": [0]}, ttl=5, fresh=False)
+    assert cached_after == {"orders": [99]}
+
+
+def test_no_lock_held_across_sleep_or_http_execution(tmp_path, monkeypatch):
+    from app.services import ibkr_service as ibkr_mod
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), account_id="DU123"
+    )
+    assert not hasattr(service, "_lock")
+    assert not hasattr(service, "_orders_lock")
+    assert not hasattr(service, "_last_orders_at")
+
+    def assert_unlocked():
+        acquired = service._state_lock.acquire(blocking=False)
+        assert acquired, "self._state_lock must not be held during sleep or HTTP execution"
+        service._state_lock.release()
+
+    sleeps = []
+    http_calls = 0
+
+    class Response:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    def fake_sleep(seconds):
+        assert_unlocked()
+        sleeps.append(seconds)
+
+    def fake_request(method, url, **kwargs):
+        nonlocal http_calls
+        assert_unlocked()
+        http_calls += 1
+        if http_calls == 1:
+            return Response(503, {"error": "temporary"})
+        return Response(200, {"orders": []})
+
+    monkeypatch.setattr(ibkr_mod.time, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(ibkr_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(service._session, "request", fake_request)
+
+    assert service._request("GET", "/iserver/account/orders", operation="orders:open") == {
+        "orders": []
+    }
+    assert service._request("GET", "/iserver/account/orders", operation="orders:open") == {
+        "orders": []
+    }
+    assert http_calls == 3
+    # Backoff sleep (1s) + rate-limit sleeps (5s) both ran with _state_lock released.
+    assert 1 in sleeps
+    assert any(delay >= 5.0 for delay in sleeps)
+
+
+def test_thread_local_sessions_isolated_and_preserve_config(tmp_path, monkeypatch):
+    import threading
+    import requests as requests_mod
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), account_id="DU123"
+    )
+    seen = []
+    seen_lock = threading.Lock()
+    both_alive = threading.Barrier(2, timeout=5)
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"ok": True}
+
+    def fake_session_request(self, method, url, **kwargs):
+        with seen_lock:
+            seen.append(
+                (threading.get_ident(), self, self.trust_env, dict(self.headers))
+            )
+        return Response()
+
+    monkeypatch.setattr(requests_mod.Session, "request", fake_session_request)
+    # Rebind default marker so _http_request uses the thread-local path under class-level patch.
+    service._default_session_request = service._session.request
+
+    errors = []
+
+    def worker(path):
+        try:
+            both_alive.wait()
+            service._request("GET", path, operation="account")
+            both_alive.wait()
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker, args=("/portfolio/DU123/summary",))
+    t2 = threading.Thread(target=worker, args=("/portfolio/DU123/positions/0",))
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+
+    assert not errors
+    assert len(seen) == 2
+    assert seen[0][0] != seen[1][0]
+    assert seen[0][1] is not seen[1][1]
+    assert seen[0][1] is not service._session
+    assert seen[1][1] is not service._session
+    for _, _, trust_env, headers in seen:
+        assert trust_env is False
+        assert headers["User-Agent"] == "QuantPilot/1.6"
+        assert headers["Accept"] == "application/json"
+
+
+def test_concurrent_submit_keeps_attempted_atomic(client, monkeypatch):
+    import threading
+
+    service, state = client
+    original = service._request
+    post_entered = threading.Event()
+    release_post = threading.Event()
+
+    def request(method, path, **kwargs):
+        if method == "POST" and path.endswith("/orders"):
+            state["calls"].append((method, path, kwargs))
+            post_entered.set()
+            assert release_post.wait(timeout=5)
+            return state["post_reply"]
+        return original(method, path, **kwargs)
+
+    monkeypatch.setattr(service, "_request", request)
+
+    first_result = []
+    first_errors = []
+
+    def first_submit():
+        try:
+            first_result.append(submit(service, cid="qp-atomic"))
+        except BaseException as exc:  # pragma: no cover - diagnostic capture
+            first_errors.append(exc)
+
+    worker = threading.Thread(target=first_submit)
+    worker.start()
+    assert post_entered.wait(timeout=2)
+
+    with pytest.raises(AlpacaAmbiguousOrderError):
+        submit(service, cid="qp-atomic")
+
+    release_post.set()
+    worker.join(timeout=5)
+    assert not first_errors
+    assert len(first_result) == 1
+    assert sum(m == "POST" and p.endswith("/orders") for m, p, _ in state["calls"]) == 1
+

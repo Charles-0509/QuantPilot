@@ -75,13 +75,15 @@ class IBKRService:
         self._session = requests.Session()
         self._session.trust_env = False
         self._session.headers.update({"User-Agent": "QuantPilot/1.6", "Accept": "application/json"})
-        self._lock = threading.RLock()
-        self._orders_lock = threading.RLock()
+        self._default_session_request = self._session.request
+        self._thread_local = threading.local()
+        self._state_lock = threading.Lock()
         self._cache = {}
+        self._inflight = {}
+        self._cache_generation = {}
         self._contracts = {}
         self._client_ids = {}
         self._attempted = set()
-        self._last_orders_at = 0.0
         self._last_requests = {}
         self._last_success = None
         self._last_failure = None
@@ -105,15 +107,22 @@ class IBKRService:
         }
 
     def connection_status(self):
+        with self._state_lock:
+            open_until = self._open_until
+            failed = dict(self._failed)
+            last_success = self._last_success
+            last_failure = self._last_failure
+            last_error = self._last_error
+            failure_count = self._failure_count
         state = (
             "unconfigured"
             if not self.configured
             else "circuit_open"
-            if time.monotonic() < self._open_until
+            if time.monotonic() < open_until
             else "degraded"
-            if self._failed
+            if failed
             else "connected"
-            if self._last_success
+            if last_success
             else "unknown"
         )
         return {
@@ -126,105 +135,184 @@ class IBKRService:
             "source": "web",
             "account_id": self.account_id,
             "transport": "REST polling",
-            "message": self._last_error
+            "message": last_error
             or (
                 "IBKR 已连接"
                 if state == "connected"
                 else "请启动并登录 IBKR Client Portal Gateway，然后选择账户"
             ),
-            "last_success_at": self._last_success,
-            "last_failure_at": self._last_failure,
-            "consecutive_failures": self._failure_count,
+            "last_success_at": last_success,
+            "last_failure_at": last_failure,
+            "consecutive_failures": failure_count,
             "retry_at": (
-                self._now() + timedelta(seconds=max(0, self._open_until - time.monotonic()))
+                self._now() + timedelta(seconds=max(0, open_until - time.monotonic()))
             ).isoformat()
             if state == "circuit_open"
             else None,
             "health": {
-                "failed_operations": [{"channel": k[0], "operation": k[1]} for k in self._failed]
+                "failed_operations": [{"channel": k[0], "operation": k[1]} for k in failed]
             },
         }
 
     def _failure(self, operation, message, channel="trading"):
-        self._last_failure = self._now().isoformat()
-        self._last_error = message
-        self._failed[(channel, operation)] = message
-        self._failure_count += 1
-        if self._failure_count >= 3:
-            self._open_until = time.monotonic() + 30
+        with self._state_lock:
+            self._last_failure = self._now().isoformat()
+            self._last_error = message
+            self._failed[(channel, operation)] = message
+            self._failure_count += 1
+            if self._failure_count >= 3:
+                self._open_until = time.monotonic() + 30
+
+    def _record_success(self, operation, channel="trading"):
+        with self._state_lock:
+            self._last_success = self._now().isoformat()
+            self._failed.pop((channel, operation), None)
+            self._failure_count = 0
+            self._open_until = 0.0
+            if not self._failed:
+                self._last_error = None
+
+    def _check_circuit_open(self):
+        with self._state_lock:
+            if time.monotonic() < self._open_until:
+                raise IBKRError("IBKR 连接保护中，请稍后重试")
+
+    def _reserve_rate_limit_slot(self, path):
+        minimum = (
+            5.0
+            if path in {"/portfolio/accounts", "/iserver/account/orders"}
+            else 1.3
+            if path == "/iserver/marketdata/history"
+            else 0.12
+        )
+        with self._state_lock:
+            now = time.monotonic()
+            if now < self._open_until:
+                raise IBKRError("IBKR 连接保护中，请稍后重试")
+            last = self._last_requests.get(path)
+            scheduled = now if last is None else max(now, last + minimum)
+            self._last_requests[path] = scheduled
+            return scheduled - now
+
+    def _http_request(self, method, url, **kwargs):
+        if self._session.request != self._default_session_request:
+            return self._session.request(method, url, **kwargs)
+        session = getattr(self._thread_local, "session", None)
+        if session is None:
+            session = requests.Session()
+            session.trust_env = self._session.trust_env
+            session.headers.update(self._session.headers)
+            self._thread_local.session = session
+        return session.request(method, url, **kwargs)
+
+    def _invalidate_cache(self, *keys):
+        with self._state_lock:
+            for key in keys:
+                self._cache.pop(key, None)
+                self._inflight.pop(key, None)
+                self._cache_generation[key] = self._cache_generation.get(key, 0) + 1
 
     def _request(
         self, method, path, *, params=None, payload=None, operation="account", channel="trading"
     ):
-        if time.monotonic() < self._open_until:
-            raise IBKRError("IBKR 连接保护中，请稍后重试")
         # Use only endpoint paths constructed by this adapter. Do not follow redirects to login pages.
-        with self._lock:
-            for attempt in range(3 if method == "GET" else 1):
-                try:
-                    minimum = (
-                        5
-                        if path in {"/portfolio/accounts", "/iserver/account/orders"}
-                        else 1.3
-                        if path == "/iserver/marketdata/history"
-                        else 0.12
-                    )
-                    remaining = minimum - (time.monotonic() - self._last_requests.get(path, 0))
-                    if remaining > 0:
-                        time.sleep(remaining)
-                    self._last_requests[path] = time.monotonic()
-                    response = self._session.request(
-                        method,
-                        self.gateway_url + path,
-                        params=params,
-                        json=payload,
-                        verify=self.verify_tls,
-                        timeout=(5, 15 if channel == "trading" else 45),
-                        allow_redirects=False,
-                    )
-                    if response.status_code in {401, 403, 302}:
-                        raise IBKRError("IBKR 网关会话未登录或已失效，请在网关完成登录和双重认证")
-                    if response.status_code >= 400:
-                        if (
-                            method == "GET"
-                            and response.status_code in {429, 500, 502, 503, 504}
-                            and attempt < 2
-                        ):
-                            time.sleep(min(2**attempt, 4))
-                            continue
-                        raise IBKRError(
-                            f"IBKR 请求失败（HTTP {response.status_code}）",
-                            uncertain=method != "GET" and response.status_code >= 500,
-                        )
-                    result = response.json()
-                    if isinstance(result, dict) and result.get("error"):
-                        raise IBKRError("IBKR 拒绝请求，请核对账户权限、订单和行情订阅")
-                    self._last_success = self._now().isoformat()
-                    self._failed.pop((channel, operation), None)
-                    self._failure_count = 0
-                    self._open_until = 0
-                    if not self._failed:
-                        self._last_error = None
-                    return result
-                except (requests.RequestException, ValueError) as exc:
-                    if method == "GET" and attempt < 2:
+        for attempt in range(3 if method == "GET" else 1):
+            wait = self._reserve_rate_limit_slot(path)
+            if wait > 0:
+                time.sleep(wait)
+                self._check_circuit_open()
+            try:
+                response = self._http_request(
+                    method,
+                    self.gateway_url + path,
+                    params=params,
+                    json=payload,
+                    verify=self.verify_tls,
+                    timeout=(5, 15 if channel == "trading" else 45),
+                    allow_redirects=False,
+                )
+                if response.status_code in {401, 403, 302}:
+                    raise IBKRError("IBKR 网关会话未登录或已失效，请在网关完成登录和双重认证")
+                if response.status_code >= 400:
+                    if (
+                        method == "GET"
+                        and response.status_code in {429, 500, 502, 503, 504}
+                        and attempt < 2
+                    ):
                         time.sleep(min(2**attempt, 4))
                         continue
-                    message = "IBKR 网关网络或TLS连接失败，请核对地址、证书和登录状态"
-                    self._failure(operation, message, channel)
-                    raise IBKRError(message, uncertain=method != "GET") from exc
-                except IBKRError as exc:
-                    self._failure(operation, str(exc), channel)
-                    raise
+                    raise IBKRError(
+                        f"IBKR 请求失败（HTTP {response.status_code}）",
+                        uncertain=method != "GET" and response.status_code >= 500,
+                    )
+                result = response.json()
+                if isinstance(result, dict) and result.get("error"):
+                    raise IBKRError("IBKR 拒绝请求，请核对账户权限、订单和行情订阅")
+                self._record_success(operation, channel)
+                return result
+            except (requests.RequestException, ValueError) as exc:
+                if method == "GET" and attempt < 2:
+                    time.sleep(min(2**attempt, 4))
+                    continue
+                message = "IBKR 网关网络或TLS连接失败，请核对地址、证书和登录状态"
+                self._failure(operation, message, channel)
+                raise IBKRError(message, uncertain=method != "GET") from exc
+            except IBKRError as exc:
+                self._failure(operation, str(exc), channel)
+                raise
 
     def _cached(self, key, callback, ttl=5, fresh=False):
-        with self._lock:
-            item = self._cache.get(key)
-            if not fresh and item and time.monotonic() - item[0] < ttl:
-                return copy.deepcopy(item[1])
+        if fresh:
+            with self._state_lock:
+                generation = self._cache_generation.get(key, 0)
             result = callback()
-            self._cache[key] = (time.monotonic(), result)
+            with self._state_lock:
+                if self._cache_generation.get(key, 0) == generation:
+                    self._cache[key] = (time.monotonic(), result)
+                    self._cache_generation[key] = generation + 1
             return copy.deepcopy(result)
+
+        with self._state_lock:
+            item = self._cache.get(key)
+            if item and time.monotonic() - item[0] < ttl:
+                cached_value = item[1]
+                flight = None
+                is_owner = False
+            else:
+                cached_value = None
+                flight = self._inflight.get(key)
+                if flight is None:
+                    flight = {"event": threading.Event(), "result": None, "error": None}
+                    self._inflight[key] = flight
+                    generation = self._cache_generation.get(key, 0)
+                    is_owner = True
+                else:
+                    is_owner = False
+
+        if flight is None:
+            return copy.deepcopy(cached_value)
+
+        if not is_owner:
+            flight["event"].wait()
+            if flight["error"] is not None:
+                raise flight["error"]
+            return copy.deepcopy(flight["result"])
+
+        try:
+            result = callback()
+            flight["result"] = result
+            with self._state_lock:
+                if self._cache_generation.get(key, 0) == generation:
+                    self._cache[key] = (time.monotonic(), result)
+            return copy.deepcopy(result)
+        except BaseException as exc:
+            flight["error"] = exc
+            raise
+        finally:
+            with self._state_lock:
+                if self._inflight.get(key) is flight:
+                    self._inflight.pop(key, None)
+            flight["event"].set()
 
     def probe_accounts(self, *, fresh=False):
         def read():
@@ -280,7 +368,7 @@ class IBKRService:
             self._request(
                 "POST", "/iserver/account", payload={"acctId": self.account_id}, operation="account"
             )
-            self._cache.pop("accounts", None)
+            self._invalidate_cache("accounts")
         return self._verify_account(fresh=True)
 
     def _ensure_writable(self):
@@ -300,9 +388,8 @@ class IBKRService:
             return default
 
     def get_account_fresh(self):
-        with self._lock:
-            self._cache.pop("summary", None)
-            return self.get_account()
+        self._invalidate_cache("summary")
+        return self.get_account()
 
     def get_account(self):
         account = self._verify_account()
@@ -386,8 +473,10 @@ class IBKRService:
 
     def _contract(self, symbol):
         symbol = symbol.strip().upper()
-        if symbol in self._contracts:
-            return self._contracts[symbol]
+        with self._state_lock:
+            cached = self._contracts.get(symbol)
+        if cached is not None:
+            return dict(cached)
         results = self._request(
             "GET",
             "/iserver/secdef/search",
@@ -407,8 +496,9 @@ class IBKRService:
                 matches.append({**detail, "conid": int(item["conid"]), "symbol": symbol})
         if len(matches) != 1:
             raise IBKRError(f"{symbol} 的美元股票合约缺失或不唯一，请在IBKR核对合约")
-        self._contracts[symbol] = matches[0]
-        return matches[0]
+        with self._state_lock:
+            self._contracts[symbol] = matches[0]
+        return dict(matches[0])
 
     def get_asset(self, symbol):
         contract = self._contract(symbol)
@@ -585,7 +675,8 @@ class IBKRService:
             if len(client_order_id) <= 64
             else "qp-" + hashlib.sha256(client_order_id.encode()).hexdigest()[:60]
         )
-        self._client_ids[value] = client_order_id
+        with self._state_lock:
+            self._client_ids[value] = client_order_id
         return value
 
     def _order_id(self, value):
@@ -594,7 +685,9 @@ class IBKRService:
     def _normalize_order(self, x):
         raw_id = x.get("orderId") or x.get("order_id")
         reference = str(x.get("order_ref") or x.get("cOID") or "")
-        client = self._client_ids.get(reference) or self._resolver(reference) or reference
+        with self._state_lock:
+            mapped = self._client_ids.get(reference)
+        client = mapped or self._resolver(reference) or reference
         raw_status = (
             str(x.get("status") or x.get("order_status") or "")
             .lower()
@@ -642,24 +735,19 @@ class IBKRService:
         self._verify_account(fresh=fresh)
 
         def read():
-            with self._orders_lock:
-                remaining = 5 - (time.monotonic() - self._last_orders_at)
-                if remaining > 0:
-                    time.sleep(remaining)
-                payload = self._request("GET", "/iserver/account/orders", operation="orders:open")
-                self._last_orders_at = time.monotonic()
-                if not isinstance(payload, dict) or not isinstance(payload.get('orders'), list):
-                    raise IBKRError('IBKR订单快照无效，无法确认当前开放订单')
-                values = payload['orders']
-                if len(values) >= 1000:
-                    raise IBKRError('IBKR近期订单达到响应上限，无法确认完整订单快照')
-                orders = [
-                    self._normalize_order(x)
-                    for x in values
-                    if str(x.get("acct") or x.get("account") or "") == self.account_id
-                ]
-                self._link_bracket_orders(orders)
-                return orders
+            payload = self._request("GET", "/iserver/account/orders", operation="orders:open")
+            if not isinstance(payload, dict) or not isinstance(payload.get('orders'), list):
+                raise IBKRError('IBKR订单快照无效，无法确认当前开放订单')
+            values = payload['orders']
+            if len(values) >= 1000:
+                raise IBKRError('IBKR近期订单达到响应上限，无法确认完整订单快照')
+            orders = [
+                self._normalize_order(x)
+                for x in values
+                if str(x.get("acct") or x.get("account") or "") == self.account_id
+            ]
+            self._link_bracket_orders(orders)
+            return orders
 
         return self._cached("orders", read, fresh=fresh)
 
@@ -718,9 +806,10 @@ class IBKRService:
         )
         if existing:
             return existing
-        if client_order_id in self._attempted:
-            raise AlpacaAmbiguousOrderError(client_order_id)
-        self._attempted.add(client_order_id)
+        with self._state_lock:
+            if client_order_id in self._attempted:
+                raise AlpacaAmbiguousOrderError(client_order_id)
+            self._attempted.add(client_order_id)
         try:
             reply = self._request(
                 "POST",
@@ -740,7 +829,7 @@ class IBKRService:
         ):
             # At least one leg may be live. A partial acknowledgement cannot be
             # classified as a rejected/no-order result or replayed.
-            self._cache.pop('orders', None)
+            self._invalidate_cache('orders')
             raise AlpacaAmbiguousOrderError(client_order_id)
         if any(x.get("message") and x.get("id") and not x.get("order_id") for x in items):
             for x in items:
@@ -757,9 +846,7 @@ class IBKRService:
         first = items[0]
         if not first.get("order_id"):
             raise AlpacaAmbiguousOrderError(client_order_id)
-        self._cache.pop("orders", None)
-        self._cache.pop("positions", None)
-        self._cache.pop("summary", None)
+        self._invalidate_cache("orders", "positions", "summary")
         ticket = tickets[0]
         normalized = self._normalize_order(
             {
@@ -871,7 +958,7 @@ class IBKRService:
         result = self._request(
             "DELETE", f"/iserver/account/{self.account_id}/order/{raw}", operation="cancel_order"
         )
-        self._cache.pop("orders", None)
+        self._invalidate_cache("orders")
         return result
 
     def cancel_all_orders(self):

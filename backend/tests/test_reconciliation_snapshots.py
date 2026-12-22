@@ -10,6 +10,7 @@ from app.database import Base
 from app.models import EngineState, ExecutionIncident, OrderRecord, StrategyPosition
 from app.services import engine as engine_module
 from app.services.engine import StrategyOrderCancellationError, TradingEngine
+from datetime import UTC
 
 
 class SnapshotBroker:
@@ -347,7 +348,7 @@ def entry_lag_engine(tmp_path, monkeypatch):
 
     monkeypatch.setattr(engine_module.websocket_manager, 'broadcast', no_broadcast)
     monkeypatch.setattr(engine_module.asyncio, 'sleep', no_sleep)
-    filled_at = datetime.now(timezone.utc).isoformat()
+    filled_at = datetime.now(UTC).isoformat()
 
     class Broker:
         configured = True

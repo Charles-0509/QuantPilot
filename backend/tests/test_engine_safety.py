@@ -313,7 +313,7 @@ async def test_rest_reconciliation_detects_manual_sell_when_stream_was_missed(
     alpaca.all_orders.append(
         {
             "id": "manual-rest-sell",
-            "filled_at": engine_module.datetime.now(engine_module.timezone.utc).isoformat(),
+            "filled_at": engine_module.datetime.now(UTC).isoformat(),
             "client_order_id": "manual-rest-client",
             "symbol": "SPY",
             "side": "sell",
@@ -530,7 +530,7 @@ async def test_manual_incident_clear_requires_fresh_safe_snapshot(tmp_path, monk
             db.add(StrategyPosition(user_id=7, strategy_id='s', symbol='SPY', qty=5))
         if unsafe in {'pending', 'pending_trailing'}:
             db.add(Signal(user_id=7, strategy_id='s', symbol='SPY', unique_key='pending',
-                          bar_timestamp=engine_module.datetime.now(engine_module.timezone.utc),
+                          bar_timestamp=engine_module.datetime.now(UTC),
                           action='buy', price=100,
                           status='pending_submission' if unsafe == 'pending' else 'submitted',
                           payload={'trailing_stop_intent': {'status': 'pending_submission'}} if unsafe == 'pending_trailing' else {}))

@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select, update
@@ -128,7 +128,7 @@ def live_challenge(
         raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新确认")
     values["revision"] += 1
     token = secrets.token_urlsafe(32)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=5)
+    expires = datetime.now(UTC) + timedelta(minutes=5)
     db.add(
         BrokerLiveChallenge(
             token_hash=hashlib.sha256(token.encode()).hexdigest(),
@@ -166,7 +166,7 @@ async def change_broker(
             if values["revision"] != revision:
                 raise HTTPException(status_code=409, detail="连接配置已变化，请刷新后重新操作")
             next_values = {**values, "revision": revision + 1}
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             if live:
                 if payload.confirmation_text != LIVE_CONFIRMATION_TEXT:
                     raise HTTPException(status_code=422, detail="启用真实账户前必须准确输入“我同意并确认”")
@@ -177,7 +177,7 @@ async def change_broker(
                     or challenge.used_at is not None
                     or challenge.revision != revision
                     or challenge.context_hash != context_hash(next_values)
-                    or challenge.expires_at.replace(tzinfo=timezone.utc) <= now
+                    or challenge.expires_at.replace(tzinfo=UTC) <= now
                 ):
                     raise HTTPException(
                         status_code=409, detail="真实账户确认已失效或不属于当前配置，请重新打开风险确认弹窗"
@@ -216,7 +216,7 @@ async def change_broker(
     def _commit_and_build():
         with database.SessionLocal() as db:
             current = db.get(BrokerSettings, user_id)
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             if live:
                 consumed = db.execute(
                     update(BrokerLiveChallenge)

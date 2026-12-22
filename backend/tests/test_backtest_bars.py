@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -47,8 +47,8 @@ def test_get_backtest_bars_returns_frozen_ohlcv_for_authorized_user(tmp_path) ->
     payload = BacktestRequest(
         strategy_id="strategy-1",
         symbols=["GOOGL", "AAPL"],
-        start=datetime(2025, 2, 1, tzinfo=timezone.utc),
-        end=datetime(2025, 2, 15, tzinfo=timezone.utc),
+        start=datetime(2025, 2, 1, tzinfo=UTC),
+        end=datetime(2025, 2, 15, tzinfo=UTC),
     )
     frames = {"GOOGL": _sample_frame(170.0), "AAPL": _sample_frame(220.0), "SPY": _sample_frame(500.0)}
     artifact_bytes, metadata = pack_experiment(
@@ -96,8 +96,8 @@ def test_get_backtest_bars_returns_404_for_unauthorized_missing_or_legacy_runs(t
     payload = BacktestRequest(
         strategy_id="strategy-1",
         symbols=["GOOGL"],
-        start=datetime(2025, 2, 1, tzinfo=timezone.utc),
-        end=datetime(2025, 2, 15, tzinfo=timezone.utc),
+        start=datetime(2025, 2, 1, tzinfo=UTC),
+        end=datetime(2025, 2, 15, tzinfo=UTC),
     )
     artifact_bytes, metadata = pack_experiment(
         definition,

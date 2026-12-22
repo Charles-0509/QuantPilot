@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -9,7 +9,7 @@ from app.services.market_cache import MarketCache
 
 class Clock:
     def __init__(self):
-        self.wall = datetime(2026, 11, 24, 16, 0, tzinfo=timezone.utc)   # Tuesday 11:00 ET, market open
+        self.wall = datetime(2026, 11, 24, 16, 0, tzinfo=UTC)   # Tuesday 11:00 ET, market open
         self.mono = 1000.0
 
     def now(self):

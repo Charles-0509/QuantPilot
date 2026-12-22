@@ -8,6 +8,7 @@ from app import api as api_module
 from app.models import Strategy
 from app.services import research
 from tests.test_auth import auth_app, csrf_header, setup  # noqa: F401
+from datetime import UTC
 
 DEFINITION = {
     "name": "均线", "symbols": ["AAA", "BBB"], "timeframe": "1Day", "warmup_bars": 30,
@@ -112,7 +113,7 @@ def test_breakdown_lists_every_year_and_explains_single_symbol_strategies() -> N
     result = SimpleNamespace(trades=[{"symbol": "AAA", "pnl": 500.0, "exit_time": "2025-06-02T05:00:00+00:00"}],
                              metrics={})
     report = research.breakdown(result, frames, {"initial_cash": 100_000, "benchmark": "SPY", "symbols": ["AAA"]},
-                                datetime(2024, 3, 1, tzinfo=timezone.utc), datetime(2025, 11, 1, tzinfo=timezone.utc))
+                                datetime(2024, 3, 1, tzinfo=UTC), datetime(2025, 11, 1, tzinfo=UTC))
     years = {row["year"]: row for row in report["years"]}
     assert set(years) == {2024, 2025}
     assert years[2024]["pnl"] == 0 and years[2024]["benchmark_pct"] is not None
@@ -129,7 +130,7 @@ def test_training_claim_invalidates_parallel_freeze_request(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'claim.db'}")
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, autoflush=False, expire_on_commit=False)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions() as db:
         db.add(ResearchStudy(id="test", user_id=1, strategy_id="s", status="exploring",
                              train_start=now, train_end=now, oos_end=now))
@@ -194,7 +195,7 @@ def test_list_get_and_artifact_defer_unused_json_columns_and_count_trials_in_sql
 
     with TestClient(app) as test_client:
         setup(test_client)
-        now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        now = datetime(2025, 1, 1, tzinfo=UTC)
         sample_trial = {
             "id": "t1", "label": "原始参数", "kind": "base", "definition": DEFINITION,
             "definition_hash": "h1", "dataset_sha256": "d1", "metrics": {"total_return_pct": 1.0},

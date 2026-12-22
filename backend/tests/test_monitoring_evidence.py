@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from sqlalchemy import select
 
@@ -59,7 +59,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
     broker = Broker(good, good)
     broker.connection_status = lambda: {"state": "connected", "configured": True, "paper": True}
     engine = TradingEngine(Settings(_env_file=None), broker)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     engine.last_reconciled_at = now
     with sessions() as db:
         db.add(EngineState(user_id=1, status="running", last_heartbeat=now))
@@ -84,7 +84,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
 
 def test_old_order_updates_do_not_displace_newer_executions(tmp_path):
     with sessions_for(tmp_path)() as db:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         db.add_all([OrderRecord(id=f"record-{index}", client_order_id=f"client-{index}", user_id=1,
                                 strategy_id="s", symbol="SPY", side="sell", status="filled",
                                 filled_qty=1, order_type="stop", filled_avg_price=100,
@@ -137,7 +137,7 @@ async def test_slow_and_failed_api_requests_are_traceable_without_payloads(monke
 def test_restart_recovers_json_null_but_never_reopens_saved_report(tmp_path):
     from app.main import recover_interrupted_studies
     from app.models import ResearchStudy
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions_for(tmp_path)() as db:
         for key, status, report in [("a", "training", None), ("b", "evaluating", None),
                                     ("c", "evaluating", {"saved": True})]:

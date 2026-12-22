@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 import gc
 import time
 
@@ -61,7 +61,7 @@ def _seed_reconciliation_dataset(
 ) -> list[dict]:
     """Seed historical rows and build a 500-order broker snapshot (900 flattened orders)."""
     symbols = ["AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL", "TSLA", "SPY", "QQQ", "AMD"]
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ts = (now - timedelta(hours=2)).isoformat()
     broker_orders: list[dict] = []
 
@@ -371,7 +371,7 @@ async def test_reconcile_orders_does_not_block_event_loop(tmp_path, monkeypatch,
 @pytest.mark.asyncio
 async def test_historical_leg_recovery_auxiliary_dirty_check_and_external_sell_quarantine(tmp_path, monkeypatch):
     """Verify historical leg parent recovery, AuxiliaryIntent dirty-skip, and external sell quarantine."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     recent_ts = now.isoformat()
     broker = BenchmarkBroker([])
     engine, db_engine, sessions = _setup_engine(tmp_path, monkeypatch, "correctness.db", broker)

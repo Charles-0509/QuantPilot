@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import httpx
 import pytest
@@ -20,7 +20,7 @@ def session(tmp_path):
 
 
 def order(oid, side, qty, price, minute, order_type='market', signal_id=None, strategy='s', symbol='SPY'):
-    stamp = datetime(2026, 11, 3, 15, minute, tzinfo=timezone.utc)
+    stamp = datetime(2026, 11, 3, 15, minute, tzinfo=UTC)
     return OrderRecord(id=oid, user_id=1, strategy_id=strategy, signal_id=signal_id, client_order_id=f'qp-{oid}',
                        symbol=symbol, side=side, order_type=order_type, qty=qty, filled_qty=qty, filled_avg_price=price,
                        status='filled', submitted_at=stamp, raw={'filled_at': stamp.isoformat()})
@@ -28,7 +28,7 @@ def order(oid, side, qty, price, minute, order_type='market', signal_id=None, st
 
 def test_fifo_attribution_separates_exit_reasons_and_cleared_ownership(tmp_path):
     db = session(tmp_path)
-    when = datetime(2026, 11, 3, tzinfo=timezone.utc)
+    when = datetime(2026, 11, 3, tzinfo=UTC)
     db.add_all([
         Strategy(id='s', owner_user_id=1, name='布林带', enabled=True, definition={'symbols': ['SPY']}),
         Strategy(id='other', owner_user_id=1, name='其他', enabled=True, definition={'symbols': ['SPY']}),
@@ -194,7 +194,7 @@ def test_signal_query_projects_columns_skips_when_empty_and_chunks_in_clause(tmp
     from sqlalchemy import event
 
     db = session(tmp_path)
-    when = datetime(2026, 11, 3, 14, 30, tzinfo=timezone.utc)
+    when = datetime(2026, 11, 3, 14, 30, tzinfo=UTC)
     db.add(Strategy(id='s', owner_user_id=1, name='策略A', enabled=True, definition={'symbols': ['SPY']}))
     db.add(Signal(id='unlinked', user_id=1, strategy_id='s', symbol='SPY', unique_key='unlinked',
                   bar_timestamp=when, action='buy', price=100, reason='unused', payload={'huge': [1] * 100}))
@@ -250,7 +250,7 @@ async def test_performance_endpoints_split_summary_detail_and_paginate_trades(tm
     Base.metadata.create_all(engine_db)
     local_session = sessionmaker(bind=engine_db, expire_on_commit=False)
 
-    base_time = datetime(2026, 11, 3, 14, 30, tzinfo=timezone.utc)
+    base_time = datetime(2026, 11, 3, 14, 30, tzinfo=UTC)
     with local_session() as db:
         db.add_all([
             Strategy(id='s1', owner_user_id=1, name='高频测试', enabled=True, definition={'symbols': ['SPY']}),

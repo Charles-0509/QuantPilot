@@ -3,7 +3,7 @@
 
 import argparse
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone, UTC
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -144,8 +144,8 @@ def main():
             raise ValueError("缺少账户配置")
         symbol = risk.cash_sweep_symbol
     broker = build_alpaca(get_settings(), args.user_id)
-    start = datetime.combine(args.from_date, time.min, tzinfo=timezone.utc)
-    end = datetime.now(timezone.utc)
+    start = datetime.combine(args.from_date, time.min, tzinfo=UTC)
+    end = datetime.now(UTC)
     fills = fill_audit.read_fills(broker, start, end)
     history = verified_cash_orders(broker, symbol, start, end, fills)
     with SessionLocal() as db:

@@ -1,6 +1,6 @@
 """Checklist 05: realized-P&L drawdown and mark-to-market drawdown are separate."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 import math
 import random
 import time
@@ -31,12 +31,12 @@ def setup(tmp_path, *, commission: float = 0.0):
                            symbol="AAA", side="buy", order_type="market", qty=1000, status="filled",
                            filled_qty=1000, filled_avg_price=100,
                            raw={"filled_at": "2026-03-02T15:00:00Z", "commission": commission},
-                           submitted_at=datetime(2026, 3, 2, 15, tzinfo=timezone.utc)))
+                           submitted_at=datetime(2026, 3, 2, 15, tzinfo=UTC)))
         db.add(OrderRecord(id="s1", user_id=1, client_order_id="qp-s-x", strategy_id="s", signal_id="out",
                            symbol="AAA", side="sell", order_type="market", qty=1000, status="filled",
                            filled_qty=1000, filled_avg_price=105,
                            raw={"filled_at": "2026-03-06T15:00:00Z", "commission": commission},
-                           submitted_at=datetime(2026, 3, 6, 15, tzinfo=timezone.utc)))
+                           submitted_at=datetime(2026, 3, 6, 15, tzinfo=UTC)))
         db.commit()
     return sessions
 
@@ -188,28 +188,28 @@ def test_mark_to_market_edge_cases_match_reference() -> None:
     trades = [
         # Same-day round trip: should never contribute to unrealized P&L.
         {"symbol": "AAA", "qty": 10, "side": "long", "entry_price": 100.0,
-         "entry_time": datetime(2026, 3, 2, 14, 30, tzinfo=timezone.utc),
-         "exit_time": datetime(2026, 3, 2, 19, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 2, 14, 30, tzinfo=UTC),
+         "exit_time": datetime(2026, 3, 2, 19, 0, tzinfo=UTC),
          "pnl": 48.0, "entry_fee": 1.0},
         # Multi-day short stock with commission.
         {"symbol": "BBB", "qty": 20, "side": "short", "entry_price": 50.0,
-         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc),
-         "exit_time": datetime(2026, 3, 5, 16, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=UTC),
+         "exit_time": datetime(2026, 3, 5, 16, 0, tzinfo=UTC),
          "pnl": 196.0, "entry_fee": 2.0},
         # Option trade (100x multiplier) with missing intermediate close.
         {"symbol": opt_sym, "qty": 2, "side": "long", "entry_price": 3.5,
-         "entry_time": datetime(2026, 3, 3, 15, 0, tzinfo=timezone.utc),
-         "exit_time": datetime(2026, 3, 6, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 3, 15, 0, tzinfo=UTC),
+         "exit_time": datetime(2026, 3, 6, 15, 0, tzinfo=UTC),
          "pnl": 295.0, "entry_fee": 2.5},
     ]
     open_lots = [
         # Open lot with live price override on today.
         {"symbol": "AAA", "qty": 15, "side": "long", "entry_price": 102.0,
-         "entry_time": datetime(2026, 3, 4, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 4, 15, 0, tzinfo=UTC),
          "entry_fee": 1.5},
         # Open lot with NO prior closes at all -> falls back to entry_price.
         {"symbol": "NOPRICE", "qty": 5, "side": "short", "entry_price": 80.0,
-         "entry_time": datetime(2026, 3, 5, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 5, 15, 0, tzinfo=UTC),
          "entry_fee": 0.75},
     ]
     closes = {
@@ -236,8 +236,8 @@ def test_mark_to_market_edge_cases_match_reference() -> None:
 def test_mark_to_market_unsorted_closes_matches_sorted_reference() -> None:
     trades = [
         {"symbol": "AAA", "qty": 10, "side": "long", "entry_price": 100.0,
-         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc),
-         "exit_time": datetime(2026, 3, 6, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=UTC),
+         "exit_time": datetime(2026, 3, 6, 15, 0, tzinfo=UTC),
          "pnl": 50.0, "entry_fee": 0.5},
     ]
     sorted_closes = {
@@ -257,13 +257,13 @@ def test_mark_to_market_out_of_order_today_append_matches_reference() -> None:
     # Weekend today earlier than a future-dated event day causes dates.append(today) out of order.
     trades = [
         {"symbol": "AAA", "qty": 10, "side": "long", "entry_price": 100.0,
-         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc),
-         "exit_time": datetime(2026, 3, 10, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 2, 15, 0, tzinfo=UTC),
+         "exit_time": datetime(2026, 3, 10, 15, 0, tzinfo=UTC),
          "pnl": 100.0, "entry_fee": 1.0},
     ]
     open_lots = [
         {"symbol": "AAA", "qty": 5, "side": "long", "entry_price": 101.0,
-         "entry_time": datetime(2026, 3, 3, 15, 0, tzinfo=timezone.utc),
+         "entry_time": datetime(2026, 3, 3, 15, 0, tzinfo=UTC),
          "entry_fee": 0.5},
     ]
     closes = {
@@ -321,8 +321,8 @@ def test_mark_to_market_randomized_equivalence(seed: int) -> None:
             "qty": qty,
             "side": side,
             "entry_price": entry_price,
-            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 14, 30, tzinfo=timezone.utc),
-            "exit_time": datetime(exit_day.year, exit_day.month, exit_day.day, 19, 45, tzinfo=timezone.utc),
+            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 14, 30, tzinfo=UTC),
+            "exit_time": datetime(exit_day.year, exit_day.month, exit_day.day, 19, 45, tzinfo=UTC),
             "pnl": pnl,
             "entry_fee": entry_fee,
         })
@@ -336,7 +336,7 @@ def test_mark_to_market_randomized_equivalence(seed: int) -> None:
             "qty": rng.randint(1, 15),
             "side": rng.choice(["long", "short"]),
             "entry_price": round(rng.uniform(20.0, 200.0), 2),
-            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 15, 0, tzinfo=timezone.utc),
+            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 15, 0, tzinfo=UTC),
             "entry_fee": round(rng.uniform(0.0, 2.0), 2),
         })
 
@@ -377,8 +377,8 @@ def test_mark_to_market_scaling_regression_1000_trades_500_days() -> None:
             "qty": 10,
             "side": "long",
             "entry_price": entry_price,
-            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 15, 0, tzinfo=timezone.utc),
-            "exit_time": datetime(exit_day.year, exit_day.month, exit_day.day, 19, 0, tzinfo=timezone.utc),
+            "entry_time": datetime(entry_day.year, entry_day.month, entry_day.day, 15, 0, tzinfo=UTC),
+            "exit_time": datetime(exit_day.year, exit_day.month, exit_day.day, 19, 0, tzinfo=UTC),
             "pnl": (exit_price - entry_price) * 10,
             "entry_fee": 0.5,
         })

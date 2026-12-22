@@ -9,7 +9,7 @@ not touched. start/finish need --execute; status is read-only.
 """
 
 import argparse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 import importlib.util
 import json
 from pathlib import Path
@@ -66,7 +66,7 @@ def base_definition(name, symbol, run_id, expires_at):
 
 def preflight(alpaca, user_id, require_open=True):
     clock = alpaca.get_clock()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     if require_open and (not clock.get("is_open") or utc(clock["next_close"]) - now < timedelta(minutes=35)):
         raise RuntimeError("需要常规开盘且距收盘至少35分钟")
     account = alpaca.get_account()
@@ -101,7 +101,7 @@ def preflight(alpaca, user_id, require_open=True):
         skipped[symbol] = reasons
     if short_symbol is None:
         raise RuntimeError(f"没有合适的做空候选：{json.dumps(skipped, ensure_ascii=False)}")
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(UTC).date()
     option_choice = None
     for underlying in OPTION_UNDERLYINGS:
         # Latest trade, like the engine's bar close; an off-hours IEX ask can be far from the market.
@@ -139,7 +139,7 @@ def start(args, path):
     if getattr(alpaca, "broker_name", "alpaca") != "alpaca" or not getattr(alpaca, "paper", True):
         raise RuntimeError("此验证只获授权使用 Alpaca Paper")
     clock, account, short_symbol, option_choice, used = preflight(alpaca, args.user_id)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = min(now + timedelta(minutes=args.minutes), utc(clock["next_close"]) - timedelta(minutes=15))
     short_definition = {**base_definition(f"[验证] 做空生命周期 {short_symbol}", short_symbol, args.run_id, expires),
                         "direction": "short",
@@ -197,7 +197,7 @@ def status(args, path):
             "orders": rows,
             "ledger": {p.symbol: p.qty for p in owned if p.strategy_id == sid and abs(p.qty) > 1e-9},
         }
-    report = {"run_id": run["run_id"], "observed_at": datetime.now(timezone.utc).isoformat(), "phase": run["phase"],
+    report = {"run_id": run["run_id"], "observed_at": datetime.now(UTC).isoformat(), "phase": run["phase"],
               "expires_at": run["expires_at"], "results": results}
     save(path.with_name(path.stem + "-status.json"), report)
     return report
@@ -219,7 +219,7 @@ def finish(args, path):
             if current_strategy["enabled"]:
                 api("POST", f"/strategies/{sid}/disable")
     run["phase"] = "finished"
-    run["finished_at"] = datetime.now(timezone.utc).isoformat()
+    run["finished_at"] = datetime.now(UTC).isoformat()
     save(path, run)
     return status(args, path)
 

@@ -6,7 +6,7 @@ import pathlib
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from types import SimpleNamespace
 
 import pytest
@@ -148,7 +148,7 @@ async def test_event_loop_stays_responsive_under_sqlite_write_lock(
     monkeypatch.setattr(engine_module, "SessionLocal", sessions)
 
     raw_token = "concurrency-test-token"
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     with sessions() as db:
         admin = AuthUser(
             id=1,

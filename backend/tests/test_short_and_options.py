@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -20,7 +20,7 @@ from app.services.engine import TradingEngine
 from app.services.instruments import choose_contract, option_symbol, parse_option_symbol, round_option_price
 from app.services.risk import RiskManager
 
-NOW = datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc)   # Wednesday 11:00 ET
+NOW = datetime(2026, 7, 15, 15, 0, tzinfo=UTC)   # Wednesday 11:00 ET
 
 
 def condition(operator: str, value: float) -> dict:
@@ -167,7 +167,7 @@ class Broker:
         return {symbol: {"bid_price": "100", "ask_price": "100.1", "timestamp": NOW.isoformat()} for symbol in symbols}
 
     def recent_bars(self, symbols, timeframe, bars):
-        index = pd.date_range(end=datetime(2026, 7, 15, 14, 45, tzinfo=timezone.utc), periods=max(60, bars), freq="15min")
+        index = pd.date_range(end=datetime(2026, 7, 15, 14, 45, tzinfo=UTC), periods=max(60, bars), freq="15min")
         frame = pd.DataFrame({"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 1000.0}, index=index)
         return {symbol: frame.copy() for symbol in symbols}
 

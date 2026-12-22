@@ -10,8 +10,9 @@ from collections import defaultdict
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, time as datetime_time, timedelta, timezone
-from typing import Any, AsyncIterator, Iterator, TypeVar
+from datetime import datetime, time as datetime_time, timedelta, timezone, UTC
+from typing import Any
+from collections.abc import AsyncIterator, Iterator
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -59,10 +60,7 @@ from . import auxiliary, execution_scope, order_state
 from .entry_decision import bars_since_entry, bars_since_fill, entry_eligibility, requested_entry_qty
 from .backtest import signal_score
 
-T = TypeVar("T")
-
-
-async def _run_db(fn: Callable[[Any], T]) -> T:
+async def _run_db[T](fn: Callable[[Any], T]) -> T:
     def _work() -> T:
         with SessionLocal() as db:
             return fn(db)
@@ -183,25 +181,25 @@ class TradingEngine:
         self._order_submission_lock = asyncio.Lock()
         self.control_context = secrets.token_hex(16)
         self._last_evaluated: dict[tuple[str, str], str] = {}
-        self._last_reconcile = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_reconcile = datetime.min.replace(tzinfo=UTC)
         self.last_reconciled_at: datetime | None = None
         self.last_reconciliation_error: str | None = None
         self.account_snapshot_issue: str | None = None
-        self._next_strategy_evaluation = datetime.min.replace(tzinfo=timezone.utc)
+        self._next_strategy_evaluation = datetime.min.replace(tzinfo=UTC)
         self._stream_signature: tuple[str, ...] = ()
         self._connection_failure_active = False
-        self._last_connection_error_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_connection_error_log = datetime.min.replace(tzinfo=UTC)
         self._last_insufficient_data_log: dict[tuple[str, str], datetime] = {}
-        self._last_pending_wait_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_pending_wait_log = datetime.min.replace(tzinfo=UTC)
         self._stream_limit_error_active = False
         self._abort_new_orders_for_cycle = False
         self._monotonic = time.monotonic
         self._stream_failure_count = 0
         self._next_stream_retry_monotonic = 0.0
         self._stream_recovery_pending = False
-        self._last_risk_snapshot = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_risk_snapshot = datetime.min.replace(tzinfo=UTC)
         self._evaluation_status: dict[tuple[str, str], dict[str, Any]] = {}
-        self._last_evaluation_stall_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_evaluation_stall_log = datetime.min.replace(tzinfo=UTC)
         self._uncertain_symbols: set[str] = set()
         self._protection_notices: dict[tuple[str, str], dict] = {}
         self._cycle_entries: dict[str, dict] = {}
@@ -216,7 +214,7 @@ class TradingEngine:
     async def _preopen_check(self, prepared: list[PreparedStrategy], clock: dict[str, Any]) -> None:
         """Probe the broker and load strategy bars once, shortly before the open."""
         next_open = self._payload_datetime(clock.get("next_open"))
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if (next_open is None or self._preopen_checked_for == next_open.isoformat()
                 or not timedelta(0) < next_open - now <= timedelta(minutes=10)):
             return
@@ -240,7 +238,7 @@ class TradingEngine:
 
     async def _warn_evaluation_stalls(self) -> None:
         health = self.evaluation_health(self.market_open_observed)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if health['stalled'] and now - self._last_evaluation_stall_log >= timedelta(minutes=30):
             self._last_evaluation_stall_log = now
             await self.log('warning', 'strategy', f"策略评估心跳滞后：{'、'.join(health['stalled'][:8])}",
@@ -253,15 +251,15 @@ class TradingEngine:
             'strategy_version': getattr(strategy, "version", None),
             'timeframe': timeframe, 'outcome': outcome,
             'bar_timestamp': bar.isoformat() if hasattr(bar, 'isoformat') else bar,
-            'checked_at': datetime.now(timezone.utc).isoformat(), **extra,
+            'checked_at': datetime.now(UTC).isoformat(), **extra,
         }
 
     def evaluation_health(self, market_open: bool, now: datetime | None = None) -> dict[str, Any]:
         """Per strategy/symbol heartbeat: distinguishes no trigger from stalled evaluation."""
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         # Bars only exist in the session: before the first bar of the day completes,
         # yesterday's last bar is the newest one possible, so age counts from the open.
-        session_open = now.astimezone(ET).replace(hour=9, minute=30, second=0, microsecond=0).astimezone(timezone.utc)
+        session_open = now.astimezone(ET).replace(hour=9, minute=30, second=0, microsecond=0).astimezone(UTC)
         rows, stalled = [], []
         for row in sorted(self._evaluation_status.values(), key=lambda item: (item['strategy_name'], item['symbol'])):
             checked = self._payload_datetime(row['checked_at'])
@@ -325,18 +323,18 @@ class TradingEngine:
         self.last_reconciled_at = None
         self.last_reconciliation_error = None
         self.account_snapshot_issue = None
-        self._last_reconcile = datetime.min.replace(tzinfo=timezone.utc)
-        self._next_strategy_evaluation = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_reconcile = datetime.min.replace(tzinfo=UTC)
+        self._next_strategy_evaluation = datetime.min.replace(tzinfo=UTC)
         self._connection_failure_active = False
-        self._last_connection_error_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_connection_error_log = datetime.min.replace(tzinfo=UTC)
         self._last_insufficient_data_log.clear()
-        self._last_pending_wait_log = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_pending_wait_log = datetime.min.replace(tzinfo=UTC)
         self._stream_limit_error_active = False
         self._abort_new_orders_for_cycle = False
         self._stream_failure_count = 0
         self._next_stream_retry_monotonic = 0.0
         self._stream_recovery_pending = False
-        self._last_risk_snapshot = datetime.min.replace(tzinfo=timezone.utc)
+        self._last_risk_snapshot = datetime.min.replace(tzinfo=UTC)
 
     async def _run_loop(self) -> None:
         await self.log("info", "engine", "交易引擎后台任务已启动")
@@ -352,7 +350,7 @@ class TradingEngine:
                         return state is not None and state.status == "running"
 
                     running = await _run_db(_is_running)
-                    now = datetime.now(timezone.utc)
+                    now = datetime.now(UTC)
                     evaluation_due = running and now >= self._next_strategy_evaluation
                     reconcile_due = now - self._last_reconcile > timedelta(
                         seconds=RECONCILE_INTERVAL_SECONDS
@@ -363,7 +361,7 @@ class TradingEngine:
                             await self.recheck_risk_actions()
                         except Exception as exc:  # pragma: no cover - safety boundary
                             logger.warning("Risk action recheck failed: %s", exc)
-                        self._last_reconcile = datetime.now(timezone.utc)
+                        self._last_reconcile = datetime.now(UTC)
                     if evaluation_due and await asyncio.to_thread(self._control_allows):
                         await self.evaluate_active_strategies()
                         await self._warn_evaluation_stalls()
@@ -384,14 +382,14 @@ class TradingEngine:
                 await self.log("error", "engine", f"交易引擎循环异常: {exc}")
             try:
                 await asyncio.wait_for(self._stop.wait(), timeout=self.settings.quote_interval_seconds)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
 
     async def _heartbeat(self) -> None:
         def _update(db) -> None:
             state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
             if state:
-                state.last_heartbeat = datetime.now(timezone.utc)
+                state.last_heartbeat = datetime.now(UTC)
                 db.commit()
 
         await _run_db(_update)
@@ -428,7 +426,7 @@ class TradingEngine:
 
             if not await _run_db(_update_equity):
                 return False
-            self._last_risk_snapshot = datetime.now(timezone.utc)
+            self._last_risk_snapshot = datetime.now(UTC)
             return True
         except Exception as exc:
             logger.info("Unable to refresh Alpaca risk equity snapshot: %s", type(exc).__name__)
@@ -1170,10 +1168,10 @@ class TradingEngine:
         client_order_id: str,
         *, strategy_id: str | None = None,
     ) -> None:
-        started_at = datetime.now(timezone.utc).isoformat()
+        started_at = datetime.now(UTC).isoformat()
         try:
             positions = await self._fresh_positions()
-            positions_at = datetime.now(timezone.utc).isoformat()
+            positions_at = datetime.now(UTC).isoformat()
             open_orders = await self._fresh_open_orders()
         except Exception as exc:
             raise AlpacaTransientError(
@@ -1205,7 +1203,7 @@ class TradingEngine:
                 **self._incident_snapshot_details(
                     symbol, positions, open_orders, snapshot_started_at=started_at,
                     positions_observed_at=positions_at,
-                    orders_observed_at=datetime.now(timezone.utc).isoformat(),
+                    orders_observed_at=datetime.now(UTC).isoformat(),
                 ),
                 "source": "pre_submit_sell_capacity",
                 "actual_qty": actual_qty,
@@ -1255,16 +1253,16 @@ class TradingEngine:
         return long_owned, short_owned
 
     async def _fresh_capacity_snapshot(self, message: str):
-        started_at = datetime.now(timezone.utc).isoformat()
+        started_at = datetime.now(UTC).isoformat()
         try:
             positions = await self._fresh_positions()
-            positions_at = datetime.now(timezone.utc).isoformat()
+            positions_at = datetime.now(UTC).isoformat()
             open_orders = await self._fresh_open_orders()
         except Exception as exc:
             raise AlpacaTransientError(message) from exc
         return positions, open_orders, {
             "snapshot_started_at": started_at, "positions_observed_at": positions_at,
-            "orders_observed_at": datetime.now(timezone.utc).isoformat()}
+            "orders_observed_at": datetime.now(UTC).isoformat()}
 
     def _raise_short_incident(self, symbol, reason, positions, open_orders, times, source, **extra) -> None:
         self._activate_execution_incident(
@@ -1332,7 +1330,7 @@ class TradingEngine:
         destructive: bool = True,
     ) -> bool:
         normalized = symbol.upper()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         details = {**(details or {}), 'triggered_at': now.isoformat()}
         with SessionLocal() as db:
             owned_rows = db.scalars(select(StrategyPosition).where(
@@ -1518,7 +1516,7 @@ class TradingEngine:
         return external_fills
 
     def _recent_owned_fill_qty(self, symbol: str, orders: list[dict[str, Any]], side: str) -> float:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         total = 0.0
         with SessionLocal() as db:
             for order in self._flatten_orders(orders):
@@ -1563,7 +1561,7 @@ class TradingEngine:
     ) -> dict[str, Any]:
         return {
             **observation_times,
-            'snapshot_completed_at': datetime.now(timezone.utc).isoformat(),
+            'snapshot_completed_at': datetime.now(UTC).isoformat(),
             'actual_qty': self._position_qty(positions, symbol),
             'reserved_sell_qty': self._reserved_sell_qty(orders, symbol),
             'open_orders': [
@@ -1583,16 +1581,16 @@ class TradingEngine:
         history: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self._uncertain_symbols.clear()
         for attempt in range(INVARIANT_SNAPSHOT_ATTEMPTS):
-            started_at = datetime.now(timezone.utc).isoformat()
+            started_at = datetime.now(UTC).isoformat()
             if attempt:
                 # Also recover an exit that became terminal between the initial
                 # all-orders read and the position read (it is no longer open).
                 recent_orders = self._flatten_orders(await asyncio.to_thread(self.alpaca.get_orders, 'all'))
-                all_orders_observed_at = datetime.now(timezone.utc).isoformat()
+                all_orders_observed_at = datetime.now(UTC).isoformat()
             open_orders = await self._fresh_open_orders()
-            orders_at = datetime.now(timezone.utc).isoformat()
+            orders_at = datetime.now(UTC).isoformat()
             positions = await self._fresh_positions()
-            positions_at = datetime.now(timezone.utc).isoformat()
+            positions_at = datetime.now(UTC).isoformat()
             observed_orders = self._flatten_orders(open_orders + recent_orders)
             observed_by_id = {str(order.get('id') or ''): order for order in observed_orders}
             # Restrict reservations to the open inventory, but retain a newer
@@ -1635,7 +1633,7 @@ class TradingEngine:
                     details[symbol].pop('kind', None)
                 return hard, details
             self._protection_snapshot = await asyncio.to_thread(self.protection_status, open_orders, positions)
-            self._last_protection_check = datetime.now(timezone.utc)
+            self._last_protection_check = datetime.now(UTC)
             if not violations:
                 return {}, details
             if attempt == INVARIANT_SNAPSHOT_ATTEMPTS - 1:
@@ -1718,7 +1716,7 @@ class TradingEngine:
                         uncertain.add(symbol)
                 except Exception:
                     uncertain.add(symbol)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         recoverable = all((held.details or {}).get("auto_resume", False) for held in holds)
         held_ids = [held.id for held in holds]
 
@@ -1780,16 +1778,16 @@ class TradingEngine:
             return no_active
         contained: list[str] = []
         async with self._order_submission_lock:
-            started_at = datetime.now(timezone.utc).isoformat()
+            started_at = datetime.now(UTC).isoformat()
             open_orders: list[dict[str, Any]] = []
             positions: list[dict[str, Any]] = []
             orders_at = started_at
             positions_at = started_at
             try:
                 open_orders = await self._fresh_open_orders()
-                orders_at = datetime.now(timezone.utc).isoformat()
+                orders_at = datetime.now(UTC).isoformat()
                 positions = await self._fresh_positions()
-                positions_at = datetime.now(timezone.utc).isoformat()
+                positions_at = datetime.now(UTC).isoformat()
                 snapshot_error = None
             except Exception as exc:
                 snapshot_error = type(exc).__name__
@@ -1806,7 +1804,7 @@ class TradingEngine:
                         continue
                     snapshot = ({'snapshot_started_at': started_at,
                                  'snapshot_error': snapshot_error,
-                                 'snapshot_completed_at': datetime.now(timezone.utc).isoformat(),
+                                 'snapshot_completed_at': datetime.now(UTC).isoformat(),
                                  'actual_qty': None, 'open_orders': None}
                                 if snapshot_error else self._incident_snapshot_details(
                                     symbol, positions, open_orders, snapshot_started_at=started_at,
@@ -1883,7 +1881,7 @@ class TradingEngine:
                         and symbol not in pending and not unsafe_orders and not self._unsettled_action(db)
                     ):
                         incident.status = "contained"
-                        incident.resolved_at = datetime.now(timezone.utc)
+                        incident.resolved_at = datetime.now(UTC)
                         incident.details = {
                             **(incident.details or {}),
                             "resolution": "fresh_snapshot_safe",
@@ -1950,7 +1948,7 @@ class TradingEngine:
                 raise RuntimeError("账户已改变")
             return result
         except Exception as exc:
-            return {"status": "unavailable", "as_of": datetime.now(timezone.utc),
+            return {"status": "unavailable", "as_of": datetime.now(UTC),
                     "source": getattr(self.alpaca, "broker_name", "alpaca"),
                     "paper": bool(getattr(self.alpaca, "paper", True)), "checks": [],
                     "errors": [f"账户快照暂不可用：{type(exc).__name__}"]}
@@ -2067,7 +2065,7 @@ class TradingEngine:
                 return "有委托或处置结果待核，暂停新增风险"
             if self._task is not None:
                 state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-                issue = self.reconciliation_gate(state, datetime.now(timezone.utc))
+                issue = self.reconciliation_gate(state, datetime.now(UTC))
                 if issue:
                     return issue
         for row in self.protection_status(orders, positions):
@@ -2144,9 +2142,9 @@ class TradingEngine:
         for outcome in results:
             level = "info" if outcome["status"] == "submitted" else "warning"
             key = (outcome["strategy_id"], outcome["symbol"], outcome["status"])
-            now = datetime.now(timezone.utc)
+            now = datetime.now(UTC)
             if outcome["status"] != "submitted" and now - self._protection_log_at.get(key, datetime.min.replace(
-                    tzinfo=timezone.utc)) < timedelta(minutes=30):
+                    tzinfo=UTC)) < timedelta(minutes=30):
                 continue
             self._protection_log_at[key] = now
             await self.log(level, "risk", outcome["message"], outcome)
@@ -2276,7 +2274,7 @@ class TradingEngine:
             bid = as_float(quote.get("bid_price") or quote.get("bp"))
             timestamp = self._payload_datetime(quote.get("timestamp") or quote.get("t"))
             ask = as_float(quote.get("ask_price") or quote.get("ap"), math.nan)
-            if (not timestamp or not -2 <= (datetime.now(timezone.utc) - timestamp).total_seconds() <= min(60, max_age)
+            if (not timestamp or not -2 <= (datetime.now(UTC) - timestamp).total_seconds() <= min(60, max_age)
                     or not math.isfinite(bid) or bid <= 0 or not math.isfinite(ask) or ask < bid):
                 return skip("最新报价无效或过期，未补挂")
             # A fill may race the client-id lookup or quote request.
@@ -2287,7 +2285,7 @@ class TradingEngine:
                 if (abs(after_qty - actual) > 1e-6 or self._reserved_sell_qty(after_orders, symbol) != reserved
                         or (await asyncio.to_thread(self._audit_long_only_invariants, after_positions, after_orders)).get(symbol)
                         or any(row.get("_group_unknown") for row in after_orders if row.get("symbol") == symbol)
-                        or (datetime.now(timezone.utc) - timestamp).total_seconds() > min(60, max_age)):
+                        or (datetime.now(UTC) - timestamp).total_seconds() > min(60, max_age)):
                     return skip("等待报价期间持仓、保护数量或报价时效有变化，暂停补挂")
             state_ok = await asyncio.to_thread(
                 lambda: (
@@ -2438,7 +2436,7 @@ class TradingEngine:
             raise StrategyOrderCancellationError(sorted(unknown))
 
     async def evaluate_active_strategies(self, *, force: bool = False) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if not force and now < self._next_strategy_evaluation:
             return
         # Reserve the next slot before performing network I/O. A slow cycle must
@@ -2477,7 +2475,7 @@ class TradingEngine:
         return prepared
 
     def _pending_submission_ids(self) -> list[str]:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with SessionLocal() as db:
             signals = db.scalars(
                 select(Signal)
@@ -2500,15 +2498,15 @@ class TradingEngine:
         if not value:
             return None
         try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            parsed = datetime.fromisoformat(str(value))
         except (TypeError, ValueError):
             return None
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
 
     async def _log_pending_connection_wait(self, count: int, state: str) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if now - self._last_pending_wait_log < timedelta(
             seconds=CONNECTION_ERROR_LOG_INTERVAL_SECONDS
         ):
@@ -2605,7 +2603,7 @@ class TradingEngine:
             open_orders = self._enrich_open_orders(raw_open_orders, positions)
             self._cycle_entries.clear()
             self._protection_snapshot = self.protection_status(open_orders, positions)
-            self._last_protection_check = datetime.now(timezone.utc)
+            self._last_protection_check = datetime.now(UTC)
             bars_by_timeframe = await self._fetch_grouped_bars(eligible)
             connection = self._alpaca_connection_status()
             if not self._snapshot_connection_ready(connection):
@@ -2746,9 +2744,9 @@ class TradingEngine:
                     continue
                 timestamp = pd.Timestamp(completed.index[-1]).to_pydatetime()
                 if timestamp.tzinfo is None:
-                    timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    timestamp = timestamp.replace(tzinfo=UTC)
                 latest[(timeframe, symbol.upper())] = (
-                    timestamp.astimezone(timezone.utc),
+                    timestamp.astimezone(UTC),
                     float(completed.iloc[-1]["close"]),
                     completed,
                 )
@@ -2804,7 +2802,7 @@ class TradingEngine:
             key = (strategy.id, symbol)
             if self._last_evaluated.get(key) == latest_key:
                 if key in self._evaluation_status:
-                    self._evaluation_status[key]['checked_at'] = datetime.now(timezone.utc).isoformat()
+                    self._evaluation_status[key]['checked_at'] = datetime.now(UTC).isoformat()
                 continue
             if self._has_pending_reconciliation(strategy.id, symbol, state=eval_state):
                 self._record_evaluation(strategy, symbol, definition.timeframe, 'waiting_reconciliation', latest_timestamp)
@@ -2844,7 +2842,7 @@ class TradingEngine:
 
                 validation = definition.paper_validation
                 if validation:
-                    expired = datetime.now(timezone.utc) >= validation.expires_at
+                    expired = datetime.now(UTC) >= validation.expires_at
                     if has_position and expired:
                         exit_ = RuleResult(True, frame.index[-1], ['Paper验证截止，仅卖出测试策略归属仓位'])
                     elif not has_position and self._validation_entry_reason(strategy.id, definition):
@@ -2905,7 +2903,7 @@ class TradingEngine:
         lookback = definition.position.score_lookback
         return sorted(candidates, key=lambda c: (-signal_score(c[1], len(c[1]) - 1, lookback), c[0]))
 
-    async def _create_allocated_entries(self, item: PreparedStrategy, snapshot: "EvaluationSnapshot",
+    async def _create_allocated_entries(self, item: PreparedStrategy, snapshot: EvaluationSnapshot,
                                         candidates: list[tuple]) -> None:
         strategy, definition = item.strategy, item.definition
         if not candidates:
@@ -2944,7 +2942,7 @@ class TradingEngine:
 
     async def _evaluate_derived_strategy(
         self, strategy: Strategy, definition: RuleDefinition, symbol: str, frame: pd.DataFrame,
-        entry: RuleResult, exit_: RuleResult, snapshot: "EvaluationSnapshot", account_position_qty: float,
+        entry: RuleResult, exit_: RuleResult, snapshot: EvaluationSnapshot, account_position_qty: float,
         *, state: StrategyEvaluationState | None = None,
     ) -> tuple[str, bool]:
         """Short-stock and long-option strategies; long stocks keep the original path."""
@@ -2953,7 +2951,7 @@ class TradingEngine:
             await self._log_throttled(strategy, symbol, f"{strategy.name}: {unsupported}，未生成订单")
             return "unsupported", False
         validation = definition.paper_validation
-        expired = bool(validation and datetime.now(timezone.utc) >= validation.expires_at)
+        expired = bool(validation and datetime.now(UTC) >= validation.expires_at)
         if expired:
             exit_ = RuleResult(True, frame.index[-1], ['Paper验证截止，仅平掉测试策略归属仓位'])
         if definition.is_short:
@@ -2996,7 +2994,7 @@ class TradingEngine:
 
     async def _log_throttled(self, strategy: Strategy, symbol: str, message: str) -> None:
         key = (strategy.id, f"notice:{symbol}")
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         last = self._last_insufficient_data_log.get(key)
         if last is not None and (now - last).total_seconds() < INSUFFICIENT_DATA_LOG_INTERVAL_SECONDS:
             return
@@ -3012,7 +3010,7 @@ class TradingEngine:
         required: int,
     ) -> None:
         key = (strategy.id, symbol)
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         last_logged = self._last_insufficient_data_log.get(key)
         if (
             last_logged is not None
@@ -3049,13 +3047,13 @@ class TradingEngine:
             return frame
         index = pd.DatetimeIndex(frame.index)
         if index.tz is None:
-            index = index.tz_localize(timezone.utc)
+            index = index.tz_localize(UTC)
         session_closes = frame.attrs.get("session_closes", {})
 
         def session_close(session_date) -> datetime:
             raw = session_closes.get(session_date.isoformat())
             if raw:
-                parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+                parsed = datetime.fromisoformat(str(raw))
                 if parsed.tzinfo is None:
                     return parsed.replace(tzinfo=ET)
                 return parsed.astimezone(ET)
@@ -3071,20 +3069,20 @@ class TradingEngine:
             ]
         elif timeframe == "1Hour":
             local_index = index.tz_convert(ET)
-            now_utc = pd.Timestamp(now_et).tz_convert(timezone.utc)
+            now_utc = pd.Timestamp(now_et).tz_convert(UTC)
             mask = [
                 pd.Timestamp(
                     min(
                         timestamp.to_pydatetime() + timedelta(hours=1),
                         session_close(timestamp.date()),
                     )
-                ).tz_convert(timezone.utc)
+                ).tz_convert(UTC)
                 <= now_utc
                 for timestamp in local_index
             ]
         else:
             seconds = TIMEFRAME_SECONDS[timeframe]
-            now_utc = pd.Timestamp(now_et).tz_convert(timezone.utc)
+            now_utc = pd.Timestamp(now_et).tz_convert(UTC)
             mask = index + pd.to_timedelta(seconds, unit="s") <= now_utc
         return frame.loc[mask]
 
@@ -3093,7 +3091,7 @@ class TradingEngine:
         return required_history(definition)
 
     async def _record_connection_failure(self, exc: Exception) -> None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         should_log = (
             not self._connection_failure_active
             or now - self._last_connection_error_log
@@ -3317,7 +3315,7 @@ class TradingEngine:
             return ''
         if not getattr(self.alpaca, 'paper', True):
             return 'Paper验证规则不能在真实账户执行'
-        if datetime.now(timezone.utc) >= validation.expires_at:
+        if datetime.now(UTC) >= validation.expires_at:
             return 'Paper验证已到截止时间'
         with SessionLocal() as db:
             statement = select(Signal.id).where(Signal.user_id == self.user_id,
@@ -3407,11 +3405,11 @@ class TradingEngine:
             max_age = max(risk_settings.stale_data_seconds, TIMEFRAME_SECONDS[definition.timeframe] * 3)
             bar_timestamp = frame.index[-1].to_pydatetime()
             if bar_timestamp.tzinfo is None:
-                bar_timestamp = bar_timestamp.replace(tzinfo=timezone.utc)
+                bar_timestamp = bar_timestamp.replace(tzinfo=UTC)
             # Same rule as order revalidation and backtests: the previous
             # session's final completed bar is actionable at the next open.
             data_fresh = self._entry_intent_is_fresh(
-                bar_timestamp, bar_timestamp, definition.timeframe, datetime.now(timezone.utc),
+                bar_timestamp, bar_timestamp, definition.timeframe, datetime.now(UTC),
                 max_age, self._frame_session_close(frame, bar_timestamp))
             decision = self.risk.check_entry(
                 managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
@@ -3567,7 +3565,7 @@ class TradingEngine:
         material = (
             f"{self.user_id}:{strategy_id}:{symbol.upper()}:"
             f"{timestamp.isoformat()}:{action}"
-        ).encode("utf-8")
+        ).encode()
         digest = hashlib.sha256(material).hexdigest()[:40]
         side = {"trail": "t", "sell": "s", "short": "x", "cover": "c"}.get(action, "b")
         return f"qp-{side}-{digest}"
@@ -3747,7 +3745,7 @@ class TradingEngine:
     ) -> dict[str, Any]:
         updated = dict(state)
         if error is not None:
-            attempt_time = now or datetime.now(timezone.utc)
+            attempt_time = now or datetime.now(UTC)
             attempts = int(updated.get("attempts") or 0) + 1
             updated["error"] = str(error)
             updated["attempts"] = attempts
@@ -3871,7 +3869,7 @@ class TradingEngine:
             signal_payload = {
                 **payload,
                 "submitted_order_id": order_id,
-                "submitted_at": datetime.now(timezone.utc).isoformat(),
+                "submitted_at": datetime.now(UTC).isoformat(),
             }
             signal_payload.pop("next_attempt_at", None)
             # A retried submit that finally succeeded is not an error; keep the earlier reason as history.
@@ -3922,7 +3920,7 @@ class TradingEngine:
             db.commit()
 
     def _pending_trailing_signal_ids(self) -> list[str]:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         with SessionLocal() as db:
             signals = db.scalars(
                 select(Signal).where(Signal.user_id == self.user_id)
@@ -3989,7 +3987,7 @@ class TradingEngine:
                 {
                     "status": "submitted",
                     "order_id": order_id,
-                    "submitted_at": datetime.now(timezone.utc).isoformat(),
+                    "submitted_at": datetime.now(UTC).isoformat(),
                 }
             )
             intent.pop("next_attempt_at", None)
@@ -4222,10 +4220,10 @@ class TradingEngine:
 
         bar_timestamp = signal.bar_timestamp
         if bar_timestamp.tzinfo is None:
-            bar_timestamp = bar_timestamp.replace(tzinfo=timezone.utc)
+            bar_timestamp = bar_timestamp.replace(tzinfo=UTC)
         else:
-            bar_timestamp = bar_timestamp.astimezone(timezone.utc)
-        now = datetime.now(timezone.utc)
+            bar_timestamp = bar_timestamp.astimezone(UTC)
+        now = datetime.now(UTC)
 
         def _load_stale_seconds(db) -> int | None:
             risk_settings = db.scalar(
@@ -4255,11 +4253,11 @@ class TradingEngine:
         latest_frame = latest_reference[2]
         if latest_bar_timestamp.tzinfo is None:
             latest_bar_timestamp = latest_bar_timestamp.replace(
-                tzinfo=timezone.utc
+                tzinfo=UTC
             )
         if not self._entry_intent_is_fresh(
             bar_timestamp,
-            latest_bar_timestamp.astimezone(timezone.utc),
+            latest_bar_timestamp.astimezone(UTC),
             timeframe,
             now,
             max_age,
@@ -4280,7 +4278,7 @@ class TradingEngine:
         )
         if quote_timestamp is None:
             return "wait", "最新报价缺少时间戳，订单意图继续等待", False, {}
-        quote_checked_at = datetime.now(timezone.utc)
+        quote_checked_at = datetime.now(UTC)
         if (
             (quote_checked_at - quote_timestamp).total_seconds() < -2
             or (quote_checked_at - quote_timestamp).total_seconds()
@@ -4448,7 +4446,7 @@ class TradingEngine:
 
     async def _create_option_entry_signal(
         self, strategy: Strategy, definition: RuleDefinition, underlying: str, frame: pd.DataFrame,
-        result: RuleResult, snapshot: "EvaluationSnapshot",
+        result: RuleResult, snapshot: EvaluationSnapshot,
     ) -> None:
         """Choose one listed contract for the underlying signal and persist a buy-to-open intent."""
         config = definition.option
@@ -4551,12 +4549,12 @@ class TradingEngine:
         parsed = parse_option_symbol(signal.symbol)
         if parsed is None:
             return "reject", "期权合约代码无效", False, {}
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         if days_to_expiry(parsed.expiration, now.astimezone(ET)) <= definition.option.close_dte:
             return "reject", "合约已临近到期，不再开仓", False, {}
         bar_timestamp = signal.bar_timestamp
-        bar_timestamp = (bar_timestamp.replace(tzinfo=timezone.utc) if bar_timestamp.tzinfo is None
-                         else bar_timestamp.astimezone(timezone.utc))
+        bar_timestamp = (bar_timestamp.replace(tzinfo=UTC) if bar_timestamp.tzinfo is None
+                         else bar_timestamp.astimezone(UTC))
         def _load_option_stale_seconds(db) -> int | None:
             risk_settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
             state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
@@ -4574,8 +4572,8 @@ class TradingEngine:
             return "wait", "缺少标的最新已完成K线，无法确认信号有效期", False, {}
         latest_bar_timestamp = latest_reference[0]
         if latest_bar_timestamp.tzinfo is None:
-            latest_bar_timestamp = latest_bar_timestamp.replace(tzinfo=timezone.utc)
-        if not self._entry_intent_is_fresh(bar_timestamp, latest_bar_timestamp.astimezone(timezone.utc), timeframe,
+            latest_bar_timestamp = latest_bar_timestamp.replace(tzinfo=UTC)
+        if not self._entry_intent_is_fresh(bar_timestamp, latest_bar_timestamp.astimezone(UTC), timeframe,
                                            now, max_age, self._frame_session_close(latest_reference[2], bar_timestamp)):
             return "reject", "入场信号对应K线或交易时段已过期", False, {}
         try:
@@ -4586,7 +4584,7 @@ class TradingEngine:
         bid, ask, quote_time = self._option_quote(quotes, signal.symbol)
         if quote_time is None:
             return "wait", "期权报价缺少时间戳，订单意图继续等待", False, {}
-        age = (datetime.now(timezone.utc) - quote_time).total_seconds()
+        age = (datetime.now(UTC) - quote_time).total_seconds()
         if age < -2 or age > stale_data_seconds:
             return "wait", "期权报价已过期，订单意图继续等待", False, {}
         if ask <= 0 or bid <= 0:
@@ -4728,9 +4726,9 @@ class TradingEngine:
 
         return await _run_db(_commit_settlement)
 
-    async def _manage_option_positions(self, items: list[PreparedStrategy], snapshot: "EvaluationSnapshot") -> None:
+    async def _manage_option_positions(self, items: list[PreparedStrategy], snapshot: EvaluationSnapshot) -> None:
         """Premium stop/take-profit and pre-expiry exits for strategy-owned contracts."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         today = now.astimezone(ET).date()
         supported_items = [item for item in items if not self._supports(item.definition)]
 
@@ -4798,7 +4796,7 @@ class TradingEngine:
         )
         if not raw:
             return None
-        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(raw))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=ET)
         return parsed.astimezone(ET)
@@ -4937,7 +4935,7 @@ class TradingEngine:
         if reason:
             return reason
         quote_time = self._payload_datetime(payload.get("quote_time"))
-        if not quote_time or not -2 <= (datetime.now(timezone.utc) - quote_time).total_seconds() <= settings.stale_data_seconds:
+        if not quote_time or not -2 <= (datetime.now(UTC) - quote_time).total_seconds() <= settings.stale_data_seconds:
             return "提交前行情过期"
 
         def _check_final_risk(db):
@@ -5249,7 +5247,7 @@ class TradingEngine:
                         signal.id, "pending_submission", extra={"qty": qty},
                     )
                 async def mark_submission() -> None:
-                    markers = {"submission_started_at": datetime.now(timezone.utc).isoformat()}
+                    markers = {"submission_started_at": datetime.now(UTC).isoformat()}
                     if signal.action in ENTRY_ACTIONS:
                         markers.update(exposure_pending=True, broker_qty_before_submit=payload.get(
                             "broker_qty_before_submit", self._position_qty(positions or [], signal.symbol)))
@@ -5317,7 +5315,7 @@ class TradingEngine:
                         await asyncio.to_thread(
                             self._update_signal_state, signal.id, 'pending_reconciliation', extra={
                                 'broker':'ibkr','broker_account_id':getattr(self.alpaca,'account_id',''),
-                                'ibkr_submission_started_at':datetime.now(timezone.utc).isoformat()}
+                                'ibkr_submission_started_at':datetime.now(UTC).isoformat()}
                         )
                     if current_risk_settings and getattr(current_risk_settings, "cash_sweep_enabled", False):
                         estimated_cost = (
@@ -5352,7 +5350,7 @@ class TradingEngine:
                         await asyncio.to_thread(
                             self._update_signal_state, signal.id, 'pending_reconciliation', extra={
                                 'broker':'ibkr','broker_account_id':getattr(self.alpaca,'account_id',''),
-                                'ibkr_submission_started_at':datetime.now(timezone.utc).isoformat()}
+                                'ibkr_submission_started_at':datetime.now(UTC).isoformat()}
                         )
                     await self._verify_long_only_sell_capacity(
                         signal.symbol,
@@ -5772,7 +5770,7 @@ class TradingEngine:
                 }
                 created_at = pending_signal.created_at
                 if created_at.tzinfo is None:
-                    created_at = created_at.replace(tzinfo=timezone.utc)
+                    created_at = created_at.replace(tzinfo=UTC)
                 if (
                     misses >= PENDING_RECONCILIATION_MIN_MISSES
                     and reconciliation_now - created_at
@@ -5819,7 +5817,7 @@ class TradingEngine:
             )
             async with self._order_submission_lock:
                 await self._recover_auxiliary(orders)
-            all_orders_observed_at = datetime.now(timezone.utc).isoformat()
+            all_orders_observed_at = datetime.now(UTC).isoformat()
 
             def _load_pending_snapshot(db):
                 return db.scalars(
@@ -5837,7 +5835,7 @@ class TradingEngine:
             confirmed_missing: set[str] = set()
             lookup_failures: dict[str, Exception] = {}
             lookup = getattr(self.alpaca, "get_order_by_client_id", None)
-            reconciliation_now = datetime.now(timezone.utc)
+            reconciliation_now = datetime.now(UTC)
             for pending_signal in pending_snapshot:
                 payload = pending_signal.payload or {}
                 client_order_id = str(payload.get("client_order_id") or "")
@@ -5935,7 +5933,7 @@ class TradingEngine:
                     f"{symbol} 不确定订单经多次对账确认未找到，已解除交易阻塞",
                     {"client_order_id": client_order_id},
                 )
-            self.last_reconciled_at = datetime.now(timezone.utc)
+            self.last_reconciled_at = datetime.now(UTC)
             self.last_reconciliation_error = None
         except Exception as exc:  # pragma: no cover - network dependent
             self.last_reconciliation_error = type(exc).__name__
@@ -5945,7 +5943,7 @@ class TradingEngine:
         if self._order_side(order) != "sell" or not as_float(order.get("filled_qty")):
             return False
         stamp = self._payload_datetime(order.get("filled_at") or order.get("updated_at"))
-        since = self.last_reconciled_at or datetime.now(timezone.utc) - timedelta(minutes=5)
+        since = self.last_reconciled_at or datetime.now(UTC) - timedelta(minutes=5)
         return bool(stamp and stamp >= since - timedelta(seconds=RECONCILE_INTERVAL_SECONDS))
 
     @asynccontextmanager
@@ -6022,7 +6020,7 @@ class TradingEngine:
                     )
                     if inc.symbol in violations or has_open_order or pending or self._unsettled_action(db):
                         raise ExecutionQuarantineError()
-                now = datetime.now(timezone.utc)
+                now = datetime.now(UTC)
                 for inc in incidents:
                     inc.status = "contained"
                     inc.resolved_at = now
@@ -6265,7 +6263,7 @@ class TradingEngine:
         kept = [execution_scope.summarize(order, execution_scope.order_role(order, roles))
                 for order in current if execution_scope.is_open(order)]
         return {
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": datetime.now(UTC).isoformat(),
             "cancel_requested": plan["cancel"],
             "cancelled": [item for item in final if item["status"] in cancelled],
             "other_terminal": [item for item in final if item["status"] not in cancelled],
@@ -6379,7 +6377,7 @@ class TradingEngine:
             order_state.role_for_record(row, actions.get(row.signal_id)))]
         action = RiskAction(user_id=self.user_id, kind=kind, reason=reason, scope="entries",
                             status="pending_reconciliation",
-                            details={"observed_at": datetime.now(timezone.utc).isoformat(),
+                            details={"observed_at": datetime.now(UTC).isoformat(),
                                      "targets": targets, "account_scope": account,
                                      "errors": {"snapshot": "等待券商核对"}})
         db.add(action)
@@ -6442,7 +6440,7 @@ class TradingEngine:
             try:
                 details = await self._scoped_cancel("entries", action_id=action_id)
             except Exception as exc:
-                details = {"observed_at": datetime.now(timezone.utc).isoformat(),
+                details = {"observed_at": datetime.now(UTC).isoformat(),
                            "errors": {"snapshot": type(exc).__name__}}
             await asyncio.to_thread(self._save_risk_action, kind, "entries", reason, details, action_id)
         await self.log("warning", "risk", f"已停止新增风险：{reason}（只撤销策略未成交入场单，保护单与手工单保留）",
@@ -6554,7 +6552,7 @@ class TradingEngine:
                     raise ExecutionQuarantineError()
                 action = RiskAction(user_id=self.user_id, kind="emergency_liquidate", scope="account",
                                     reason=reason, status="pending_reconciliation",
-                                    details={"observed_at": datetime.now(timezone.utc).isoformat(),
+                                    details={"observed_at": datetime.now(UTC).isoformat(),
                                              "account_scope": order_state.account_scope(self.alpaca),
                                              "note": "紧急平仓请求待核实，禁止重复提交"})
                 db.add(action)
@@ -6633,7 +6631,7 @@ class TradingEngine:
             for row in rows:
                 row.qty, row.entry_count = 0, 0
             action.status = "completed"
-            action.details = {**action.details, "verified_at": datetime.now(timezone.utc).isoformat(),
+            action.details = {**action.details, "verified_at": datetime.now(UTC).isoformat(),
                               "closed_qty": dict(closed), "note": "已核实平仓成交、空仓及无开放委托"}
             db.commit()
 
@@ -6660,7 +6658,7 @@ class TradingEngine:
                 "level": level,
                 "category": category,
                 "message": message,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
             },
         )
         return True
@@ -6679,7 +6677,7 @@ class TradingEngine:
         price = as_float(quote.get(f"{side}_price") or quote.get("bp" if side == "bid" else "ap"))
         stamp = self._payload_datetime(quote.get("timestamp") or quote.get("t"))
         if (not stamp or not math.isfinite(price) or price <= 0
-                or not -2 <= (datetime.now(timezone.utc) - stamp).total_seconds() <= settings.stale_data_seconds):
+                or not -2 <= (datetime.now(UTC) - stamp).total_seconds() <= settings.stale_data_seconds):
             raise AlpacaTransientError("现金管理最新报价无效或过期")
         return price
 
@@ -6782,15 +6780,15 @@ class TradingEngine:
                     OrderRecord.side == 'buy',
                 )),
             ]
-        stamps = [value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+        stamps = [value.replace(tzinfo=UTC) if value.tzinfo is None else value
                   for value in values if value is not None]
         return max(stamps) if stamps else None
 
     def cash_sweep_status(self, risk_settings: RiskSettings, now: datetime | None = None) -> dict[str, Any]:
-        now = now or datetime.now(timezone.utc)
+        now = now or datetime.now(UTC)
         paused_until = getattr(risk_settings, 'cash_sweep_paused_until', None)
         if paused_until is not None and paused_until.tzinfo is None:
-            paused_until = paused_until.replace(tzinfo=timezone.utc)
+            paused_until = paused_until.replace(tzinfo=UTC)
         last = self.last_cash_rotation_at()
         cooldown_until = (last + timedelta(minutes=int(getattr(risk_settings, 'cash_sweep_cooldown_minutes', 0) or 0))
                           if last else None)
@@ -6848,7 +6846,7 @@ class TradingEngine:
                     state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
                     return bool(
                         self._unsettled_action(db)
-                        or (self._task is not None and self.reconciliation_gate(state, datetime.now(timezone.utc)))
+                        or (self._task is not None and self.reconciliation_gate(state, datetime.now(UTC)))
                     )
 
                 if await _run_db(_check_investment_gate):

@@ -32,7 +32,7 @@ class Operand(BaseModel):
     offset: int = Field(default=0, ge=0, le=20)
 
     @model_validator(mode="after")
-    def validate_kind(self) -> "Operand":
+    def validate_kind(self) -> Operand:
         if self.kind == "number" and self.value is None:
             raise ValueError("常数操作数必须填写数值")
         if self.kind == "price" and self.field not in {"open", "high", "low", "close", "volume"}:
@@ -54,10 +54,10 @@ class ConditionGroup(BaseModel):
     type: Literal["group"] = "group"
     op: Literal["AND", "OR"] = "AND"
     negate: bool = False
-    children: list["ConditionNode"] = Field(default_factory=list)
+    children: list[ConditionNode] = Field(default_factory=list)
 
 
-ConditionNode = Annotated[Union[Condition, ConditionGroup], Field(discriminator="type")]
+ConditionNode = Annotated[Condition | ConditionGroup, Field(discriminator="type")]
 ConditionGroup.model_rebuild()
 
 
@@ -108,7 +108,7 @@ class OrderConfig(BaseModel):
     trailing_stop: TrailingStopConfig | None = None
 
     @model_validator(mode="after")
-    def validate_exit_orders(self) -> "OrderConfig":
+    def validate_exit_orders(self) -> OrderConfig:
         if self.trailing_stop and (self.stop_loss or self.take_profit):
             raise ValueError("移动止损不能与 bracket 止损止盈同时启用")
         if bool(self.stop_loss) != bool(self.take_profit):
@@ -142,7 +142,7 @@ class OptionConfig(BaseModel):
     close_dte: int = Field(default=1, ge=0, le=60)
 
     @model_validator(mode="after")
-    def validate_window(self) -> "OptionConfig":
+    def validate_window(self) -> OptionConfig:
         if self.max_dte < self.min_dte:
             raise ValueError("期权最长到期天数不能小于最短到期天数")
         if self.close_dte >= self.min_dte:
@@ -190,7 +190,7 @@ class RuleDefinition(BaseModel):
         return symbols
 
     @model_validator(mode="after")
-    def validate_instrument(self) -> "RuleDefinition":
+    def validate_instrument(self) -> RuleDefinition:
         if self.instrument == "stock" and self.option is not None:
             raise ValueError("股票策略不能填写期权参数")
         if self.direction == "short":
@@ -283,7 +283,7 @@ class BacktestRequest(BaseModel):
         return symbol
 
     @model_validator(mode="after")
-    def validate_range(self) -> "BacktestRequest":
+    def validate_range(self) -> BacktestRequest:
         if self.end <= self.start:
             raise ValueError("回测结束时间必须晚于开始时间")
         return self
@@ -497,7 +497,7 @@ class ResearchStudyCreate(BaseModel):
     data_feed: Literal["sip", "iex"] = "sip"
 
     @model_validator(mode="after")
-    def validate_windows(self) -> "ResearchStudyCreate":
+    def validate_windows(self) -> ResearchStudyCreate:
         if not self.train_start < self.train_end < self.oos_end:
             raise ValueError("需要满足：训练开始 < 训练结束（样本外开始） < 样本外结束")
         self.benchmark = self.benchmark.strip().upper()

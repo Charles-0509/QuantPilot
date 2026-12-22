@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -189,7 +189,7 @@ async def test_o3_worthless_expiry_settles_instead_of_quarantine(env):
                    price=1.5, reason="breakout", status="submitted", payload={}),
             OrderRecord(id="buy-1", user_id=7, client_order_id="qp-b-1", strategy_id="s1", signal_id="sig", symbol=contract,
                         side="buy", order_type="market", qty=2, status="filled", filled_qty=2, filled_avg_price=1.5,
-                        submitted_at=datetime(2026, 7, 1, tzinfo=timezone.utc), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
+                        submitted_at=datetime(2026, 7, 1, tzinfo=UTC), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
             StrategyPosition(user_id=7, strategy_id="s1", symbol=contract, qty=2),
         ])
         db.commit()
@@ -218,7 +218,7 @@ async def test_o4_exercise_closes_at_intrinsic_and_leaves_shares_unowned(env):
                    price=2.0, reason="breakout", status="submitted", payload={}),
             OrderRecord(id="buy-1", user_id=7, client_order_id="qp-b-1", strategy_id="s1", signal_id="sig", symbol=contract,
                         side="buy", order_type="market", qty=1, status="filled", filled_qty=1, filled_avg_price=2.0,
-                        submitted_at=datetime(2026, 7, 1, tzinfo=timezone.utc), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
+                        submitted_at=datetime(2026, 7, 1, tzinfo=UTC), raw={"filled_at": "2026-07-01T15:00:00+00:00"}),
             StrategyPosition(user_id=7, strategy_id="s1", symbol=contract, qty=1),
         ])
         db.commit()
@@ -290,6 +290,6 @@ def test_zz_write_acceptance_records():
     path = os.environ.get("QP_ACCEPTANCE_OUT")
     if path:
         with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"generated_at": datetime.now(timezone.utc).isoformat(), "records": RECORDS},
+            json.dump({"generated_at": datetime.now(UTC).isoformat(), "records": RECORDS},
                       handle, ensure_ascii=False, indent=2, default=str)
     assert RECORDS

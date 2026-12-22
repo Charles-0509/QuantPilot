@@ -13,7 +13,7 @@ import inspect
 import math
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 import pandas as pd
 import requests
@@ -93,7 +93,7 @@ class IBKRService:
         self._open_until = 0.0
         self._poll_task = None
         self._poll_generation = 0
-        self._now = lambda: datetime.now(timezone.utc)
+        self._now = lambda: datetime.now(UTC)
 
     def connection_config(self):
         return {

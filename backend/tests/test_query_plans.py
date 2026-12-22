@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 
 import pytest
@@ -46,8 +46,8 @@ def _explain_query_plan(session: Session, statement) -> list[str]:
 
 
 def _seed_populated_db(engine) -> tuple[int, str, datetime, datetime]:
-    now = datetime(2026, 5, 10, 16, 0, tzinfo=timezone.utc)
-    day_start = datetime(2026, 5, 10, 4, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 5, 10, 16, 0, tzinfo=UTC)
+    day_start = datetime(2026, 5, 10, 4, 0, tzinfo=UTC)
     symbols = ["AAPL", "MSFT", "NVDA", "SPY", "QQQ", "TSLA"]
     scopes = ["alpaca:paper:acct1", "alpaca:paper:acct2", "ibkr:paper:DU1"]
     signal_statuses = ["filled", "rejected", "submitted", "pending_reconciliation", "pending_submission"]

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -172,7 +172,7 @@ class CountingAlpaca:
             self.bars_failures -= 1
             raise ConnectionError("simulated data connection reset")
         index = pd.date_range(
-            end=datetime(2026, 7, 15, 14, 45, tzinfo=timezone.utc), periods=max(40, bars), freq="15min"
+            end=datetime(2026, 7, 15, 14, 45, tzinfo=UTC), periods=max(40, bars), freq="15min"
         )
         frame = pd.DataFrame(
             {
@@ -199,7 +199,7 @@ def _sessions(tmp_path, monkeypatch, now_ref: dict[str, datetime] | None = None)
             value = (
                 now_ref["value"]
                 if now_ref is not None
-                else datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc)
+                else datetime(2026, 7, 15, 15, 0, tzinfo=UTC)
             )
             return value.astimezone(tz) if tz is not None else value.replace(tzinfo=None)
 
@@ -407,7 +407,7 @@ async def test_failed_bar_snapshot_does_not_consume_latest_bar(
 async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     tmp_path, monkeypatch
 ) -> None:
-    now_ref = {"value": datetime(2026, 7, 15, 14, 7, tzinfo=timezone.utc)}
+    now_ref = {"value": datetime(2026, 7, 15, 14, 7, tzinfo=UTC)}
     database_engine, sessions = _sessions(tmp_path, monkeypatch, now_ref)
     with sessions() as db:
         db.add(
@@ -471,7 +471,7 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
         pd.Timestamp("2026-07-15T13:45:00Z"),
     ]
 
-    now_ref["value"] = datetime(2026, 7, 15, 14, 15, tzinfo=timezone.utc)
+    now_ref["value"] = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
     await engine.evaluate_active_strategies(force=True)
     await engine.evaluate_active_strategies(force=True)
     assert engine._last_evaluated[("boundary-strategy", "SPY")] == (
@@ -497,7 +497,7 @@ async def test_insufficient_warmup_history_is_not_consumed_and_log_is_rate_limit
         def recent_bars(self, symbols, timeframe, bars):
             self.calls["bars"] += 1
             index = pd.date_range(
-                end=datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc),
+                end=datetime(2026, 7, 15, 15, 0, tzinfo=UTC),
                 periods=10,
                 freq="15min",
             )
@@ -578,7 +578,7 @@ async def test_indicator_period_can_require_more_history_than_configured_warmup(
             self.calls["bars"] += 1
             self.recent_calls.append((list(symbols), timeframe, bars))
             index = pd.date_range(
-                end=datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc),
+                end=datetime(2026, 7, 15, 15, 0, tzinfo=UTC),
                 periods=41,
                 freq="15min",
             )
@@ -622,7 +622,7 @@ async def test_evaluation_interval_is_fifteen_seconds_and_closed_market_is_sixty
 ) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
-    fixed_now = datetime(2026, 7, 15, 15, 0, tzinfo=timezone.utc)
+    fixed_now = datetime(2026, 7, 15, 15, 0, tzinfo=UTC)
 
     open_alpaca = CountingAlpaca()
     open_engine = TradingEngine(
@@ -662,7 +662,7 @@ async def test_pending_reconciliation_reserves_exposure_and_recovers_idempotentl
                 unique_key="pending-signal-key",
                 strategy_id="strategy-00",
                 symbol="SPY",
-                bar_timestamp=datetime(2026, 7, 15, 14, 45, tzinfo=timezone.utc),
+                bar_timestamp=datetime(2026, 7, 15, 14, 45, tzinfo=UTC),
                 action="buy",
                 price=100,
                 reason="entry",
@@ -742,7 +742,7 @@ async def test_nested_bracket_sell_leg_fill_reduces_strategy_position_once(
                     unique_key="bracket-signal-key",
                     strategy_id="strategy-00",
                     symbol="SPY",
-                    bar_timestamp=datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc),
+                    bar_timestamp=datetime(2026, 7, 15, 14, 0, tzinfo=UTC),
                     action="buy",
                     price=100,
                     reason="entry",
@@ -896,7 +896,7 @@ async def test_missing_ambiguous_order_unblocks_after_safe_reconciliation_window
                 unique_key="missing-pending-signal-key",
                 strategy_id="strategy-00",
                 symbol="SPY",
-                bar_timestamp=datetime(2026, 7, 15, 14, 30, tzinfo=timezone.utc),
+                bar_timestamp=datetime(2026, 7, 15, 14, 30, tzinfo=UTC),
                 action="buy",
                 price=100,
                 reason="entry",
@@ -906,7 +906,7 @@ async def test_missing_ambiguous_order_unblocks_after_safe_reconciliation_window
                     "qty": 1,
                     "notional": 100,
                 },
-                created_at=datetime(2026, 7, 15, 14, 50, tzinfo=timezone.utc),
+                created_at=datetime(2026, 7, 15, 14, 50, tzinfo=UTC),
             )
         )
         db.commit()
@@ -956,7 +956,7 @@ async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars
         index=index,
     )
     last_bar = bars.index[-1].to_pydatetime()
-    now_et = datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc)
+    now_et = datetime(2026, 11, 24, 15, 0, tzinfo=UTC)
 
     prepared: list[PreparedStrategy] = []
     with raw_sessions() as db:

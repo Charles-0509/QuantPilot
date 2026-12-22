@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -23,7 +23,7 @@ def test_signal_exposes_partial_fill_even_if_order_was_canceled(tmp_path):
                 price=100,
                 reason="breakout",
                 status="submitted",
-                bar_timestamp=datetime.now(timezone.utc),
+                bar_timestamp=datetime.now(UTC),
             )
         )
         db.add(

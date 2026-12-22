@@ -12,7 +12,7 @@ unmatched signal the first diverging step is reported:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 import math
 from typing import Any
 
@@ -147,7 +147,7 @@ def compare_with_paper(
                               "stage": divergent[0]["stage"], "stage_label": divergent[0]["stage_label"]}
                              if divergent else None),
         "rows": rows,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "tolerances": {"price_bps": price_tolerance_bps, "quantity_share": quantity_tolerance},
     }
 

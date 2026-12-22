@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from typing import Any
 
 from sqlalchemy import select
@@ -115,7 +115,7 @@ def remaining_lots(db: Session, user_id: int, strategy_id: str, symbol: str,
         raw = order_state.order_data(record)
         return (order_state.parse_time(record.execution_at) or order_state.parse_time(raw.get("filled_at"))
                 or order_state.parse_time(raw.get("updated_at")) or order_state.parse_time(record.submitted_at)
-                or datetime.min.replace(tzinfo=timezone.utc), record.side != "buy", record.id)
+                or datetime.min.replace(tzinfo=UTC), record.side != "buy", record.id)
 
     for record in sorted(records, key=timestamp):
         if record.side == "buy":

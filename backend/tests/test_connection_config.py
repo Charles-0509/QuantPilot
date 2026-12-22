@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pandas as pd
 import pytest
@@ -101,8 +101,8 @@ def test_historical_backtest_bars_use_short_lived_cache(tmp_path: Path) -> None:
     service.configured = True
     service.historical = historical
     service.trading = object()
-    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
-    end = datetime(2025, 1, 5, tzinfo=timezone.utc)
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = datetime(2025, 1, 5, tzinfo=UTC)
 
     first = service.get_bars(["SPY"], "1Day", start, end, use_cache=True)
     first["SPY"].iloc[0, 0] = -1

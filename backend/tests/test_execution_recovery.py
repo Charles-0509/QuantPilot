@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from unittest.mock import AsyncMock
 
 import pytest
@@ -230,13 +230,13 @@ async def test_repair_uses_reservations_and_recovers_lagging_open_list(tmp_path,
     broker = Broker(position=40, open_orders=[
         dict(id="manual", symbol="SPY", side="sell", type="limit", qty=10, status="new")])
     broker.get_latest_quotes = lambda symbols: {
-        "SPY": {"bid_price": 690, "ask_price": 690.1, "timestamp": datetime.now(timezone.utc).isoformat()}}
+        "SPY": {"bid_price": 690, "ask_price": 690.1, "timestamp": datetime.now(UTC).isoformat()}}
     engine, sessions = setup(tmp_path, monkeypatch, broker)
     sessions.configure(autoflush=False)
     with sessions() as db:
         db.add(Strategy(id="other", owner_user_id=1, name="other", definition=DEFINITION, enabled=True))
         db.add(Signal(id="another", user_id=1, unique_key="another", strategy_id="other", symbol="SPY",
-                      action="buy", bar_timestamp=datetime.now(timezone.utc), price=680, status="submitted"))
+                      action="buy", bar_timestamp=datetime.now(UTC), price=680, status="submitted"))
         db.add(OrderRecord(id="entry2", client_order_id="qp-b-second", user_id=1, strategy_id="other",
                            signal_id="another", symbol="SPY", side="buy", order_type="market",
                            qty=20, status="filled", filled_qty=20, filled_avg_price=680))
@@ -263,8 +263,8 @@ def test_same_cycle_entries_reserve_the_whole_request(status, filled):
 
 @pytest.mark.parametrize("day,fresh", [(9, False), (11, True)])
 def test_cross_session_daily_uses_previous_exchange_day(day, fresh):
-    stamp = datetime(2026, 12, day, 5, 0, tzinfo=timezone.utc)
-    now = datetime(2026, 12, 14, 14, 35, tzinfo=timezone.utc)
+    stamp = datetime(2026, 12, day, 5, 0, tzinfo=UTC)
+    now = datetime(2026, 12, 14, 14, 35, tzinfo=UTC)
     assert TradingEngine._entry_intent_is_fresh(stamp, stamp, "1Day", now, 900) is fresh
 
 
@@ -291,7 +291,7 @@ async def test_seven_allocations_across_four_symbols_keep_breached_prices_after_
     broker = Broker()
     broker.get_positions_fresh = lambda: positions
     broker.get_latest_quotes = lambda symbols: {symbols[0]: dict(
-        bid_price=90, ask_price=90.01, timestamp=datetime.now(timezone.utc).isoformat())}
+        bid_price=90, ask_price=90.01, timestamp=datetime.now(UTC).isoformat())}
     engine, sessions = setup(tmp_path, monkeypatch, broker)
     sessions.configure(autoflush=False)
     originals = {}
@@ -301,7 +301,7 @@ async def test_seven_allocations_across_four_symbols_keep_breached_prices_after_
             key = str(index)
             db.add(Strategy(id=key, owner_user_id=1, name=key, definition={**DEFINITION, "symbols": [symbol]}, enabled=True))
             db.add(Signal(id=key, user_id=1, unique_key=key, strategy_id=key, symbol=symbol, action="buy",
-                          bar_timestamp=datetime.now(timezone.utc), price=100, status="submitted"))
+                          bar_timestamp=datetime.now(UTC), price=100, status="submitted"))
             db.add(StrategyPosition(user_id=1, strategy_id=key, symbol=symbol, qty=qty))
             db.add(OrderRecord(id=key, client_order_id=f"qp-b-{key}", user_id=1, strategy_id=key, signal_id=key,
                                symbol=symbol, side="buy", order_type="market", qty=qty, status="filled",

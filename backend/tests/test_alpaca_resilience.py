@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -407,8 +407,8 @@ def test_failed_market_data_operation_forces_real_probe_instead_of_recent_cache(
         service.get_bars(
             ["SPY"],
             "15Min",
-            datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc),
-            datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 7, 14, 0, 0, tzinfo=UTC),
+            datetime(2026, 7, 15, 0, 0, tzinfo=UTC),
         )
     historical.fail = False
 
@@ -455,8 +455,8 @@ def test_one_hour_uses_regular_session_thirty_minute_buckets(tmp_path: Path) -> 
     result = service.get_bars(
         ["SPY"],
         "1Hour",
-        datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc),
-        datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 7, 14, 0, 0, tzinfo=UTC),
+        datetime(2026, 7, 15, 0, 0, tzinfo=UTC),
     )["SPY"]
 
     assert historical.request.timeframe.amount == 30
@@ -512,8 +512,8 @@ def test_early_close_calendar_keeps_final_hour_and_completes_daily_bar(
             ]
 
     service = attached_service(tmp_path, FakeTrading(), FakeHistorical())
-    start = datetime(2026, 11, 27, 13, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 11, 27, 18, 5, tzinfo=timezone.utc)
+    start = datetime(2026, 11, 27, 13, 0, tzinfo=UTC)
+    end = datetime(2026, 11, 27, 18, 5, tzinfo=UTC)
     hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
     daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
 
@@ -569,8 +569,8 @@ def test_daily_bars_are_aggregated_only_from_regular_thirty_minute_volume(
     result = service.get_bars(
         ["SPY"],
         "1Day",
-        datetime(2026, 7, 13, tzinfo=timezone.utc),
-        datetime(2026, 7, 15, 17, 0, tzinfo=timezone.utc),
+        datetime(2026, 7, 13, tzinfo=UTC),
+        datetime(2026, 7, 15, 17, 0, tzinfo=UTC),
     )["SPY"]
 
     assert historical.request.timeframe.amount == 30
@@ -616,8 +616,8 @@ def test_regular_hour_and_daily_bars_aggregate_trades_and_volume_weighted_vwap(
             return Response()
 
     service = attached_service(tmp_path, object(), FakeHistorical())
-    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=UTC)
 
     hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
     daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
@@ -687,8 +687,8 @@ def test_regular_hour_and_daily_bars_zero_volume_vwap_fallback_and_missing_volum
             return Response()
 
     service = attached_service(tmp_path, object(), FakeHistorical())
-    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=UTC)
 
     hourly = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
     daily = service.get_bars(["SPY"], "1Day", start, end)["SPY"]
@@ -735,8 +735,8 @@ def test_regular_hour_and_daily_bars_empty_result_columns(
             return Response()
 
     service = attached_service(tmp_path, object(), FakeHistorical())
-    start = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
-    end = datetime(2026, 7, 15, 0, 0, tzinfo=timezone.utc)
+    start = datetime(2026, 7, 14, 0, 0, tzinfo=UTC)
+    end = datetime(2026, 7, 15, 0, 0, tzinfo=UTC)
 
     hourly_via_api = service.get_bars(["SPY"], "1Hour", start, end)["SPY"]
     daily_via_api = service.get_bars(["SPY"], "1Day", start, end)["SPY"]

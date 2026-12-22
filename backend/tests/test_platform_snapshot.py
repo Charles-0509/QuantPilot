@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -85,8 +85,8 @@ def test_enabled_count_excludes_templates(tmp_path):
 
 
 def test_previous_session_final_bar_is_actionable_at_open_but_not_later():
-    final_bar = datetime(2026, 11, 13, 15, 45, tzinfo=ET).astimezone(timezone.utc)
-    at_open = datetime(2026, 11, 16, 9, 31, tzinfo=ET).astimezone(timezone.utc)
+    final_bar = datetime(2026, 11, 13, 15, 45, tzinfo=ET).astimezone(UTC)
+    at_open = datetime(2026, 11, 16, 9, 31, tzinfo=ET).astimezone(UTC)
     assert TradingEngine._entry_intent_is_fresh(final_bar, final_bar, '15Min', at_open, 2700)
     assert not TradingEngine._entry_intent_is_fresh(final_bar, final_bar, '15Min', at_open + timedelta(hours=1), 2700)
     common = dict(symbol='SPY', desired_notional=100, account={'equity': '100000', 'buying_power': '100000'},
@@ -102,7 +102,7 @@ def test_previous_session_final_bar_is_actionable_at_open_but_not_later():
 def test_evaluation_health_flags_stalled_intraday_strategy():
     engine = TradingEngine(Settings(_env_file=None), Broker({}, {}), user_id=1)
     strategy = Strategy(id='s', name='Donchian', definition={})
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     engine._record_evaluation(strategy, 'SPY', '15Min', 'no_trigger', now - timedelta(minutes=20))
     assert engine.evaluation_health(True)['stalled'] == []
     engine._evaluation_status[('s', 'SPY')]['checked_at'] = (now - timedelta(minutes=10)).isoformat()

@@ -41,14 +41,16 @@ def system_prompt() -> str:
     return (
         "你把用户的中文交易想法转换成 QuantPilot 的 RuleDefinition JSON（美股/ETF，"
         "在已完成K线上计算，信号在下一可交易时点执行）。\n"
-        "只输出一个 JSON 对象：{\"definition\": RuleDefinition, \"explanation\": 中文逐条解释规则, "
-        "\"assumptions\": [用户没说清而你替他做的假设]}。\n"
+        '只输出一个 JSON 对象：{"definition": RuleDefinition, "explanation": 中文逐条解释规则, '
+        '"assumptions": [用户没说清而你替他做的假设]}。\n'
         "规则：\n"
         "- version 固定 1；timeframe 只能是 5Min/15Min/30Min/1Hour/1Day；weekdays 0–4；不要输出 paper_validation。\n"
         "- 条件树 entry/exit 为 {type:'group', op:'AND'|'OR', negate, children:[...]}；条件为 "
         "{type:'condition', left, operator, right, label}，operator 只能是 > >= < <= == crosses_above crosses_below。\n"
         "- 操作数：{kind:'price', field:open|high|low|close|volume, offset}、{kind:'number', value}、"
-        "{kind:'indicator', indicator, params, field, offset}。可用指标：" + json.dumps(INDICATORS, ensure_ascii=False) + "\n"
+        "{kind:'indicator', indicator, params, field, offset}。可用指标："
+        + json.dumps(INDICATORS, ensure_ascii=False)
+        + "\n"
         "- position.mode：percent_equity|fixed_notional|fixed_qty|risk_based；用户未指定时用 percent_equity 5。\n"
         "- order：止损和止盈要么同时设置（bracket，mode percent|atr），要么都为 null；移动止损 trailing_stop 不能与 bracket 同时使用。"
         "用户未提风控时设置 2% 止损、4% 止盈，并写进 assumptions。\n"
@@ -77,7 +79,9 @@ def review_warnings(definition: RuleDefinition) -> list[str]:
     if definition.is_option:
         if not definition.option.stop_loss_pct:
             warnings.append("期权没有设置权利金止损，最多可能亏掉全部权利金。")
-        warnings.append("期权回测使用免费 indicative 数据（非交易所实际报价），只能从 2024 年 2 月开始。")
+        warnings.append(
+            "期权回测使用免费 indicative 数据（非交易所实际报价），只能从 2024 年 2 月开始。"
+        )
     elif not (definition.order.stop_loss or definition.order.trailing_stop):
         warnings.append("没有设置止损，单笔亏损没有上限。")
     if definition.is_short:
@@ -103,8 +107,16 @@ def _endpoint(provider: str, base_url: str) -> str:
     return base + "/chat/completions"
 
 
-async def complete(client: httpx.AsyncClient, *, provider: str, base_url: str, model: str, api_key: str,
-                   messages: list[dict[str, str]], max_tokens: int = 4096) -> str:
+async def complete(
+    client: httpx.AsyncClient,
+    *,
+    provider: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    messages: list[dict[str, str]],
+    max_tokens: int = 4096,
+) -> str:
     """One chat turn against an OpenAI-compatible or Anthropic Messages endpoint."""
     if provider not in PROVIDERS:
         raise StrategyAIError(f"不支持的接口类型：{provider}")
@@ -112,22 +124,39 @@ async def complete(client: httpx.AsyncClient, *, provider: str, base_url: str, m
     turns = [m for m in messages if m["role"] != "system"]
     if provider == "anthropic":
         headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
-        body: dict[str, Any] = {"model": model, "max_tokens": max_tokens, "temperature": 0.2,
-                                "system": system, "messages": turns}
+        body: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "system": system,
+            "messages": turns,
+        }
     elif provider == "openai_responses":
         headers = {"Authorization": f"Bearer {api_key}"}
-        body = {"model": model, "temperature": 0.2, "max_output_tokens": max_tokens, "store": False,
-                "input": [{"role": m["role"], "content": m["content"]} for m in turns]}
+        body = {
+            "model": model,
+            "temperature": 0.2,
+            "max_output_tokens": max_tokens,
+            "store": False,
+            "input": [{"role": m["role"], "content": m["content"]} for m in turns],
+        }
         if system:
             body["instructions"] = system
     else:
         headers = {"Authorization": f"Bearer {api_key}"}
-        body = {"model": model, "temperature": 0.2, "max_tokens": max_tokens,
-                "messages": ([{"role": "system", "content": system}] if system else []) + turns}
+        body = {
+            "model": model,
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            "messages": ([{"role": "system", "content": system}] if system else []) + turns,
+        }
     try:
         response = await client.post(_endpoint(provider, base_url), headers=headers, json=body)
-        if (provider != "anthropic" and response.status_code == 400
-                and any(word in response.text for word in SAMPLING_KEYS)):
+        if (
+            provider != "anthropic"
+            and response.status_code == 400
+            and any(word in response.text for word in SAMPLING_KEYS)
+        ):
             # Reasoning models reject sampling/length parameters; retry with defaults.
             body = {key: value for key, value in body.items() if key not in SAMPLING_KEYS}
             response = await client.post(_endpoint(provider, base_url), headers=headers, json=body)
@@ -140,45 +169,87 @@ async def complete(client: httpx.AsyncClient, *, provider: str, base_url: str, m
             detail = (error.get("message") if isinstance(error, dict) else str(error or ""))[:200]
         except ValueError:
             pass
-        raise StrategyAIError(f"大模型服务返回 HTTP {response.status_code}{'：' + detail if detail else ''}")
+        raise StrategyAIError(
+            f"大模型服务返回 HTTP {response.status_code}{'：' + detail if detail else ''}"
+        )
     data = response.json()
     if provider == "anthropic":
-        return "".join(block.get("text", "") for block in data.get("content") or [] if block.get("type") == "text")
+        return "".join(
+            block.get("text", "")
+            for block in data.get("content") or []
+            if block.get("type") == "text"
+        )
     if provider == "openai_responses":
         if isinstance(data.get("output_text"), str):
             return data["output_text"]
-        return "".join(part.get("text", "") for item in data.get("output") or [] if item.get("type") == "message"
-                       for part in item.get("content") or [] if part.get("type") == "output_text")
+        return "".join(
+            part.get("text", "")
+            for item in data.get("output") or []
+            if item.get("type") == "message"
+            for part in item.get("content") or []
+            if part.get("type") == "output_text"
+        )
     return (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
 
 
-async def test_connection(*, provider: str, base_url: str, model: str, api_key: str,
-                          client: httpx.AsyncClient | None = None) -> str:
+async def test_connection(
+    *,
+    provider: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    client: httpx.AsyncClient | None = None,
+) -> str:
     owns_client = client is None
     client = client or httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10))
     try:
-        reply = await complete(client, provider=provider, base_url=base_url, model=model, api_key=api_key,
-                               messages=[{"role": "user", "content": "只回复：连接成功"}], max_tokens=20)
+        reply = await complete(
+            client,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            messages=[{"role": "user", "content": "只回复：连接成功"}],
+            max_tokens=20,
+        )
     finally:
         if owns_client:
             await client.aclose()
     return reply.strip()[:80] or "（模型返回空内容）"
 
 
-async def draft_strategy(text: str, *, base_url: str, model: str, api_key: str, provider: str = "openai",
-                         current: dict[str, Any] | None = None,
-                         client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+async def draft_strategy(
+    text: str,
+    *,
+    base_url: str,
+    model: str,
+    api_key: str,
+    provider: str = "openai",
+    current: dict[str, Any] | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
     request = f"用户需求：{text.strip()}"
     if current:
-        request += "\n请在下列现有策略基础上修改，未提到的部分保持不变：" + json.dumps(current, ensure_ascii=False)
-    messages = [{"role": "system", "content": system_prompt()}, {"role": "user", "content": request}]
+        request += "\n请在下列现有策略基础上修改，未提到的部分保持不变：" + json.dumps(
+            current, ensure_ascii=False
+        )
+    messages = [
+        {"role": "system", "content": system_prompt()},
+        {"role": "user", "content": request},
+    ]
     owns_client = client is None
     client = client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
     last_error = ""
     try:
         for _attempt in range(MAX_REPAIRS + 1):
-            content = await complete(client, provider=provider, base_url=base_url, model=model,
-                                     api_key=api_key, messages=messages)
+            content = await complete(
+                client,
+                provider=provider,
+                base_url=base_url,
+                model=model,
+                api_key=api_key,
+                messages=messages,
+            )
             try:
                 payload = _extract_json(content)
                 definition = RuleDefinition.model_validate(payload.get("definition") or payload)
@@ -186,16 +257,23 @@ async def draft_strategy(text: str, *, base_url: str, model: str, api_key: str, 
                     raise ValueError("不允许生成 paper_validation")
             except (ValueError, ValidationError) as exc:
                 last_error = str(exc)[:1500]
-                messages += [{"role": "assistant", "content": content},
-                             {"role": "user", "content": f"这个 JSON 校验失败，请修正后重新只输出 JSON：{last_error}"}]
+                messages += [
+                    {"role": "assistant", "content": content},
+                    {
+                        "role": "user",
+                        "content": f"这个 JSON 校验失败，请修正后重新只输出 JSON：{last_error}",
+                    },
+                ]
                 continue
             explanation = payload.get("explanation") or ""
             if isinstance(explanation, list):
                 explanation = "\n".join(str(item) for item in explanation)
-            return {"definition": definition.model_dump(mode="json"),
-                    "explanation": str(explanation),
-                    "assumptions": [str(item) for item in payload.get("assumptions") or []],
-                    "warnings": review_warnings(definition)}
+            return {
+                "definition": definition.model_dump(mode="json"),
+                "explanation": str(explanation),
+                "assumptions": [str(item) for item in payload.get("assumptions") or []],
+                "warnings": review_warnings(definition),
+            }
     finally:
         if owns_client:
             await client.aclose()

@@ -4,9 +4,8 @@ Revision ID: 0005_trade_safety
 Revises: 0004_multi_user
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0005_trade_safety"
 down_revision = "0004_multi_user"
@@ -42,9 +41,7 @@ def upgrade() -> None:
             sa.UniqueConstraint("user_id", "strategy_id", "symbol", name="uq_strategy_position"),
         )
         op.create_index("ix_strategy_positions_user_id", "strategy_positions", ["user_id"])
-        op.create_index(
-            "ix_strategy_positions_strategy_id", "strategy_positions", ["strategy_id"]
-        )
+        op.create_index("ix_strategy_positions_strategy_id", "strategy_positions", ["strategy_id"])
         op.create_index("ix_strategy_positions_symbol", "strategy_positions", ["symbol"])
 
 

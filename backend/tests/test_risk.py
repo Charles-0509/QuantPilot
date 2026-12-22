@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 import pytest
-
 from app.models import EngineState, RiskSettings
 from app.services.risk import RiskManager
 
@@ -77,8 +76,11 @@ def test_open_buy_orders_are_included_in_projected_exposure() -> None:
     assert decision.allowed is False
     assert "待成交 $2,000.00" in decision.reason
 
+
 @pytest.mark.parametrize("managed,allowed", [(950, True), (0, False), (949, False)])
-def test_risk_excludes_only_verified_cash_sweep_units_from_total_exposure_and_count(managed, allowed) -> None:
+def test_risk_excludes_only_verified_cash_sweep_units_from_total_exposure_and_count(
+    managed, allowed
+) -> None:
     settings = RiskSettings(
         id=1,
         max_symbol_pct=50,

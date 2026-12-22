@@ -12,8 +12,8 @@ from .auth_api import user_read
 from .dependencies import (
     AdminSession,
     DbSession,
-    require_admin as require_admin,
 )
+from .dependencies import require_admin as require_admin
 from .models import AuthUser
 from .schemas import AuthUserRead, UserCreateRequest, UserPasswordResetRequest, UserUpdateRequest
 from .services.auth import (
@@ -25,7 +25,6 @@ from .services.auth import (
 )
 from .services.runtime import UserRuntimeManager
 from .templates import seed_user_defaults
-
 
 router = APIRouter(prefix="/api/users", tags=["user management"])
 
@@ -46,7 +45,9 @@ def list_users(
     db: DbSession,
     _admin: AdminSession,
 ) -> list[AuthUserRead]:
-    return [user_read(user, db) for user in db.scalars(select(AuthUser).order_by(AuthUser.id)).all()]
+    return [
+        user_read(user, db) for user in db.scalars(select(AuthUser).order_by(AuthUser.id)).all()
+    ]
 
 
 @router.post("", response_model=AuthUserRead, status_code=201)
@@ -101,8 +102,10 @@ async def update_user(
                 payload.is_active is False or (payload.role is not None and payload.role != "admin")
             ):
                 raise HTTPException(status_code=409, detail="不能停用或降级当前登录的管理员")
-            removes_active_admin = user.role == "admin" and user.is_active and (
-                payload.is_active is False or payload.role == "user"
+            removes_active_admin = (
+                user.role == "admin"
+                and user.is_active
+                and (payload.is_active is False or payload.role == "user")
             )
             if removes_active_admin and active_admin_count(db) <= 1:
                 raise HTTPException(status_code=409, detail="系统必须保留至少一个启用的管理员")

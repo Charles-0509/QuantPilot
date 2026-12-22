@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app.api import get_backtest_bars
 from app.database import Base
 from app.models import BacktestArtifact, BacktestRun
 from app.schemas import BacktestRequest
 from app.services.backtest_artifacts import pack_experiment
 from app.templates import TEMPLATES
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def _sample_frame(start_price: float = 100.0, periods: int = 12) -> pd.DataFrame:
@@ -50,7 +49,11 @@ def test_get_backtest_bars_returns_frozen_ohlcv_for_authorized_user(tmp_path) ->
         start=datetime(2025, 2, 1, tzinfo=UTC),
         end=datetime(2025, 2, 15, tzinfo=UTC),
     )
-    frames = {"GOOGL": _sample_frame(170.0), "AAPL": _sample_frame(220.0), "SPY": _sample_frame(500.0)}
+    frames = {
+        "GOOGL": _sample_frame(170.0),
+        "AAPL": _sample_frame(220.0),
+        "SPY": _sample_frame(500.0),
+    }
     artifact_bytes, metadata = pack_experiment(
         definition,
         payload.model_dump(mode="json"),
@@ -61,7 +64,15 @@ def test_get_backtest_bars_returns_frozen_ohlcv_for_authorized_user(tmp_path) ->
     )
 
     with sessions() as db:
-        db.add(BacktestRun(id="run-1", user_id=1, strategy_id="strategy-1", status="completed", parameters=metadata))
+        db.add(
+            BacktestRun(
+                id="run-1",
+                user_id=1,
+                strategy_id="strategy-1",
+                status="completed",
+                parameters=metadata,
+            )
+        )
         db.add(BacktestArtifact(run_id="run-1", content=artifact_bytes))
         db.commit()
 
@@ -107,9 +118,25 @@ def test_get_backtest_bars_returns_404_for_unauthorized_missing_or_legacy_runs(t
     )
 
     with sessions() as db:
-        db.add(BacktestRun(id="run-with-artifact", user_id=1, strategy_id="strategy-1", status="completed", parameters=metadata))
+        db.add(
+            BacktestRun(
+                id="run-with-artifact",
+                user_id=1,
+                strategy_id="strategy-1",
+                status="completed",
+                parameters=metadata,
+            )
+        )
         db.add(BacktestArtifact(run_id="run-with-artifact", content=artifact_bytes))
-        db.add(BacktestRun(id="legacy-run", user_id=1, strategy_id="strategy-1", status="completed", parameters={}))
+        db.add(
+            BacktestRun(
+                id="legacy-run",
+                user_id=1,
+                strategy_id="strategy-1",
+                status="completed",
+                parameters={},
+            )
+        )
         db.commit()
 
         # Unauthorized user

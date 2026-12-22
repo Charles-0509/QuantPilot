@@ -10,13 +10,13 @@ import pandas as pd
 
 from app.schemas import PriceGuard, RuleDefinition
 
-from .indicators import atr, ensure_frame
 from .entry_decision import (
     EntryBook,
     EntryLimits,
     decide_entry,
     entry_eligibility,
 )
+from .indicators import atr, ensure_frame
 from .rules import evaluate_tree, required_history
 
 
@@ -98,7 +98,9 @@ IntrabarResolver = Callable[[str, pd.Timestamp, pd.Timestamp], "pd.DataFrame | N
 MAX_CHART_POINTS = 1200
 
 
-def _price_guard(entry_price: float, guard: PriceGuard | None, atr_value: float | None, side: str) -> float | None:
+def _price_guard(
+    entry_price: float, guard: PriceGuard | None, atr_value: float | None, side: str
+) -> float | None:
     if guard is None:
         return None
     if guard.mode == "percent":
@@ -191,10 +193,10 @@ def run_backtest(
     loss_limit = limits.get("max_daily_loss_pct")
     drawdown_limit = limits.get("max_intraday_drawdown_pct")
     entry_limits = EntryLimits(
-        global_symbol_pct=limits.get('max_symbol_pct') or 100,
+        global_symbol_pct=limits.get("max_symbol_pct") or 100,
         strategy_symbol_pct=definition.risk.max_symbol_pct,
-        total_exposure_pct=limits.get('max_total_exposure_pct') or 100,
-        max_positions=min(definition.risk.max_positions, limits.get('max_positions') or 30),
+        total_exposure_pct=limits.get("max_total_exposure_pct") or 100,
+        max_positions=min(definition.risk.max_positions, limits.get("max_positions") or 30),
     )
     allocation = definition.position.allocation
     bar_delta = TIMEFRAME_DELTA[definition.timeframe]
@@ -208,8 +210,11 @@ def run_backtest(
         raw_signals[symbol] = (entry, exit_)
         raw_protection_atr[symbol] = {
             name: atr(frame, guard.atr_period)
-            for name, guard in [('stop', definition.order.stop_loss), ('take', definition.order.take_profit)]
-            if guard is not None and guard.mode == 'atr'
+            for name, guard in [
+                ("stop", definition.order.stop_loss),
+                ("take", definition.order.take_profit),
+            ]
+            if guard is not None and guard.mode == "atr"
         }
 
     if not frames:
@@ -223,20 +228,21 @@ def run_backtest(
     if start is not None:
         timeline = timeline[timeline >= pd.Timestamp(start)]
     if timeline.empty:
-        raise ValueError('回测区间没有K线数据')
+        raise ValueError("回测区间没有K线数据")
 
     # Precompute timeline metadata once before the bar loop.
     allowed_weekdays = frozenset(definition.schedule.weekdays)
     if isinstance(timeline, pd.DatetimeIndex):
-        ny_timeline = timeline.tz_convert("America/New_York") if timeline.tz is not None else timeline
+        ny_timeline = (
+            timeline.tz_convert("America/New_York") if timeline.tz is not None else timeline
+        )
         session_dates = ny_timeline.date.tolist()
         weekday_allowed = [int(w) in allowed_weekdays for w in ny_timeline.weekday]
         timestamps = timeline.tolist()
     else:
         timestamps = [pd.Timestamp(ts) for ts in timeline]
         session_dates = [
-            (ts.tz_convert("America/New_York") if ts.tzinfo else ts).date()
-            for ts in timestamps
+            (ts.tz_convert("America/New_York") if ts.tzinfo else ts).date() for ts in timestamps
         ]
         weekday_allowed = [d.weekday() in allowed_weekdays for d in session_dates]
     timestamp_isos = [ts.isoformat() for ts in timestamps]
@@ -302,8 +308,9 @@ def run_backtest(
             halted = True
             return True
         day_high_equity = max(day_high_equity, equity)
-        if ((loss_limit is not None and (1 - equity / day_start_equity) * 100 >= loss_limit)
-            or (drawdown_limit is not None and (1 - equity / day_high_equity) * 100 >= drawdown_limit)):
+        if (loss_limit is not None and (1 - equity / day_start_equity) * 100 >= loss_limit) or (
+            drawdown_limit is not None and (1 - equity / day_high_equity) * 100 >= drawdown_limit
+        ):
             halted = True
         return halted
 
@@ -315,8 +322,10 @@ def run_backtest(
         return value
 
     def gross_exposure() -> float:
-        return sum(position.qty * mark_prices.get(symbol, position.average_price)
-                   for symbol, position in positions.items())
+        return sum(
+            position.qty * mark_prices.get(symbol, position.average_price)
+            for symbol, position in positions.items()
+        )
 
     def record(event: dict[str, Any]) -> dict[str, Any]:
         event["data_feed"] = symbol_data[event["symbol"]].data_feed
@@ -339,7 +348,11 @@ def run_backtest(
             # Buy to cover at a worse (higher) price; proceeds were credited at entry.
             exit_price = price * (1 + slippage)
             cash -= position.qty * exit_price + commission
-            pnl = position.qty * (position.average_price - exit_price) - position.entry_fees - commission
+            pnl = (
+                position.qty * (position.average_price - exit_price)
+                - position.entry_fees
+                - commission
+            )
             return_pct = (1 - exit_price / position.average_price) * 100
         else:
             exit_price = price * (1 - slippage)
@@ -414,21 +427,31 @@ def run_backtest(
                         timestamp_iso=timestamp_iso,
                     )
                     if action.event is not None:
-                        action.event.update(status="filled", fill_time=timestamp_iso,
-                                            fill_price=trades[-1]["exit_price"], qty=trades[-1]["qty"],
-                                            approved_qty=trades[-1]["qty"], fees=commission)
+                        action.event.update(
+                            status="filled",
+                            fill_time=timestamp_iso,
+                            fill_price=trades[-1]["exit_price"],
+                            qty=trades[-1]["qty"],
+                            approved_qty=trades[-1]["qty"],
+                            fees=commission,
+                        )
                 elif action.event is not None:
                     action.event.update(status="cancelled", reason="持仓已被保护单平仓")
                 pending.pop(symbol, None)
             if entries:
                 if allocation == "score":
                     entries.sort(key=lambda item: (-item[1].score, item[0]))
-                ready = [item for item in entries
-                         if item[0] in active_bars and timestamp > item[1].created_at]
+                ready = [
+                    item
+                    for item in entries
+                    if item[0] in active_bars and timestamp > item[1].created_at
+                ]
                 budget_cap = None
                 if allocation == "budget_split" and ready:
                     equity_now = current_equity()
-                    available = (max(0, equity_now - gross_exposure()) if short else max(0, cash)) - commission * len(ready)
+                    available = (
+                        max(0, equity_now - gross_exposure()) if short else max(0, cash)
+                    ) - commission * len(ready)
                     budget_cap = max(0.0, available) / len(ready)
                 for rank, (symbol, action) in enumerate(entries, start=1):
                     bar_idx = active_bars.get(symbol)
@@ -437,7 +460,10 @@ def run_backtest(
                     event = action.event if action.event is not None else {}
                     event["priority_rank"] = rank
                     if halted or not is_trading_weekday:
-                        event.update(status="cancelled", reason="熔断后撤销未成交入场" if halted else "非交易日")
+                        event.update(
+                            status="cancelled",
+                            reason="熔断后撤销未成交入场" if halted else "非交易日",
+                        )
                         pending.pop(symbol, None)
                         continue
                     if symbol in positions and not allow_pyramiding:
@@ -448,8 +474,11 @@ def run_backtest(
                     bar_open = float(data.open[bar_idx])
                     intrabar_fill = False
                     if action.limit_price is not None:
-                        if (is_day_tif and action.session_date is not None
-                            and session_date != action.session_date):
+                        if (
+                            is_day_tif
+                            and action.session_date is not None
+                            and session_date != action.session_date
+                        ):
                             event.update(status="expired", reason="当日限价单未成交，已到期")
                             pending.pop(symbol, None)
                             continue
@@ -469,16 +498,35 @@ def run_backtest(
                         raw_fill = bar_open
                     fill = raw_fill * (1 - slippage if short else 1 + slippage)
                     if action.limit_price is not None:
-                        fill = max(fill, action.limit_price) if short else min(fill, action.limit_price)
+                        fill = (
+                            max(fill, action.limit_price)
+                            if short
+                            else min(fill, action.limit_price)
+                        )
                     equity = current_equity()
-                    stop = _price_guard(fill, definition.order.stop_loss, action.stop_atr, "take" if short else "stop")
-                    take = _price_guard(fill, definition.order.take_profit, action.take_atr, "stop" if short else "take")
-                    if (definition.order.stop_loss and (stop is None or stop <= 0)) or (definition.order.take_profit and (take is None or take <= 0)):
+                    stop = _price_guard(
+                        fill,
+                        definition.order.stop_loss,
+                        action.stop_atr,
+                        "take" if short else "stop",
+                    )
+                    take = _price_guard(
+                        fill,
+                        definition.order.take_profit,
+                        action.take_atr,
+                        "stop" if short else "take",
+                    )
+                    if (definition.order.stop_loss and (stop is None or stop <= 0)) or (
+                        definition.order.take_profit and (take is None or take <= 0)
+                    ):
                         event.update(status="rejected", reason="保护价无效")
                         pending.pop(symbol, None)
                         continue
-                    buying_power = (max(0, equity - gross_exposure() - commission) if short
-                                    else max(0, cash - commission))
+                    buying_power = (
+                        max(0, equity - gross_exposure() - commission)
+                        if short
+                        else max(0, cash - commission)
+                    )
                     book = EntryBook(
                         equity=equity,
                         buying_power=buying_power,
@@ -486,8 +534,16 @@ def run_backtest(
                         total_exposure=gross_exposure(),
                         active_symbols=frozenset(positions),
                     )
-                    decision = decide_entry(definition, symbol=symbol, price=fill, stop=stop, book=book,
-                                            limits=entry_limits, fractionable=fractionable, budget_cap=budget_cap)
+                    decision = decide_entry(
+                        definition,
+                        symbol=symbol,
+                        price=fill,
+                        stop=stop,
+                        book=book,
+                        limits=entry_limits,
+                        fractionable=fractionable,
+                        budget_cap=budget_cap,
+                    )
                     event.update(decision.as_payload())
                     event.update(equity=equity, stop_price=stop, take_price=take)
                     if not decision.allowed:
@@ -496,8 +552,13 @@ def run_backtest(
                         continue
                     qty = decision.approved_qty
                     cash += (qty * fill - commission) if short else -(qty * fill + commission)
-                    event.update(status="filled", fill_time=timestamp_iso, fill_price=round(fill, 4),
-                                 qty=round(qty, 6), fees=commission)
+                    event.update(
+                        status="filled",
+                        fill_time=timestamp_iso,
+                        fill_price=round(fill, 4),
+                        qty=round(qty, 6),
+                        fees=commission,
+                    )
                     if symbol in positions:
                         old = positions[symbol]
                         total_qty = old.qty + qty
@@ -559,7 +620,11 @@ def run_backtest(
                     take_fill = min(open_, position.take_price) if take_hit else None
                     stop_label = "止损"
                 else:
-                    candidates = [value for value in [position.stop_price, trailing_price] if value is not None]
+                    candidates = [
+                        value
+                        for value in [position.stop_price, trailing_price]
+                        if value is not None
+                    ]
                     stop_level = max(candidates) if candidates else None
                     stop_hit = stop_level is not None and low <= stop_level
                     take_hit = position.take_price is not None and high >= position.take_price
@@ -573,25 +638,42 @@ def run_backtest(
                 gap_stop = stop_hit and stop_fill == open_
                 gap_take = take_hit and take_fill == open_ and not entry_bar_fill
                 ambiguous = (not gap_stop and not gap_take) and (
-                    (stop_hit and take_hit) or (entry_bar_fill and take_hit))
+                    (stop_hit and take_hit) or (entry_bar_fill and take_hit)
+                )
                 outcome = "stop" if stop_hit else ("take" if take_hit else "none")
                 tag = None
                 if ambiguous:
                     intrabar_stats["ambiguous"] += 1
-                    window = {"symbol": symbol, "start": timestamp_iso,
-                              "end": (timestamp + bar_delta).isoformat()}
+                    window = {
+                        "symbol": symbol,
+                        "start": timestamp_iso,
+                        "end": (timestamp + bar_delta).isoformat(),
+                    }
                     resolved = None
-                    if intrabar_resolver is not None and intrabar_stats["resolved"] < MAX_INTRABAR_RESOLUTIONS:
+                    if (
+                        intrabar_resolver is not None
+                        and intrabar_stats["resolved"] < MAX_INTRABAR_RESOLUTIONS
+                    ):
                         fine = intrabar_resolver(symbol, timestamp, timestamp + bar_delta)
-                        if (fine is not None and not fine.empty
-                                and math.isclose(float(fine["high"].max()), high, abs_tol=1e-6)
-                                and math.isclose(float(fine["low"].min()), low, abs_tol=1e-6)
-                                and math.isclose(float(fine["open"].iloc[0]), open_, abs_tol=1e-6)
-                                and math.isclose(float(fine["close"].iloc[-1]), float(data.close[bar_idx]), abs_tol=1e-6)):
+                        if (
+                            fine is not None
+                            and not fine.empty
+                            and math.isclose(float(fine["high"].max()), high, abs_tol=1e-6)
+                            and math.isclose(float(fine["low"].min()), low, abs_tol=1e-6)
+                            and math.isclose(float(fine["open"].iloc[0]), open_, abs_tol=1e-6)
+                            and math.isclose(
+                                float(fine["close"].iloc[-1]),
+                                float(data.close[bar_idx]),
+                                abs_tol=1e-6,
+                            )
+                        ):
                             resolved = resolve_intrabar(
-                                fine, short=position.short, stop=stop_level if stop_hit else None,
+                                fine,
+                                short=position.short,
+                                stop=stop_level if stop_hit else None,
                                 take=position.take_price if take_hit else None,
-                                entry_limit=position.entry_limit if entry_bar_fill else None)
+                                entry_limit=position.entry_limit if entry_bar_fill else None,
+                            )
                     if resolved is not None:
                         intrabar_stats["resolved"] += 1
                         outcome, tag = resolved, "resolved"
@@ -646,9 +728,15 @@ def run_backtest(
                 has_position = symbol in positions
                 if has_position and bool(data.exit[bar_idx]):
                     bar_close = float(data.close[bar_idx])
-                    event = record({"symbol": symbol, "signal_time": timestamp_iso,
-                                    "action": "cover" if short else "sell",
-                                    "signal_price": round(bar_close, 4), "status": "pending"})
+                    event = record(
+                        {
+                            "symbol": symbol,
+                            "signal_time": timestamp_iso,
+                            "action": "cover" if short else "sell",
+                            "signal_price": round(bar_close, 4),
+                            "status": "pending",
+                        }
+                    )
                     pending[symbol] = PendingAction(symbol, "exit", timestamp, event=event)
                     continue
                 if not bool(data.entry[bar_idx]):
@@ -656,7 +744,8 @@ def run_backtest(
                 fill_bar_idx = last_entry_fill.get(symbol)
                 bars_since = None if fill_bar_idx is None else bar_idx - fill_bar_idx
                 blocked = entry_eligibility(
-                    definition, has_position=has_position,
+                    definition,
+                    has_position=has_position,
                     entries=positions[symbol].additions if has_position else 0,
                     bars_since=bars_since,
                 )
@@ -679,12 +768,23 @@ def run_backtest(
                 else:
                     base = float(data.close[bar_idx - score_lookback])
                     score = bar_close / base - 1 if base > 0 else 0.0
-                event = record({"symbol": symbol, "signal_time": timestamp_iso,
-                                "action": "short" if short else "buy",
-                                "signal_price": round(bar_close, 4), "status": "pending",
-                                **({"limit_price": round(limit, 4)} if limit is not None else {})})
+                event = record(
+                    {
+                        "symbol": symbol,
+                        "signal_time": timestamp_iso,
+                        "action": "short" if short else "buy",
+                        "signal_price": round(bar_close, 4),
+                        "status": "pending",
+                        **({"limit_price": round(limit, 4)} if limit is not None else {}),
+                    }
+                )
                 pending[symbol] = PendingAction(
-                    symbol, 'entry', timestamp, limit, stop_atr_val, take_atr_val,
+                    symbol,
+                    "entry",
+                    timestamp,
+                    limit,
+                    stop_atr_val,
+                    take_atr_val,
                     pending_session_date,
                     score=score,
                     event=event,
@@ -715,7 +815,9 @@ def run_backtest(
     for action in pending.values():
         if action.event is not None and action.event.get("status") == "pending":
             action.event.update(status="unfilled", reason="回测结束时仍未执行")
-    metrics = calculate_metrics(equity_points, trades, initial_cash, exposure_points, definition.timeframe)
+    metrics = calculate_metrics(
+        equity_points, trades, initial_cash, exposure_points, definition.timeframe
+    )
     if metrics:
         metrics["intrabar_ambiguous"] = intrabar_stats["ambiguous"]
         metrics["intrabar_resolved"] = intrabar_stats["resolved"]
@@ -730,14 +832,20 @@ def run_backtest(
     )
     sample_indices = curve_sample_indices(equity_points, MAX_CHART_POINTS)
     sampled_equity = [equity_points[index] for index in sample_indices]
-    sampled_benchmark = [benchmark_curve[index] for index in sample_indices] if benchmark_curve else []
+    sampled_benchmark = (
+        [benchmark_curve[index] for index in sample_indices] if benchmark_curve else []
+    )
     # Never infer annual returns from the year a position happens to be sold,
     # or from a downsampled chart that might skip the last session of a year.
     year_marks = {}
     for index, point in enumerate(equity_points):
         year_marks[int(point["timestamp"][:4])] = (
-            point["equity"], benchmark_curve[index]["equity"] if benchmark_curve else None)
-    return BacktestResult(metrics, sampled_equity, sampled_benchmark, trades, decisions, intrabar_windows, year_marks)
+            point["equity"],
+            benchmark_curve[index]["equity"] if benchmark_curve else None,
+        )
+    return BacktestResult(
+        metrics, sampled_equity, sampled_benchmark, trades, decisions, intrabar_windows, year_marks
+    )
 
 
 def periods_per_year(timeframe: str) -> int:
@@ -763,13 +871,27 @@ def calculate_metrics(
     returns = equity.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
     annual_periods = periods_per_year(timeframe)
     total_return = equity.iloc[-1] / initial_cash - 1
-    years = max((pd.Timestamp(equity_curve[-1]['timestamp']) - pd.Timestamp(equity_curve[0]['timestamp'])).total_seconds() / (365.25 * 86400), 1 / 365.25)
+    years = max(
+        (
+            pd.Timestamp(equity_curve[-1]["timestamp"]) - pd.Timestamp(equity_curve[0]["timestamp"])
+        ).total_seconds()
+        / (365.25 * 86400),
+        1 / 365.25,
+    )
     try:
-        cagr = math.expm1(math.log(equity.iloc[-1] / initial_cash) / years) if equity.iloc[-1] > 0 else -1
+        cagr = (
+            math.expm1(math.log(equity.iloc[-1] / initial_cash) / years)
+            if equity.iloc[-1] > 0
+            else -1
+        )
     except OverflowError:
         cagr = None
     volatility = returns.std(ddof=0) * math.sqrt(annual_periods) if len(returns) else 0
-    sharpe = returns.mean() / returns.std(ddof=0) * math.sqrt(annual_periods) if returns.std(ddof=0) > 0 else None
+    sharpe = (
+        returns.mean() / returns.std(ddof=0) * math.sqrt(annual_periods)
+        if returns.std(ddof=0) > 0
+        else None
+    )
     # Zero minimum acceptable return; include all periods in downside deviation.
     downside = math.sqrt(float((returns.clip(upper=0) ** 2).mean()))
     sortino = returns.mean() / downside * math.sqrt(annual_periods) if downside > 0 else None
@@ -795,11 +917,15 @@ def calculate_metrics(
         "payoff_ratio": payoff,
         "profit_factor": profit_factor,
         "trade_count": len(trades),
-        "average_bars_held": round(float(np.mean([t["bars_held"] for t in trades])), 2) if trades else 0,
+        "average_bars_held": round(float(np.mean([t["bars_held"] for t in trades])), 2)
+        if trades
+        else 0,
         "exposure_pct": round(float(np.mean(exposure)) * 100, 2) if exposure else 0,
     }
-    return {key: round(float(value), 3) if value is not None and math.isfinite(value) else None
-            for key, value in metrics.items()}
+    return {
+        key: round(float(value), 3) if value is not None and math.isfinite(value) else None
+        for key, value in metrics.items()
+    }
 
 
 def curve_sample_indices(
@@ -834,12 +960,12 @@ def build_benchmark_curve(
     frame = ensure_frame(frame)
     if frame.empty:
         return []
-    prices = frame['close'].astype(float)
+    prices = frame["close"].astype(float)
     if timestamps is not None:
         target = pd.DatetimeIndex(timestamps)
-        prices = prices.reindex(target, method='ffill')
+        prices = prices.reindex(target, method="ffill")
         if prices.isna().any():
-            raise ValueError('基准在回测起始时点缺少价格，不能用未来价格回填')
+            raise ValueError("基准在回测起始时点缺少价格，不能用未来价格回填")
     normalized = prices / float(prices.iloc[0]) * initial_cash
     return [
         {"timestamp": index.isoformat(), "equity": round(float(value), 2)}

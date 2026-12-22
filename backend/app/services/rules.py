@@ -70,8 +70,7 @@ def _evaluate_node(
         result = pd.Series(False, index=frame.index, dtype=bool)
     else:
         children = [
-            _evaluate_node(frame, child, cache, labels)
-            for child in normalized_node.children
+            _evaluate_node(frame, child, cache, labels) for child in normalized_node.children
         ]
         result = children[0].copy()
         for child in children[1:]:
@@ -132,6 +131,7 @@ def required_history(definition: RuleDefinition) -> int:
         if guard is not None and guard.mode == "atr":
             required = max(required, guard.atr_period)
     return required
+
 
 def operand_required_history(operand: Any) -> int:
     offset = max(0, int(operand.offset or 0))

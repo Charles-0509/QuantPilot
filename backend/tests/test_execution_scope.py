@@ -3,9 +3,6 @@
 import asyncio
 
 import pandas as pd
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import EngineState, OrderRecord, RiskAction, Signal, Strategy, StrategyPosition
@@ -14,17 +11,43 @@ from app.services import engine as engine_module
 from app.services import execution_scope
 from app.services.backtest import run_backtest
 from app.services.engine import TradingEngine
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
-def bracket(order_id: str, client_id: str, symbol: str, qty: float, filled: float, status: str) -> dict:
+def bracket(
+    order_id: str, client_id: str, symbol: str, qty: float, filled: float, status: str
+) -> dict:
     return {
-        "id": order_id, "client_order_id": client_id, "symbol": symbol, "side": "buy", "type": "market",
-        "qty": str(qty), "filled_qty": str(filled), "status": status,
+        "id": order_id,
+        "client_order_id": client_id,
+        "symbol": symbol,
+        "side": "buy",
+        "type": "market",
+        "qty": str(qty),
+        "filled_qty": str(filled),
+        "status": status,
         "legs": [
-            {"id": f"{order_id}-tp", "client_order_id": f"{order_id}-tp-x", "symbol": symbol, "side": "sell",
-             "type": "limit", "qty": str(qty), "filled_qty": "0", "status": "new" if status == "filled" else "held"},
-            {"id": f"{order_id}-sl", "client_order_id": f"{order_id}-sl-x", "symbol": symbol, "side": "sell",
-             "type": "stop", "qty": str(qty), "filled_qty": "0", "status": "new" if status == "filled" else "held"},
+            {
+                "id": f"{order_id}-tp",
+                "client_order_id": f"{order_id}-tp-x",
+                "symbol": symbol,
+                "side": "sell",
+                "type": "limit",
+                "qty": str(qty),
+                "filled_qty": "0",
+                "status": "new" if status == "filled" else "held",
+            },
+            {
+                "id": f"{order_id}-sl",
+                "client_order_id": f"{order_id}-sl-x",
+                "symbol": symbol,
+                "side": "sell",
+                "type": "stop",
+                "qty": str(qty),
+                "filled_qty": "0",
+                "status": "new" if status == "filled" else "held",
+            },
         ],
     }
 
@@ -36,8 +59,16 @@ class Broker:
     def __init__(self) -> None:
         self.orders = [
             # Manual GTC limit order of the user.
-            {"id": "manual-1", "client_order_id": "my-own-order", "symbol": "AAPL", "side": "buy",
-             "type": "limit", "qty": "3", "filled_qty": "0", "status": "new"},
+            {
+                "id": "manual-1",
+                "client_order_id": "my-own-order",
+                "symbol": "AAPL",
+                "side": "buy",
+                "type": "limit",
+                "qty": "3",
+                "filled_qty": "0",
+                "status": "new",
+            },
             # Filled strategy entry: its stop/take legs protect 10 SPY.
             bracket("held-1", "qp-b-held", "SPY", 10, 10, "filled"),
             # Unfilled strategy entry waiting at the broker.
@@ -54,17 +85,24 @@ class Broker:
     def _open(self) -> list[dict]:
         def live(order: dict) -> bool:
             return order["status"] not in {"filled", "canceled"} or any(
-                leg["status"] not in {"filled", "canceled"} for leg in order.get("legs", []))
+                leg["status"] not in {"filled", "canceled"} for leg in order.get("legs", [])
+            )
+
         return [order for order in self.orders if live(order)]
 
     def get_open_orders_fresh(self) -> list[dict]:
-        return [dict(order, legs=[dict(leg) for leg in order.get("legs", [])]) for order in self._open()]
+        return [
+            dict(order, legs=[dict(leg) for leg in order.get("legs", [])]) for order in self._open()
+        ]
 
     def get_orders(self, status: str = "all") -> list[dict]:
         return self.get_open_orders_fresh()
 
     def get_order_by_id(self, order_id: str):
-        return next((row for row in TradingEngine._flatten_orders(self.orders) if row["id"] == order_id), None)
+        return next(
+            (row for row in TradingEngine._flatten_orders(self.orders) if row["id"] == order_id),
+            None,
+        )
 
     def get_positions_fresh(self) -> list[dict]:
         return [dict(item) for item in self.positions]
@@ -102,32 +140,86 @@ def setup(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(engine_module.websocket_manager, "broadcast", no_broadcast)
-    definition = {"name": "S", "symbols": ["SPY", "QQQ"], "entry": {"children": []}, "exit": {"children": []},
-                  "order": {"stop_loss": {"value": 2}, "take_profit": {"value": 4}}}
+    definition = {
+        "name": "S",
+        "symbols": ["SPY", "QQQ"],
+        "entry": {"children": []},
+        "exit": {"children": []},
+        "order": {"stop_loss": {"value": 2}, "take_profit": {"value": 4}},
+    }
     with sessions() as db:
         db.add(EngineState(user_id=1, status="running", reason="test"))
         db.add(Strategy(id="s1", owner_user_id=1, name="S", definition=definition, enabled=True))
         for sid, symbol in (("sig-held", "SPY"), ("sig-pending", "QQQ")):
-            db.add(Signal(id=sid, user_id=1, unique_key=sid, strategy_id="s1", symbol=symbol,
-                          bar_timestamp=pd.Timestamp("2026-11-20T15:00Z").to_pydatetime(), action="buy",
-                          price=100, status="submitted"))
-        db.add(OrderRecord(id="held-1", user_id=1, client_order_id="qp-b-held", strategy_id="s1",
-                           signal_id="sig-held", symbol="SPY", side="buy", order_type="market", qty=10,
-                           status="filled", filled_qty=10))
+            db.add(
+                Signal(
+                    id=sid,
+                    user_id=1,
+                    unique_key=sid,
+                    strategy_id="s1",
+                    symbol=symbol,
+                    bar_timestamp=pd.Timestamp("2026-11-20T15:00Z").to_pydatetime(),
+                    action="buy",
+                    price=100,
+                    status="submitted",
+                )
+            )
+        db.add(
+            OrderRecord(
+                id="held-1",
+                user_id=1,
+                client_order_id="qp-b-held",
+                strategy_id="s1",
+                signal_id="sig-held",
+                symbol="SPY",
+                side="buy",
+                order_type="market",
+                qty=10,
+                status="filled",
+                filled_qty=10,
+            )
+        )
         for leg in ("held-1-tp", "held-1-sl"):
-            db.add(OrderRecord(id=leg, user_id=1, client_order_id=f"leg-{leg}", strategy_id="s1",
-                               signal_id="sig-held", symbol="SPY", side="sell", order_type="stop" if leg.endswith("sl") else "limit",
-                               qty=10, status="new", filled_qty=0, raw={"parent_order_id": "held-1"}))
-        db.add(OrderRecord(id="pending-1", user_id=1, client_order_id="qp-b-pending", strategy_id="s1",
-                           signal_id="sig-pending", symbol="QQQ", side="buy", order_type="market", qty=5,
-                           status="new", filled_qty=0))
+            db.add(
+                OrderRecord(
+                    id=leg,
+                    user_id=1,
+                    client_order_id=f"leg-{leg}",
+                    strategy_id="s1",
+                    signal_id="sig-held",
+                    symbol="SPY",
+                    side="sell",
+                    order_type="stop" if leg.endswith("sl") else "limit",
+                    qty=10,
+                    status="new",
+                    filled_qty=0,
+                    raw={"parent_order_id": "held-1"},
+                )
+            )
+        db.add(
+            OrderRecord(
+                id="pending-1",
+                user_id=1,
+                client_order_id="qp-b-pending",
+                strategy_id="s1",
+                signal_id="sig-pending",
+                symbol="QQQ",
+                side="buy",
+                order_type="market",
+                qty=5,
+                status="new",
+                filled_qty=0,
+            )
+        )
         db.add(StrategyPosition(user_id=1, strategy_id="s1", symbol="SPY", qty=10, entry_count=1))
         db.commit()
     return sessions
 
 
 def make_engine(tmp_path, broker) -> TradingEngine:
-    return TradingEngine(Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), broker, user_id=1)
+    return TradingEngine(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), broker, user_id=1
+    )
 
 
 def test_circuit_breaker_cancels_only_unfilled_strategy_entries(tmp_path, monkeypatch) -> None:
@@ -150,8 +242,15 @@ def test_circuit_breaker_cancels_only_unfilled_strategy_entries(tmp_path, monkey
     kept = {item["order_id"]: item["role"] for item in action.details["kept"]}
     assert kept == {"manual-1": "manual", "held-1-tp": "protective", "held-1-sl": "protective"}
     assert action.details["protection"] == [
-        {"strategy_id": "s1", "symbol": "SPY", "owned_qty": 10.0, "protected_qty": 10.0,
-         "status": "protected", "broker_qty": 10.0}]
+        {
+            "strategy_id": "s1",
+            "symbol": "SPY",
+            "owned_qty": 10.0,
+            "protected_qty": 10.0,
+            "status": "protected",
+            "broker_qty": 10.0,
+        }
+    ]
     assert broker.submits == 0
 
 
@@ -180,6 +279,7 @@ def test_lost_cancel_and_restart_settle_without_new_orders(tmp_path, monkeypatch
         if order_id == "pending-1":
             for leg in broker.orders[2]["legs"]:
                 leg.update(status="new", qty="2")
+
     broker.cancel_order = settle
     restarted = make_engine(tmp_path, broker)
     asyncio.run(restarted.recheck_risk_actions())
@@ -198,7 +298,7 @@ def test_lost_cancel_and_restart_settle_without_new_orders(tmp_path, monkeypatch
 
 
 def test_recheck_never_touches_entries_created_after_the_action(tmp_path, monkeypatch) -> None:
-    sessions = setup(tmp_path, monkeypatch)
+    setup(tmp_path, monkeypatch)
     broker = Broker()
     broker.lose_cancels = 2
     engine = make_engine(tmp_path, broker)
@@ -209,7 +309,9 @@ def test_recheck_never_touches_entries_created_after_the_action(tmp_path, monkey
     assert "later-1" not in broker.cancel_calls
 
 
-def test_halt_survives_unavailable_initial_snapshot_and_only_retries_its_own_targets(tmp_path, monkeypatch):
+def test_halt_survives_unavailable_initial_snapshot_and_only_retries_its_own_targets(
+    tmp_path, monkeypatch
+):
     sessions = setup(tmp_path, monkeypatch)
     broker = Broker()
     original = broker.get_open_orders_fresh
@@ -256,12 +358,18 @@ def test_halt_plan_scopes() -> None:
     roles = {"p": "entry", "a": "entry", "e": "cash_entry"}
     entries = execution_scope.halt_plan(orders, roles)
     assert [item["order_id"] for item in entries["cancel"]] == ["a", "e"]
-    assert {item["order_id"]: item["role"] for item in entries["keep"]} == {"b": "exit", "c": "protective", "d": "manual"}
+    assert {item["order_id"]: item["role"] for item in entries["keep"]} == {
+        "b": "exit",
+        "c": "protective",
+        "d": "manual",
+    }
     account = execution_scope.halt_plan(orders, roles, scope="account")
     assert len(account["cancel"]) == 5
 
 
-def test_missing_cancel_response_cannot_settle_from_absence_or_touch_a_lookalike(tmp_path, monkeypatch):
+def test_missing_cancel_response_cannot_settle_from_absence_or_touch_a_lookalike(
+    tmp_path, monkeypatch
+):
     sessions = setup(tmp_path, monkeypatch)
     broker = Broker()
     broker.orders[0]["client_order_id"] = "qp-b-manual"
@@ -293,6 +401,7 @@ def test_entry_fills_during_halt_and_is_never_reported_as_cancelled(tmp_path, mo
         broker.orders[2].update(status="filled", filled_qty="5", legs=[])
         broker.positions.append({"symbol": "QQQ", "qty": "5"})
         raise TimeoutError()
+
     broker.cancel_order = fill
     engine = make_engine(tmp_path, broker)
     action_id = asyncio.run(engine.halt_new_risk("pause"))
@@ -312,21 +421,45 @@ def test_backtest_breaker_keeps_protection_like_the_engine() -> None:
     assert not execution_scope.cancel_on_halt(execution_scope.ROLE_EXIT)
     index = pd.date_range("2026-01-05 15:00", periods=40, freq="D", tz="UTC")
     close = [100.0] * 40
-    frame = pd.DataFrame({"open": close, "high": close, "low": close, "close": close, "volume": 1e6}, index=index)
-    frame.iloc[31, :4] = [90, 90, 88, 89]    # day 31 gaps down 10% at the open: the breaker trips
-    frame.iloc[32:, :4] = 89                 # while yesterday's entry signal is still pending
-    frame.iloc[35, :4] = [89, 89, 70, 72]    # later the stop placed before the breaker still fires
-    definition = RuleDefinition.model_validate({
-        "name": "B", "symbols": ["AAA"], "timeframe": "1Day", "warmup_bars": 30,
-        "entry": {"children": [{"type": "condition", "left": {"kind": "price", "field": "close"},
-                                "operator": ">", "right": {"kind": "number", "value": 0}}]},
-        "exit": {"children": []},
-        "position": {"mode": "percent_equity", "value": 50, "allow_pyramiding": True, "max_additions": 5},
-        "order": {"stop_loss": {"value": 25}, "take_profit": {"value": 50}},
-        "risk": {"max_symbol_pct": 100, "cooldown_bars": 0},
-    })
-    result = run_backtest(definition, {"AAA": frame}, slippage_bps=0,
-                          risk_settings={"max_daily_loss_pct": 3, "max_symbol_pct": 100})
+    frame = pd.DataFrame(
+        {"open": close, "high": close, "low": close, "close": close, "volume": 1e6}, index=index
+    )
+    frame.iloc[31, :4] = [90, 90, 88, 89]  # day 31 gaps down 10% at the open: the breaker trips
+    frame.iloc[32:, :4] = 89  # while yesterday's entry signal is still pending
+    frame.iloc[35, :4] = [89, 89, 70, 72]  # later the stop placed before the breaker still fires
+    definition = RuleDefinition.model_validate(
+        {
+            "name": "B",
+            "symbols": ["AAA"],
+            "timeframe": "1Day",
+            "warmup_bars": 30,
+            "entry": {
+                "children": [
+                    {
+                        "type": "condition",
+                        "left": {"kind": "price", "field": "close"},
+                        "operator": ">",
+                        "right": {"kind": "number", "value": 0},
+                    }
+                ]
+            },
+            "exit": {"children": []},
+            "position": {
+                "mode": "percent_equity",
+                "value": 50,
+                "allow_pyramiding": True,
+                "max_additions": 5,
+            },
+            "order": {"stop_loss": {"value": 25}, "take_profit": {"value": 50}},
+            "risk": {"max_symbol_pct": 100, "cooldown_bars": 0},
+        }
+    )
+    result = run_backtest(
+        definition,
+        {"AAA": frame},
+        slippage_bps=0,
+        risk_settings={"max_daily_loss_pct": 3, "max_symbol_pct": 100},
+    )
     # The stop installed before the breaker still closes the position afterwards.
     assert any(trade["reason"].startswith("止损") for trade in result.trades)
     assert any(event.get("reason") == "熔断后撤销未成交入场" for event in result.decisions)
@@ -335,8 +468,10 @@ def test_backtest_breaker_keeps_protection_like_the_engine() -> None:
 def test_halt_drill_verdict_matches_a_real_breaker_result(tmp_path, monkeypatch) -> None:
     import importlib.util
     from pathlib import Path
+
     spec = importlib.util.spec_from_file_location(
-        "halt_drill", Path(__file__).resolve().parents[2] / "scripts" / "halt-drill.py")
+        "halt_drill", Path(__file__).resolve().parents[2] / "scripts" / "halt-drill.py"
+    )
     drill = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(drill)
     sessions = setup(tmp_path, monkeypatch)
@@ -345,18 +480,25 @@ def test_halt_drill_verdict_matches_a_real_breaker_result(tmp_path, monkeypatch)
     with sessions() as db:
         action = db.get(RiskAction, action_id)
         details = {**action.details, "_status": action.status}
-    run = {"strategy_id": "s1", "symbol": "SPY", "protected_legs": ["held-1-tp", "held-1-sl"],
-           "orders": {"manual": {"order_id": "manual-1"}, "pending_entry": {"order_id": "pending-1"}}}
+    run = {
+        "strategy_id": "s1",
+        "symbol": "SPY",
+        "protected_legs": ["held-1-tp", "held-1-sl"],
+        "orders": {"manual": {"order_id": "manual-1"}, "pending_entry": {"order_id": "pending-1"}},
+    }
     flat = engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh())
     verdict = drill.verify(run, flat, details)
     assert verdict["passed"], verdict
     assert not drill.verify(run, flat, {**details, "cancelled": []})["passed"]
     assert not drill.verify(run, flat, {**details, "protection": []})["passed"]
     assert not drill.verify(run, flat, {**details, "unconfirmed": ["pending-1"]})["passed"]
-    assert not drill.verify(run, flat, {**details, "protection": [
-        {**details["protection"][0], "broker_qty": 0}]})["passed"]
+    assert not drill.verify(
+        run, flat, {**details, "protection": [{**details["protection"][0], "broker_qty": 0}]}
+    )["passed"]
     assert not drill.verify({**run, "protected_legs": ["held-1-tp"]}, flat, details)["passed"]
     # A breaker that also cancelled the protection must fail the drill.
     broker.cancel_order("held-1")
-    failed = drill.verify(run, engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh()), details)
+    failed = drill.verify(
+        run, engine_module.TradingEngine._flatten_orders(broker.get_open_orders_fresh()), details
+    )
     assert not failed["checks"]["protective_legs_kept"] and not failed["passed"]

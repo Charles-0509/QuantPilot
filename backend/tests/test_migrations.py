@@ -7,7 +7,6 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -50,7 +49,10 @@ def test_auth_migration_handles_fresh_and_existing_sqlite(tmp_path: Path) -> Non
     )
     with upgraded.connect() as connection:
         assert connection.scalar(text("SELECT value FROM preserved_records")) == "keep-me"
-        assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0017_composite_indexes"
+        assert (
+            connection.scalar(text("SELECT version_num FROM alembic_version"))
+            == "0017_composite_indexes"
+        )
     upgraded.dispose()
 
 
@@ -63,19 +65,42 @@ def test_0015_orders_preserve_owners_nested_legs_and_real_fill_times(tmp_path):
         conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY)"))
         conn.execute(text("INSERT INTO alembic_version VALUES ('0015_decision_and_research')"))
         conn.execute(text("CREATE TABLE auth_users (id INTEGER PRIMARY KEY)"))
-        conn.execute(text("CREATE TABLE orders (id TEXT PRIMARY KEY, user_id INTEGER, strategy_id TEXT, "
-                          "symbol TEXT, client_order_id TEXT UNIQUE, filled_qty FLOAT, raw JSON)"))
+        conn.execute(
+            text(
+                "CREATE TABLE orders (id TEXT PRIMARY KEY, user_id INTEGER, strategy_id TEXT, "
+                "symbol TEXT, client_order_id TEXT UNIQUE, filled_qty FLOAT, raw JSON)"
+            )
+        )
         orders = [
-            ("entry", 1, 2, {"order": {"legs": [{"id": "stop"}, {"id": "other"}],
-                                       "filled_at": "2026-05-01T15:34:11-04:00"}}),
-            ("stop", 1, 1, {"event": "partial_fill", "timestamp": "2026-05-02T14:30:00Z",
-                            "order": {"replaces": "old"}}),
+            (
+                "entry",
+                1,
+                2,
+                {
+                    "order": {
+                        "legs": [{"id": "stop"}, {"id": "other"}],
+                        "filled_at": "2026-05-01T15:34:11-04:00",
+                    }
+                },
+            ),
+            (
+                "stop",
+                1,
+                1,
+                {
+                    "event": "partial_fill",
+                    "timestamp": "2026-05-02T14:30:00Z",
+                    "order": {"replaces": "old"},
+                },
+            ),
             ("other", 2, 1, {"parent_order_id": "entry"}),
             ("take", 1, 1, {"parent_order_id": "entry", "filled_at": "not-a-timestamp"}),
         ]
         for order_id, user_id, filled, raw in orders:
-            conn.execute(text("INSERT INTO orders VALUES (:id,:user,'s','AAA',:id,:filled,:raw)"),
-                         {"id": order_id, "user": user_id, "filled": filled, "raw": json.dumps(raw)})
+            conn.execute(
+                text("INSERT INTO orders VALUES (:id,:user,'s','AAA',:id,:filled,:raw)"),
+                {"id": order_id, "user": user_id, "filled": filled, "raw": json.dumps(raw)},
+            )
     legacy.dispose()
     alembic(path, "head")
     alembic(path, "head")
@@ -129,12 +154,31 @@ def test_multi_user_migration_assigns_existing_records_to_admin(tmp_path: Path) 
     upgraded = create_engine(f"sqlite:///{db_path}")
     with upgraded.connect() as connection:
         assert connection.scalar(text("SELECT role FROM auth_users WHERE id=1")) == "admin"
-        assert connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='private'")) == 1
-        assert connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='template'")) is None
-        for table in ("backtest_runs", "signals", "orders", "event_logs", "risk_settings", "engine_state", "connection_config", "watchlist"):
+        assert (
+            connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='private'")) == 1
+        )
+        assert (
+            connection.scalar(text("SELECT owner_user_id FROM strategies WHERE id='template'"))
+            is None
+        )
+        for table in (
+            "backtest_runs",
+            "signals",
+            "orders",
+            "event_logs",
+            "risk_settings",
+            "engine_state",
+            "connection_config",
+            "watchlist",
+        ):
             assert connection.scalar(text(f"SELECT user_id FROM {table} LIMIT 1")) == 1
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "0017_composite_indexes"
-        assert "filled_qty" in {column["name"] for column in inspect(upgraded).get_columns("orders")}
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0017_composite_indexes"
+            )
+        assert "filled_qty" in {
+            column["name"] for column in inspect(upgraded).get_columns("orders")
+        }
         assert "strategy_positions" in inspect(upgraded).get_table_names()
     upgraded.dispose()
 
@@ -144,7 +188,9 @@ def _sqlite_indexes(db_path: Path) -> dict[str, dict[str, str]]:
     try:
         with engine.connect() as conn:
             rows = conn.execute(
-                text("SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+                text(
+                    "SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
+                )
             ).fetchall()
         by_table: dict[str, dict[str, str]] = {}
         for tbl_name, name, sql in rows:
@@ -246,4 +292,3 @@ def test_0017_composite_indexes_upgrade_downgrade_and_init_db_parity(tmp_path: P
     post_stamp_indexes = _sqlite_indexes(init_db_path)
     for table, names in expected_new_indexes.items():
         assert names <= set(post_stamp_indexes.get(table, {}).keys())
-

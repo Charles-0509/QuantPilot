@@ -111,7 +111,11 @@ def summarize(order: dict[str, Any], role: str) -> dict[str, Any]:
         "remaining_qty": remaining_qty(order),
         "role": role,
         "role_label": ROLE_LABELS[role],
-        **({"parent_order_id": str(order["parent_order_id"])} if order.get("parent_order_id") else {}),
+        **(
+            {"parent_order_id": str(order["parent_order_id"])}
+            if order.get("parent_order_id")
+            else {}
+        ),
     }
 
 
@@ -143,7 +147,9 @@ def halt_plan(
             # when their parent is not open anymore.
             target = True
         elif scope == "strategy":
-            target = cancel_on_halt(role) and str(order.get("id") or "") in (strategy_orders or set())
+            target = cancel_on_halt(role) and str(order.get("id") or "") in (
+                strategy_orders or set()
+            )
         else:
             target = cancel_on_halt(role)
         (cancel if target else keep).append(summarize(order, role))
@@ -175,16 +181,27 @@ def protection_coverage(
         if order_role(order, known_roles) != ROLE_PROTECTIVE:
             continue
         order_id = str(order.get("id") or "")
-        strategy_id = order_strategy.get(order_id) or order_strategy.get(str(order.get("parent_order_id") or ""))
+        strategy_id = order_strategy.get(order_id) or order_strategy.get(
+            str(order.get("parent_order_id") or "")
+        )
         if not strategy_id:
             continue
         key = (strategy_id, str(order.get("symbol") or "").upper())
         parent = by_id.get(str(order.get("parent_order_id") or ""))
-        if order_status(order) == "held" and (order.get("_unfilled_parent") or (
-                parent and _text(parent.get("side")) != _text(order.get("side"))
-                and order_status(parent) != "filled")):
+        if order_status(order) == "held" and (
+            order.get("_unfilled_parent")
+            or (
+                parent
+                and _text(parent.get("side")) != _text(order.get("side"))
+                and order_status(parent) != "filled"
+            )
+        ):
             continue
-        if order.get("_group_unknown") or order_status(order) in {"pending_cancel", "pending_replace", "unknown"}:
+        if order.get("_group_unknown") or order_status(order) in {
+            "pending_cancel",
+            "pending_replace",
+            "unknown",
+        }:
             uncertain.add(key)
             continue
         if _text(order.get("type") or order.get("order_type")) not in STOP_TYPES:
@@ -215,11 +232,16 @@ def protection_coverage(
             status = "unprotected"
         else:
             status = "over_protected"
-        rows.append({
-            "strategy_id": strategy_id, "symbol": symbol, "owned_qty": qty,
-            "protected_qty": round(cover, 6), "status": status,
-            **({"broker_qty": positions.get(symbol)} if positions is not None else {}),
-        })
+        rows.append(
+            {
+                "strategy_id": strategy_id,
+                "symbol": symbol,
+                "owned_qty": qty,
+                "protected_qty": round(cover, 6),
+                "status": status,
+                **({"broker_qty": positions.get(symbol)} if positions is not None else {}),
+            }
+        )
     return rows
 
 

@@ -4,9 +4,8 @@ Revision ID: 0004_multi_user
 Revises: 0003_auth
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0004_multi_user"
 down_revision = "0003_auth"
@@ -28,7 +27,9 @@ def add_user_column(
     if column_name in columns(table):
         return
     with op.batch_alter_table(table) as batch:
-        batch.add_column(sa.Column(column_name, sa.Integer(), nullable=nullable, server_default="1"))
+        batch.add_column(
+            sa.Column(column_name, sa.Integer(), nullable=nullable, server_default="1")
+        )
         batch.create_foreign_key(
             f"fk_{table}_{column_name}_auth_users",
             "auth_users",
@@ -47,7 +48,9 @@ def upgrade() -> None:
     tables = set(sa.inspect(op.get_bind()).get_table_names())
     if "auth_users" in tables and "role" not in columns("auth_users"):
         with op.batch_alter_table("auth_users") as batch:
-            batch.add_column(sa.Column("role", sa.String(length=16), nullable=False, server_default="user"))
+            batch.add_column(
+                sa.Column("role", sa.String(length=16), nullable=False, server_default="user")
+            )
             batch.create_index("ix_auth_users_role", ["role"])
         op.execute(sa.text("UPDATE auth_users SET role = 'admin' WHERE id = 1"))
         with op.batch_alter_table("auth_users") as batch:

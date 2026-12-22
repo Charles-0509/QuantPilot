@@ -31,7 +31,7 @@ def normalize_target(target):
     ):
         raise ValueError("网关地址必须是无用户名、密码和查询参数的 HTTP/HTTPS 地址")
     try:
-        url.port
+        _ = url.port
     except ValueError as exc:
         raise ValueError("网关端口无效") from exc
     path = url.path.rstrip("/")
@@ -59,7 +59,10 @@ def context_hash(values):
         "revision",
     ]
     return hashlib.sha256(
-        json.dumps({**{key: values[key] for key in fields}, "disclaimer_version": DISCLAIMER_VERSION}, sort_keys=True).encode()
+        json.dumps(
+            {**{key: values[key] for key in fields}, "disclaimer_version": DISCLAIMER_VERSION},
+            sort_keys=True,
+        ).encode()
     ).hexdigest()
 
 

@@ -3,15 +3,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import Session, defer
-from sqlalchemy.sql.expression import ClauseElement, Executable
-
 from app.database import Base
 from app.models import (
     AuthUser,
@@ -24,6 +19,10 @@ from app.models import (
     Strategy,
 )
 from app.services.engine import UNRESOLVED_ORDER_STATUSES
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import Session, defer
+from sqlalchemy.sql.expression import ClauseElement, Executable
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,7 +49,13 @@ def _seed_populated_db(engine) -> tuple[int, str, datetime, datetime]:
     day_start = datetime(2026, 5, 10, 4, 0, tzinfo=UTC)
     symbols = ["AAPL", "MSFT", "NVDA", "SPY", "QQQ", "TSLA"]
     scopes = ["alpaca:paper:acct1", "alpaca:paper:acct2", "ibkr:paper:DU1"]
-    signal_statuses = ["filled", "rejected", "submitted", "pending_reconciliation", "pending_submission"]
+    signal_statuses = [
+        "filled",
+        "rejected",
+        "submitted",
+        "pending_reconciliation",
+        "pending_submission",
+    ]
     order_statuses = ["filled", "rejected", "canceled", "new"]
     intent_statuses = ["completed", "canceled", "pending_reconciliation", "review_required"]
     levels = ["info", "warning", "error", "critical"]

@@ -21,7 +21,7 @@ import gzip
 import hashlib
 import json
 from collections import defaultdict
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -41,25 +41,47 @@ STRESS_SCENARIOS = (
     ("每笔佣金 $1", 1.0, 1.0),
     ("滑点 ×2 + 每笔佣金 $1", 2.0, 1.0),
 )
-SUMMARY_KEYS = ("total_return_pct", "cagr_pct", "max_drawdown_pct", "sharpe", "sortino", "trade_count",
-                "win_rate_pct", "profit_factor", "final_equity", "intrabar_ambiguous")
+SUMMARY_KEYS = (
+    "total_return_pct",
+    "cagr_pct",
+    "max_drawdown_pct",
+    "sharpe",
+    "sortino",
+    "trade_count",
+    "win_rate_pct",
+    "profit_factor",
+    "final_equity",
+    "intrabar_ambiguous",
+)
 
 
 def definition_hash(definition: dict[str, Any]) -> str:
-    return hashlib.sha256(json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+    return hashlib.sha256(
+        json.dumps(definition, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()[:16]
 
 
 def pack_study_data(frames: dict[str, pd.DataFrame], metadata: dict[str, Any]) -> tuple[bytes, str]:
     data = {symbol: frame_to_json(frame) for symbol, frame in frames.items()}
     raw = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     digest = hashlib.sha256(raw).hexdigest()
-    bundle = {"format": 1, "dataset_sha256": digest, "engine": engine_identity(), **metadata, "data": data}
-    return gzip.compress(json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode(), mtime=0), digest
+    bundle = {
+        "format": 1,
+        "dataset_sha256": digest,
+        "engine": engine_identity(),
+        **metadata,
+        "data": data,
+    }
+    return gzip.compress(
+        json.dumps(bundle, sort_keys=True, separators=(",", ":")).encode(), mtime=0
+    ), digest
 
 
 def unpack_study_data(content: bytes) -> tuple[dict[str, pd.DataFrame], dict[str, Any]]:
     bundle = json.loads(gzip.decompress(content))
-    raw = json.dumps(bundle["data"], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    raw = json.dumps(
+        bundle["data"], sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
     if hashlib.sha256(raw).hexdigest() != bundle["dataset_sha256"]:
         raise ValueError("研究快照校验失败")
     frames = {symbol: frame_from_json(split) for symbol, split in bundle.pop("data").items()}
@@ -75,9 +97,19 @@ def _numeric_parameters(definition: dict[str, Any]) -> list[tuple[str, tuple, fl
             for name, value in sorted((node.get("params") or {}).items()):
                 if isinstance(value, bool) or not isinstance(value, (int, float)):
                     continue
-                found.append((f"{node.get('indicator')}.{name}", path + ("params", name), float(value),
-                              isinstance(value, int)))
-        elif node.get("kind") == "number" and isinstance(node.get("value"), (int, float)) and node["value"] != 0:
+                found.append(
+                    (
+                        f"{node.get('indicator')}.{name}",
+                        path + ("params", name),
+                        float(value),
+                        isinstance(value, int),
+                    )
+                )
+        elif (
+            node.get("kind") == "number"
+            and isinstance(node.get("value"), (int, float))
+            and node["value"] != 0
+        ):
             found.append(("阈值", path + ("value",), float(node["value"]), False))
 
     def walk(group: dict[str, Any], path: tuple) -> None:
@@ -92,7 +124,11 @@ def _numeric_parameters(definition: dict[str, Any]) -> list[tuple[str, tuple, fl
     walk(definition.get("entry") or {}, ("entry",))
     walk(definition.get("exit") or {}, ("exit",))
     order = definition.get("order") or {}
-    for name, label in (("stop_loss", "止损"), ("take_profit", "止盈"), ("trailing_stop", "移动止损")):
+    for name, label in (
+        ("stop_loss", "止损"),
+        ("take_profit", "止盈"),
+        ("trailing_stop", "移动止损"),
+    ):
         guard = order.get(name)
         if isinstance(guard, dict) and isinstance(guard.get("value"), (int, float)):
             found.append((label, ("order", name, "value"), float(guard["value"]), False))
@@ -140,20 +176,32 @@ def _window(frames: dict[str, pd.DataFrame], end: datetime) -> dict[str, pd.Data
     return {symbol: frame.loc[frame.index < stamp] for symbol, frame in frames.items()}
 
 
-def run_window(definition: dict[str, Any], frames: dict[str, pd.DataFrame], start: datetime, end: datetime,
-               params: dict[str, Any], *, slippage_scale: float = 1.0, extra_commission: float = 0.0):
+def run_window(
+    definition: dict[str, Any],
+    frames: dict[str, pd.DataFrame],
+    start: datetime,
+    end: datetime,
+    params: dict[str, Any],
+    *,
+    slippage_scale: float = 1.0,
+    extra_commission: float = 0.0,
+):
     rule = RuleDefinition.model_validate(definition)
     visible = _window(frames, end)
     benchmark = visible.get(params["benchmark"])
     stamp = pd.Timestamp(start)
     stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
     result, _, _ = run_stock_backtest(
-        rule, {symbol: visible[symbol] for symbol in rule.symbols},
-        initial_cash=params["initial_cash"], slippage_bps=params["slippage_bps"] * slippage_scale,
+        rule,
+        {symbol: visible[symbol] for symbol in rule.symbols},
+        initial_cash=params["initial_cash"],
+        slippage_bps=params["slippage_bps"] * slippage_scale,
         commission=params["commission"] + extra_commission,
         benchmark=benchmark.loc[benchmark.index >= stamp] if benchmark is not None else None,
-        start=stamp, risk_settings=params.get("risk_settings") or {},
-        fractionable=params.get("fractionable", True))
+        start=stamp,
+        risk_settings=params.get("risk_settings") or {},
+        fractionable=params.get("fractionable", True),
+    )
     return result
 
 
@@ -162,18 +210,30 @@ def summarize(result) -> dict[str, Any]:
     return {key: metrics.get(key) for key in SUMMARY_KEYS}
 
 
-def make_trial(label: str, kind: str, definition: dict[str, Any], result, dataset_sha: str) -> dict[str, Any]:
-    return {"id": str(uuid4()), "label": label, "kind": kind, "definition": definition,
-            "definition_hash": definition_hash(definition), "dataset_sha256": dataset_sha,
-            "metrics": summarize(result), "created_at": datetime.now(UTC).isoformat()}
+def make_trial(
+    label: str, kind: str, definition: dict[str, Any], result, dataset_sha: str
+) -> dict[str, Any]:
+    return {
+        "id": str(uuid4()),
+        "label": label,
+        "kind": kind,
+        "definition": definition,
+        "definition_hash": definition_hash(definition),
+        "dataset_sha256": dataset_sha,
+        "metrics": summarize(result),
+        "created_at": datetime.now(UTC).isoformat(),
+    }
 
 
 def stability(trials: list[dict[str, Any]], base_id: str | None) -> dict[str, Any]:
     """How much the training result changes across neighbouring parameters."""
     base = next((trial for trial in trials if trial["id"] == base_id), None)
     neighbours = [trial for trial in trials if trial["kind"] == "neighbor"]
-    returns = [trial["metrics"].get("total_return_pct") for trial in neighbours
-               if trial["metrics"].get("total_return_pct") is not None]
+    returns = [
+        trial["metrics"].get("total_return_pct")
+        for trial in neighbours
+        if trial["metrics"].get("total_return_pct") is not None
+    ]
     if base is None or not returns or base["metrics"].get("total_return_pct") is None:
         return {"neighbors": len(neighbours)}
     base_return = base["metrics"]["total_return_pct"]
@@ -183,13 +243,17 @@ def stability(trials: list[dict[str, Any]], base_id: str | None) -> dict[str, An
         "base_return_pct": base_return,
         "neighbor_min_return_pct": min(returns),
         "neighbor_max_return_pct": max(returns),
-        "neighbor_profitable_share": round(sum(1 for value in returns if value > 0) / len(returns), 3),
-        "fragile": bool(base_return > 0 and min(returns) < 0) or (len(worse) == len(returns) and len(returns) >= 4),
+        "neighbor_profitable_share": round(
+            sum(1 for value in returns if value > 0) / len(returns), 3
+        ),
+        "fragile": bool(base_return > 0 and min(returns) < 0)
+        or (len(worse) == len(returns) and len(returns) >= 4),
     }
 
 
-def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], start: datetime,
-              end: datetime) -> dict[str, Any]:
+def breakdown(
+    result, frames: dict[str, pd.DataFrame], params: dict[str, Any], start: datetime, end: datetime
+) -> dict[str, Any]:
     initial = float(params["initial_cash"])
     trades = result.trades
     total = sum(trade["pnl"] for trade in trades)
@@ -201,8 +265,16 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
         year = pd.Timestamp(trade["exit_time"]).year
         by_year[year]["pnl"] += trade["pnl"]
         by_year[year]["trades"] += 1
-    start_ts = pd.Timestamp(start).tz_convert("UTC") if pd.Timestamp(start).tzinfo else pd.Timestamp(start, tz="UTC")
-    end_ts = pd.Timestamp(end).tz_convert("UTC") if pd.Timestamp(end).tzinfo else pd.Timestamp(end, tz="UTC")
+    start_ts = (
+        pd.Timestamp(start).tz_convert("UTC")
+        if pd.Timestamp(start).tzinfo
+        else pd.Timestamp(start, tz="UTC")
+    )
+    end_ts = (
+        pd.Timestamp(end).tz_convert("UTC")
+        if pd.Timestamp(end).tzinfo
+        else pd.Timestamp(end, tz="UTC")
+    )
 
     def hold_return(symbol: str, lo: pd.Timestamp, hi: pd.Timestamp) -> float | None:
         frame = frames.get(symbol)
@@ -220,12 +292,19 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
     for symbol, item in sorted(by_symbol.items(), key=lambda pair: -pair[1]["pnl"]):
         hold = hold_return(symbol, start_ts, end_ts)
         contribution = item["pnl"] / initial * 100
-        symbols.append({"symbol": symbol, "pnl": round(item["pnl"], 2), "trades": int(item["trades"]),
-                        "return_pct": round(contribution, 3),
-                        "excess_contribution_pct": round(contribution - hold / len(universe), 3)
-                        if hold is not None else None,
-                        "share_of_pnl": round(item["pnl"] / total, 3) if total else None,
-                        "buy_hold_pct": hold})
+        symbols.append(
+            {
+                "symbol": symbol,
+                "pnl": round(item["pnl"], 2),
+                "trades": int(item["trades"]),
+                "return_pct": round(contribution, 3),
+                "excess_contribution_pct": round(contribution - hold / len(universe), 3)
+                if hold is not None
+                else None,
+                "share_of_pnl": round(item["pnl"] / total, 3) if total else None,
+                "buy_hold_pct": hold,
+            }
+        )
     marks = getattr(result, "year_marks", {})
     years, equity, baseline = [], initial, initial
     # Every calendar year of the window, including years without closed trades.
@@ -241,25 +320,40 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
             ending, bench_end = equity + pnl, None
             bench = hold_return(params["benchmark"], lo, hi)
         strategy_pct = pnl / equity * 100 if equity and pnl is not None else None
-        years.append({"year": year, "pnl": round(pnl, 2) if pnl is not None else None,
-                      "trades": int(by_year[year]["trades"]),
-                      "return_pct": round(strategy_pct, 3) if strategy_pct is not None else None,
-                      "benchmark_pct": round(bench, 3) if bench is not None else None,
-                      "excess_pct": round(strategy_pct - bench, 3) if strategy_pct is not None and bench is not None else None,
-                      "share_of_pnl": round(pnl / total, 3) if total and pnl is not None else None})
+        years.append(
+            {
+                "year": year,
+                "pnl": round(pnl, 2) if pnl is not None else None,
+                "trades": int(by_year[year]["trades"]),
+                "return_pct": round(strategy_pct, 3) if strategy_pct is not None else None,
+                "benchmark_pct": round(bench, 3) if bench is not None else None,
+                "excess_pct": round(strategy_pct - bench, 3)
+                if strategy_pct is not None and bench is not None
+                else None,
+                "share_of_pnl": round(pnl / total, 3) if total and pnl is not None else None,
+            }
+        )
         equity, baseline = ending, bench_end
     loss = total < 0
     direction = -1 if loss else 1
     label = "亏损" if loss else "盈利"
-    ranked = sorted((abs(trade["pnl"]) for trade in trades if trade["pnl"] * direction > 0), reverse=True)
+    ranked = sorted(
+        (abs(trade["pnl"]) for trade in trades if trade["pnl"] * direction > 0), reverse=True
+    )
     ambiguous = [trade for trade in trades if trade.get("intrabar") == "ambiguous"]
     ambiguous_pnl = sum(trade["pnl"] for trade in ambiguous)
     scenarios = (result.metrics or {}).get("intrabar_scenarios")
-    unresolved = max(len(ambiguous), int(result.metrics.get("intrabar_ambiguous", 0))
-                     - int(result.metrics.get("intrabar_resolved", 0)))
+    unresolved = max(
+        len(ambiguous),
+        int(result.metrics.get("intrabar_ambiguous", 0))
+        - int(result.metrics.get("intrabar_resolved", 0)),
+    )
     spread = None
     if scenarios:
-        spread = abs(scenarios["optimistic"]["total_return_pct"] - scenarios["conservative"]["total_return_pct"])
+        spread = abs(
+            scenarios["optimistic"]["total_return_pct"]
+            - scenarios["conservative"]["total_return_pct"]
+        )
     effect = max(abs(ambiguous_pnl), initial * (spread or 0) / 100)
 
     def concentration(rows, key):
@@ -284,15 +378,29 @@ def breakdown(result, frames: dict[str, pd.DataFrame], params: dict[str, Any], s
         "single_year": concentration(years, "year"),
         "ambiguous_trades": {
             "answer": bool(unresolved and (effect > abs(total) * 0.3 or spread is None)),
-            "detail": (f"{unresolved} 根 K 线内成交顺序仍不明确"
-                       + (f"，两种假设相差 {spread:.3f} 个百分点。乐观情景收益 {scenarios['optimistic']['total_return_pct']}%，保守情景 "
-                          f"{scenarios['conservative']['total_return_pct']}%" if scenarios else "")
-                       if unresolved else "没有成交顺序不明的交易"),
+            "detail": (
+                f"{unresolved} 根 K 线内成交顺序仍不明确"
+                + (
+                    f"，两种假设相差 {spread:.3f} 个百分点。乐观情景收益 {scenarios['optimistic']['total_return_pct']}%，保守情景 "
+                    f"{scenarios['conservative']['total_return_pct']}%"
+                    if scenarios
+                    else ""
+                )
+                if unresolved
+                else "没有成交顺序不明的交易"
+            ),
         },
     }
-    return {"symbols": symbols, "years": years, "total_pnl": round(total, 2),
-            "concentration_basis": "loss" if loss else "profit", "top_trade_count": min(5, len(ranked)),
-            "top5_trades_share": round(sum(ranked[:5]) / sum(ranked), 3) if ranked and total else None,
-            "annual_basis": "mark_to_market" if marks else "closed_trades",
-            "ambiguous_trades": len(ambiguous), "ambiguous_bars": unresolved,
-            "scenario_spread_pct": spread, "answers": answers}
+    return {
+        "symbols": symbols,
+        "years": years,
+        "total_pnl": round(total, 2),
+        "concentration_basis": "loss" if loss else "profit",
+        "top_trade_count": min(5, len(ranked)),
+        "top5_trades_share": round(sum(ranked[:5]) / sum(ranked), 3) if ranked and total else None,
+        "annual_basis": "mark_to_market" if marks else "closed_trades",
+        "ambiguous_trades": len(ambiguous),
+        "ambiguous_bars": unresolved,
+        "scenario_spread_pct": spread,
+        "answers": answers,
+    }

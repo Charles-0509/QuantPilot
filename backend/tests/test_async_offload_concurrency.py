@@ -6,21 +6,20 @@ import pathlib
 import sqlite3
 import threading
 import time
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event, text
-from sqlalchemy.orm import sessionmaker
-
 from app import api, database, main, users_api
-from app.services.auth import SESSION_COOKIE, digest_secret, hash_password
 from app.config import Settings
 from app.database import Base, configure_sqlite
 from app.models import AuthUser, EngineState, OAuthAccessToken, RiskSettings
 from app.schemas import UserCreateRequest
 from app.services import engine as engine_module
+from app.services.auth import SESSION_COOKIE, digest_secret, hash_password
 from app.services.engine import TradingEngine
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import sessionmaker
 
 
 def test_configure_sqlite_sets_busy_timeout(tmp_path: pathlib.Path) -> None:
@@ -54,9 +53,7 @@ def test_no_blocking_calls_in_async_functions() -> None:
     }
     found_sync_routes: dict[str, bool] = {}
 
-    def scan_async_body(
-        node: ast.AST, rel_path: str, func_name: str
-    ) -> None:
+    def scan_async_body(node: ast.AST, rel_path: str, func_name: str) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.FunctionDef):
                 # Sync helper defined inside async def for asyncio.to_thread / _run_db
@@ -67,9 +64,7 @@ def test_no_blocking_calls_in_async_functions() -> None:
             if isinstance(child, ast.Call):
                 fn = child.func
                 if isinstance(fn, ast.Name) and fn.id in forbidden_names:
-                    direct_call_violations.append(
-                        (rel_path, child.lineno, func_name, fn.id)
-                    )
+                    direct_call_violations.append((rel_path, child.lineno, func_name, fn.id))
                 elif isinstance(fn, ast.Attribute) and (
                     fn.attr in forbidden_names or fn.attr == "commit"
                 ):
@@ -82,13 +77,9 @@ def test_no_blocking_calls_in_async_functions() -> None:
         rel = str(path.relative_to(app_root))
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
         for node in ast.walk(tree):
-            if path.name == "api.py" and isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef)
-            ):
+            if path.name == "api.py" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 if node.name in sync_routes_required:
-                    found_sync_routes[node.name] = isinstance(
-                        node, ast.FunctionDef
-                    )
+                    found_sync_routes[node.name] = isinstance(node, ast.FunctionDef)
             if isinstance(node, ast.AsyncFunctionDef):
                 if path.name in route_files:
                     defaults = list(node.args.defaults or []) + [
@@ -97,24 +88,15 @@ def test_no_blocking_calls_in_async_functions() -> None:
                     for default in defaults:
                         if isinstance(default, ast.Call):
                             fn = default.func
-                            is_depends = (
-                                isinstance(fn, ast.Name) and fn.id == "Depends"
-                            ) or (
-                                isinstance(fn, ast.Attribute)
-                                and fn.attr == "Depends"
+                            is_depends = (isinstance(fn, ast.Name) and fn.id == "Depends") or (
+                                isinstance(fn, ast.Attribute) and fn.attr == "Depends"
                             )
                             if is_depends:
                                 for arg in default.args:
-                                    if (
-                                        isinstance(arg, ast.Name)
-                                        and arg.id == "get_db"
-                                    ) or (
-                                        isinstance(arg, ast.Attribute)
-                                        and arg.attr == "get_db"
+                                    if (isinstance(arg, ast.Name) and arg.id == "get_db") or (
+                                        isinstance(arg, ast.Attribute) and arg.attr == "get_db"
                                     ):
-                                        get_db_violations.append(
-                                            (rel, node.lineno, node.name)
-                                        )
+                                        get_db_violations.append((rel, node.lineno, node.name))
                 scan_async_body(node, rel, node.name)
 
     assert direct_call_violations == [], (

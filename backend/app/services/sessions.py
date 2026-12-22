@@ -24,4 +24,6 @@ def previous_close(day: date) -> datetime | None:
 @lru_cache(maxsize=128)
 def trading_dates(start: date, end: date) -> tuple[date, ...]:
     calendar = exchange_calendars.get_calendar("XNYS")
-    return tuple(stamp.date() for stamp in calendar.sessions_in_range(start.isoformat(), end.isoformat()))
+    return tuple(
+        stamp.date() for stamp in calendar.sessions_in_range(start.isoformat(), end.isoformat())
+    )

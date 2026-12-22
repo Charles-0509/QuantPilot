@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import websockets
-
 import asyncio
 import copy
 import inspect
@@ -13,21 +11,22 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from dataclasses import dataclass, field
-from datetime import date, datetime, time as datetime_time, timedelta, timezone, UTC
-from typing import Any
 from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as datetime_time
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
-from alpaca.common.exceptions import APIError
+import websockets
 from alpaca.common.enums import Sort
-from alpaca.data.enums import Adjustment, DataFeed
+from alpaca.common.exceptions import APIError
+from alpaca.data.enums import Adjustment, DataFeed, OptionsFeed
 from alpaca.data.historical import StockHistoricalDataClient
 from alpaca.data.historical.option import OptionHistoricalDataClient
 from alpaca.data.live import StockDataStream
-from alpaca.data.enums import OptionsFeed
 from alpaca.data.requests import (
     OptionBarsRequest,
     OptionLatestQuoteRequest,
@@ -38,8 +37,14 @@ from alpaca.data.requests import (
 )
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from alpaca.trading.client import TradingClient
-from alpaca.trading.enums import OrderClass, OrderSide, QueryOrderStatus, TimeInForce
-from alpaca.trading.enums import AssetStatus, ContractType
+from alpaca.trading.enums import (
+    AssetStatus,
+    ContractType,
+    OrderClass,
+    OrderSide,
+    QueryOrderStatus,
+    TimeInForce,
+)
 from alpaca.trading.requests import (
     GetCalendarRequest,
     GetOptionContractsRequest,
@@ -218,7 +223,9 @@ class _CircuitBreaker:
         now = self.monotonic()
         with self.lock:
             retry_after = max(0.0, self.open_until - now)
-            state = "open" if retry_after > 0 else ("half_open" if self.half_open_probe else "closed")
+            state = (
+                "open" if retry_after > 0 else ("half_open" if self.half_open_probe else "closed")
+            )
             return {
                 "state": state,
                 "consecutive_failures": self.consecutive_failures,
@@ -248,11 +255,9 @@ def serialize_model(value: Any) -> Any:
     return str(value)
 
 
-
 def _patch_alpaca_streams() -> None:
     if getattr(StockDataStream, "_quantpilot_patched", False):
         return
-
 
     async def safe_data_run_forever(self):
         self._loop = asyncio.get_running_loop()
@@ -338,11 +343,12 @@ def _patch_alpaca_streams() -> None:
     TradingStream._run_forever = safe_trading_run_forever
     TradingStream._quantpilot_patched = True
 
+
 _patch_alpaca_streams()
 
 
 class AlpacaService:
-    broker_name = 'alpaca'
+    broker_name = "alpaca"
     paper = True
     supports_trailing_stop = True
     supports_fractional = True
@@ -393,13 +399,13 @@ class AlpacaService:
         self._recent_bars_cache: dict[
             tuple[tuple[str, ...], str, int], tuple[float, dict[str, pd.DataFrame]]
         ] = {}
-        self._recent_bars_inflight: dict[
-            tuple[tuple[str, ...], str, int], _InFlightCall
-        ] = {}
+        self._recent_bars_inflight: dict[tuple[tuple[str, ...], str, int], _InFlightCall] = {}
         self._calendar_closes: dict[date, datetime] = {}
         self._calendar_coverage: list[tuple[date, date]] = []
         self._calendar_inflight: dict[tuple[date, date], _InFlightCall] = {}
-        self._bars_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = OrderedDict()
+        self._bars_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = (
+            OrderedDict()
+        )
         self._trading_circuit = _CircuitBreaker(
             "Trading API",
             settings.alpaca_circuit_failure_threshold,
@@ -509,9 +515,7 @@ class AlpacaService:
         with self._health_lock:
             self._operation_failures = {"trading": {}, "data": {}}
 
-    def _mark_operation_failure(
-        self, channel: str, operation: str, exc: BaseException
-    ) -> None:
+    def _mark_operation_failure(self, channel: str, operation: str, exc: BaseException) -> None:
         safe = self._safe_exception(exc)
         with self._health_lock:
             self._operation_failures[channel][operation] = {
@@ -627,7 +631,7 @@ class AlpacaService:
             updated_at = self.configuration_updated_at
         hint = f"...{api_key_id[-4:]}" if configured else None
         return {
-            'broker': 'alpaca',
+            "broker": "alpaca",
             "configured": configured,
             "paper": True,
             "source": source,
@@ -703,17 +707,17 @@ class AlpacaService:
     @staticmethod
     def _is_transient(exc: BaseException) -> bool:
         status = AlpacaService._http_status(exc)
-        return AlpacaService._is_transport_error(exc) or status == 429 or bool(
-            status is not None and 500 <= status <= 599
+        return (
+            AlpacaService._is_transport_error(exc)
+            or status == 429
+            or bool(status is not None and 500 <= status <= 599)
         )
 
     @staticmethod
     def _error_category(exc: BaseException) -> str:
         status = AlpacaService._http_status(exc)
         chain = AlpacaService._exception_chain(exc)
-        if any(
-            isinstance(item, (requests.exceptions.Timeout, TimeoutError)) for item in chain
-        ):
+        if any(isinstance(item, (requests.exceptions.Timeout, TimeoutError)) for item in chain):
             return "timeout"
         if any(isinstance(item, (requests.exceptions.SSLError, ssl.SSLError)) for item in chain):
             return "tls"
@@ -747,16 +751,16 @@ class AlpacaService:
             # Only emit fixed diagnoses, never raw response text or headers.
             message = str(exc).lower()
             reasons = [
-                ('fractional', '订单碎股数量与订单类型或有效期不兼容'),
-                ('sub-penny', '订单价格精度不符合要求'),
-                ('insufficient buying power', '可用购买力不足'),
-                ('insufficient qty', '可卖持仓数量不足'),
-                ('stop_price', '止损价格不符合券商约束'),
-                ('take_profit', '止盈价格不符合券商约束'),
+                ("fractional", "订单碎股数量与订单类型或有效期不兼容"),
+                ("sub-penny", "订单价格精度不符合要求"),
+                ("insufficient buying power", "可用购买力不足"),
+                ("insufficient qty", "可卖持仓数量不足"),
+                ("stop_price", "止损价格不符合券商约束"),
+                ("take_profit", "止盈价格不符合券商约束"),
             ]
             for token, reason in reasons:
                 if token in message:
-                    return AlpacaServiceError(f'Alpaca API 拒绝请求（HTTP 422）：{reason}')
+                    return AlpacaServiceError(f"Alpaca API 拒绝请求（HTTP 422）：{reason}")
         if status is not None:
             return AlpacaServiceError(f"Alpaca API 拒绝请求（HTTP {status}）")
         return AlpacaServiceError("Alpaca 请求失败")
@@ -821,9 +825,7 @@ class AlpacaService:
                 if attempt + 1 < self.settings.alpaca_retry_attempts:
                     if self._is_transport_error(exc):
                         self._refresh_session(channel, client=client)
-                    delay = max(
-                        self._backoff(attempt), self._retry_after_seconds(exc)
-                    )
+                    delay = max(self._backoff(attempt), self._retry_after_seconds(exc))
                     logger.info(
                         "Retrying Alpaca %s operation %s after %s (attempt %s/%s)",
                         channel,
@@ -906,10 +908,7 @@ class AlpacaService:
                 inflight.event.set()
             raise
         with self._state_lock:
-            if (
-                self._config_generation == config_gen
-                and self._trading_cache_version == cache_ver
-            ):
+            if self._config_generation == config_gen and self._trading_cache_version == cache_ver:
                 self._trading_cache[key] = (self._monotonic(), value)
             if inflight is not None and self._trading_inflight.get(key) is inflight:
                 self._trading_inflight.pop(key, None)
@@ -926,9 +925,7 @@ class AlpacaService:
         use_option_data: bool = False,
     ) -> Any:
         client = (
-            self._snapshot_option_data_client()
-            if use_option_data
-            else self._snapshot_data_client()
+            self._snapshot_option_data_client() if use_option_data else self._snapshot_data_client()
         )
         return self._resilient_call(
             "data",
@@ -956,7 +953,7 @@ class AlpacaService:
             )
         if not configured:
             return {
-                'broker': 'alpaca',
+                "broker": "alpaca",
                 "configured": False,
                 "connected": False,
                 "state": "unconfigured",
@@ -981,8 +978,7 @@ class AlpacaService:
         if trading_health["state"] == "open" or data_health["state"] == "open":
             state = "circuit_open"
         elif (
-            trading_health["last_success_at"] is None
-            and trading_health["last_failure_at"] is None
+            trading_health["last_success_at"] is None and trading_health["last_failure_at"] is None
         ):
             state = "unknown"
         elif operation_failures:
@@ -999,22 +995,16 @@ class AlpacaService:
         else:
             message = "Alpaca 模拟盘连接正常"
         retry_at = None
-        retry_after = max(
-            trading_health["retry_after_seconds"], data_health["retry_after_seconds"]
-        )
+        retry_after = max(trading_health["retry_after_seconds"], data_health["retry_after_seconds"])
         if retry_after > 0:
-            retry_at = datetime.now(UTC) + timedelta(
-                seconds=retry_after
-            )
+            retry_at = datetime.now(UTC) + timedelta(seconds=retry_after)
         latest_operation_failure = max(
             operation_failures,
             key=lambda item: item["at"],
             default=None,
         )
         circuit_failures = [
-            item
-            for item in (trading_health, data_health)
-            if item["last_failure_at"] is not None
+            item for item in (trading_health, data_health) if item["last_failure_at"] is not None
         ]
         latest_circuit_failure = max(
             circuit_failures,
@@ -1082,9 +1072,7 @@ class AlpacaService:
         )
 
     def get_positions(self) -> list[dict[str, Any]]:
-        return self._cached_trading_read(
-            "positions", lambda client: client.get_all_positions()
-        )
+        return self._cached_trading_read("positions", lambda client: client.get_all_positions())
 
     def get_positions_fresh(self) -> list[dict[str, Any]]:
         return self._cached_trading_read(
@@ -1162,9 +1150,7 @@ class AlpacaService:
                     return None
                 raise
 
-        order = self._resilient_call(
-            "trading", "order_by_client_id", lookup, client=trading
-        )
+        order = self._resilient_call("trading", "order_by_client_id", lookup, client=trading)
         # A definite found/404 resolves the uncertainty created by the
         # original submit attempt. Transport/circuit errors never reach here.
         self._mark_operation_success("trading", "submit_order")
@@ -1318,9 +1304,7 @@ class AlpacaService:
                 request_limit = limit
         request = StockBarsRequest(
             symbol_or_symbols=normalized_symbols,
-            timeframe=self.timeframe(
-                "30Min" if timeframe in {"1Hour", "1Day"} else timeframe
-            ),
+            timeframe=self.timeframe("30Min" if timeframe in {"1Hour", "1Day"} else timeframe),
             start=start,
             end=end,
             limit=request_limit,
@@ -1347,7 +1331,9 @@ class AlpacaService:
                     if self._config_generation == config_gen:
                         self._sip_history_available = False
                 logger.warning("Alpaca SIP history unavailable; using IEX history")
-            return self.get_bars(symbols, timeframe, start, end, limit=limit, use_cache=use_cache, feed="iex")
+            return self.get_bars(
+                symbols, timeframe, start, end, limit=limit, use_cache=use_cache, feed="iex"
+            )
         frame = response.df.copy()
         if frame.empty:
             result = {symbol: pd.DataFrame() for symbol in normalized_symbols}
@@ -1431,9 +1417,7 @@ class AlpacaService:
                 inflight = existing
             else:
                 if cached is not None:
-                    cached_snapshot = {
-                        symbol: frame.copy() for symbol, frame in cached[1].items()
-                    }
+                    cached_snapshot = {symbol: frame.copy() for symbol, frame in cached[1].items()}
                 inflight = _InFlightCall()
                 self._recent_bars_inflight[cache_key] = inflight
                 is_leader = True
@@ -1446,11 +1430,7 @@ class AlpacaService:
             end = datetime.now(UTC)
             start = end - timedelta(days=self._recent_window_days(timeframe, bars))
             if timeframe == "1Day" and cached_snapshot:
-                latest = [
-                    frame.index[-1]
-                    for frame in cached_snapshot.values()
-                    if not frame.empty
-                ]
+                latest = [frame.index[-1] for frame in cached_snapshot.values() if not frame.empty]
                 if latest:
                     incremental_start = min(latest).to_pydatetime() - timedelta(days=10)
                     start = max(start, incremental_start)
@@ -1483,7 +1463,9 @@ class AlpacaService:
                     **(fresh.attrs.get("session_closes", {}) if not fresh.empty else {}),
                 }
                 result[symbol] = merged.tail(bars).copy()
-                result[symbol].attrs["data_feed"] = fresh.attrs.get("data_feed") or previous.attrs.get("data_feed")
+                result[symbol].attrs["data_feed"] = fresh.attrs.get(
+                    "data_feed"
+                ) or previous.attrs.get("data_feed")
         except BaseException as exc:
             inflight.error = exc
             with self._state_lock:
@@ -1533,12 +1515,16 @@ class AlpacaService:
         normalized = self._normalize_bar_frame(frame)
         if normalized.empty:
             return normalized
-        source_minutes = 30 if timeframe in {"1Hour", "1Day"} else {
-            "1Min": 1,
-            "5Min": 5,
-            "15Min": 15,
-            "30Min": 30,
-        }[timeframe]
+        source_minutes = (
+            30
+            if timeframe in {"1Hour", "1Day"}
+            else {
+                "1Min": 1,
+                "5Min": 5,
+                "15Min": 15,
+                "30Min": 30,
+            }[timeframe]
+        )
         end_timestamp = pd.Timestamp(end)
         if end_timestamp.tzinfo is None:
             end_timestamp = end_timestamp.tz_localize("UTC")
@@ -1548,9 +1534,7 @@ class AlpacaService:
         minute_of_day = local_index.hour * 60 + local_index.minute
         session_closes = pd.DatetimeIndex(
             [
-                pd.Timestamp(
-                    self._session_close(session_date, calendar_closes)
-                ).tz_convert("UTC")
+                pd.Timestamp(self._session_close(session_date, calendar_closes)).tz_convert("UTC")
                 for session_date in local_index.date
             ]
         )
@@ -1598,20 +1582,16 @@ class AlpacaService:
         timestamps: list[pd.Timestamp] = []
         for session_date, group in working.groupby("_session_date", sort=True):
             group = group.sort_index()
-            actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(
-                minutes=30
-            )
+            actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(minutes=30)
             regular_close = self._session_close(session_date, calendar_closes)
             if actual_end < regular_close:
                 continue
-            if session_date == end_date and end_timestamp < pd.Timestamp(
-                regular_close
-            ).tz_convert("UTC"):
+            if session_date == end_date and end_timestamp < pd.Timestamp(regular_close).tz_convert(
+                "UTC"
+            ):
                 continue
             rows.append(self._aggregate_bar_group(group))
-            session_midnight = datetime.combine(
-                session_date, datetime_time(0, 0), tzinfo=ET
-            )
+            session_midnight = datetime.combine(session_date, datetime_time(0, 0), tzinfo=ET)
             timestamps.append(pd.Timestamp(session_midnight).tz_convert("UTC"))
         if not rows:
             return pd.DataFrame(
@@ -1657,9 +1637,7 @@ class AlpacaService:
                 bucket_start + timedelta(hours=1),
                 self._session_close(session_date, calendar_closes),
             )
-            actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(
-                minutes=30
-            )
+            actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(minutes=30)
             if actual_end < expected_end:
                 continue
             rows.append(self._aggregate_bar_group(group))
@@ -1694,7 +1672,13 @@ class AlpacaService:
             return frame
         result = frame.rename(columns={"trade_count": "trades", "vwap": "vwap"})
         result.index = pd.to_datetime(result.index, utc=True)
-        return result[[column for column in ["open", "high", "low", "close", "volume", "trades", "vwap"] if column in result.columns]].sort_index()
+        return result[
+            [
+                column
+                for column in ["open", "high", "low", "close", "volume", "trades", "vwap"]
+                if column in result.columns
+            ]
+        ].sort_index()
 
     def get_snapshots(self, symbols: list[str]) -> dict[str, Any]:
         """Latest IEX trade plus today's and the previous IEX daily bar."""
@@ -1722,12 +1706,15 @@ class AlpacaService:
             page_token = None
             for _page in range(10):
                 request = GetOptionContractsRequest(
-                    underlying_symbols=[underlying.upper()], status=status,
-                    expiration_date_gte=expiration_gte, expiration_date_lte=expiration_lte,
+                    underlying_symbols=[underlying.upper()],
+                    status=status,
+                    expiration_date_gte=expiration_gte,
+                    expiration_date_lte=expiration_lte,
                     type=ContractType.CALL if right == "call" else ContractType.PUT,
                     strike_price_gte=None if strike_gte is None else f"{strike_gte:.2f}",
                     strike_price_lte=None if strike_lte is None else f"{strike_lte:.2f}",
-                    limit=limit, page_token=page_token,
+                    limit=limit,
+                    page_token=page_token,
                 )
                 trading = self._snapshot_trading_client()
                 response = self._resilient_call(
@@ -1745,7 +1732,11 @@ class AlpacaService:
 
     def get_option_activities(self, after: date) -> list[dict[str, Any]]:
         """Option expiry (OPEXP), exercise (OPEXC) and assignment (OPASN) events since a date."""
-        params = {"activity_types": "OPEXP,OPEXC,OPASN", "after": after.isoformat(), "page_size": 100}
+        params = {
+            "activity_types": "OPEXP,OPEXC,OPASN",
+            "after": after.isoformat(),
+            "page_size": 100,
+        }
         trading = self._snapshot_trading_client()
         rows = self._resilient_call(
             "trading",
@@ -1785,10 +1776,13 @@ class AlpacaService:
             )
         )
 
-    def get_option_bars(self, symbols: list[str], timeframe: str, start: datetime, end: datetime) -> dict[str, pd.DataFrame]:
+    def get_option_bars(
+        self, symbols: list[str], timeframe: str, start: datetime, end: datetime
+    ) -> dict[str, pd.DataFrame]:
         """Historical option bars (available since February 2024), regular and extended rows as reported."""
-        request = OptionBarsRequest(symbol_or_symbols=symbols, timeframe=self.timeframe(timeframe),
-                                    start=start, end=end)
+        request = OptionBarsRequest(
+            symbol_or_symbols=symbols, timeframe=self.timeframe(timeframe), start=start, end=end
+        )
         try:
             response = self._data_read(
                 "option_bars",
@@ -1820,9 +1814,7 @@ class AlpacaService:
     def get_latest_quotes(self, symbols: list[str]) -> dict[str, Any]:
         request = StockLatestQuoteRequest(symbol_or_symbols=symbols, feed=DataFeed.IEX)
         return serialize_model(
-            self._data_read(
-                "latest_quotes", lambda client: client.get_stock_latest_quote(request)
-            )
+            self._data_read("latest_quotes", lambda client: client.get_stock_latest_quote(request))
         )
 
     def _recover_order_by_client_id(
@@ -1877,8 +1869,8 @@ class AlpacaService:
                 raise safe from exc
             if self._is_transport_error(exc):
                 self._refresh_session("trading", client=trading)
-            recovery_state, recovered, recovery_error = (
-                self._recover_order_by_client_id(trading, client_order_id)
+            recovery_state, recovered, recovery_error = self._recover_order_by_client_id(
+                trading, client_order_id
             )
             if recovery_state == "found":
                 self._trading_circuit.success()
@@ -1892,9 +1884,7 @@ class AlpacaService:
                     self._refresh_session("trading", client=trading)
                 self._invalidate_trading_cache()
                 self._mark_operation_failure("trading", "submit_order", failure)
-                opened = self._trading_circuit.failure(
-                    str(safe), self._error_category(failure)
-                )
+                opened = self._trading_circuit.failure(str(safe), self._error_category(failure))
                 if opened:
                     logger.warning("Alpaca trading circuit opened after ambiguous order submit")
                 raise AlpacaAmbiguousOrderError(client_order_id) from exc
@@ -1912,9 +1902,7 @@ class AlpacaService:
             self._invalidate_trading_cache()
             return serialize_model(order)
 
-    def _trading_mutation_once(
-        self, operation: str, callback: Callable[[Any], Any]
-    ) -> Any:
+    def _trading_mutation_once(self, operation: str, callback: Callable[[Any], Any]) -> Any:
         """Bound a mutation without replaying it after an ambiguous transport failure."""
         trading = self._snapshot_trading_client()
         self._trading_circuit.before_call()
@@ -1927,9 +1915,7 @@ class AlpacaService:
                     self._refresh_session("trading", client=trading)
                 self._invalidate_trading_cache()
                 self._mark_operation_failure("trading", operation, exc)
-                opened = self._trading_circuit.failure(
-                    str(safe), self._error_category(exc)
-                )
+                opened = self._trading_circuit.failure(str(safe), self._error_category(exc))
                 if opened:
                     logger.warning("Alpaca trading circuit opened after %s", operation)
                 raise safe from exc
@@ -2005,9 +1991,7 @@ class AlpacaService:
             params["trail_percent"] = value
         else:
             params["trail_price"] = value
-        return self._submit_order_safely(
-            TrailingStopOrderRequest(**params), client_order_id
-        )
+        return self._submit_order_safely(TrailingStopOrderRequest(**params), client_order_id)
 
     def submit_exit_order(
         self, symbol: str, qty: float, client_order_id: str, side: str = "sell"
@@ -2051,9 +2035,7 @@ class AlpacaService:
 
     def cancel_all_orders(self) -> list[Any]:
         return serialize_model(
-            self._trading_mutation_once(
-                "cancel_all_orders", lambda client: client.cancel_orders()
-            )
+            self._trading_mutation_once("cancel_all_orders", lambda client: client.cancel_orders())
         )
 
     def cancel_symbol_orders(self, symbol: str) -> None:
@@ -2147,9 +2129,7 @@ class AlpacaService:
             if asyncio.get_running_loop() is main_loop:
                 await invoke_callback(callback, payload)
                 return
-            future = asyncio.run_coroutine_threadsafe(
-                invoke_callback(callback, payload), main_loop
-            )
+            future = asyncio.run_coroutine_threadsafe(invoke_callback(callback, payload), main_loop)
             await asyncio.wrap_future(future)
 
         async def on_bar(bar: Any) -> None:

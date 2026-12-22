@@ -1,15 +1,13 @@
 """Regression and performance tests for batch-preloaded, offloaded order reconciliation."""
+
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone, UTC
 import gc
 import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, event, inspect as sa_inspect, select
-from sqlalchemy.orm import sessionmaker
-
 from app.config import Settings
 from app.database import Base
 from app.models import (
@@ -24,6 +22,9 @@ from app.models import (
 from app.services import engine as engine_module
 from app.services import order_state
 from app.services.engine import TradingEngine
+from sqlalchemy import create_engine, event, select
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.orm import sessionmaker
 
 
 class BenchmarkBroker:
@@ -31,7 +32,12 @@ class BenchmarkBroker:
     paper = True
     base_url = "https://paper-api.alpaca.markets"
 
-    def __init__(self, orders: list[dict], open_orders: list[dict] | None = None, positions: list[dict] | None = None):
+    def __init__(
+        self,
+        orders: list[dict],
+        open_orders: list[dict] | None = None,
+        positions: list[dict] | None = None,
+    ):
         self.orders = orders
         self.open_orders = open_orders or []
         self.positions = positions or []
@@ -292,12 +298,18 @@ async def test_reconcile_orders_query_count_stays_bounded(tmp_path, monkeypatch)
                 single_orders=250 if external_count == 50 else 200,
                 external_orders=external_count,
             )
-            assert len(TradingEngine._flatten_orders(broker.orders)) == 900 if external_count == 50 else 900
+            assert (
+                len(TradingEngine._flatten_orders(broker.orders)) == 900
+                if external_count == 50
+                else 900
+            )
 
             statements: list[str] = []
 
-            def _count_sql(conn, cursor, statement, parameters, context, executemany):
-                statements.append(statement)
+            def _count_sql(
+                conn, cursor, statement, parameters, context, executemany, _stmts=statements
+            ):
+                _stmts.append(statement)
 
             event.listen(db_engine, "before_cursor_execute", _count_sql)
             try:
@@ -369,7 +381,9 @@ async def test_reconcile_orders_does_not_block_event_loop(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_historical_leg_recovery_auxiliary_dirty_check_and_external_sell_quarantine(tmp_path, monkeypatch):
+async def test_historical_leg_recovery_auxiliary_dirty_check_and_external_sell_quarantine(
+    tmp_path, monkeypatch
+):
     """Verify historical leg parent recovery, AuxiliaryIntent dirty-skip, and external sell quarantine."""
     now = datetime.now(UTC)
     recent_ts = now.isoformat()

@@ -19,11 +19,11 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable, Iterable
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -40,9 +40,9 @@ DEFAULT_INITIAL_BARS = 600
 KEEP_BARS = {"1Day": 600}
 DEFAULT_KEEP_BARS = 1000
 SNAPSHOT_SECONDS = 10.0
-ACTIVE_SECONDS = 15 * 60       # keep a viewed chart warm this long after the last view
-EVICT_SECONDS = 3 * 3600        # drop unused non-watchlist intraday frames after this long
-WARM_TIMEFRAMES = ("15Min",)    # intraday frames kept warm for every watchlist symbol
+ACTIVE_SECONDS = 15 * 60  # keep a viewed chart warm this long after the last view
+EVICT_SECONDS = 3 * 3600  # drop unused non-watchlist intraday frames after this long
+WARM_TIMEFRAMES = ("15Min",)  # intraday frames kept warm for every watchlist symbol
 
 
 def _now() -> datetime:
@@ -66,15 +66,20 @@ def fresh_seconds(timeframe: str, active: bool) -> float:
 class Entry:
     frame: pd.DataFrame
     feed: str | None
-    fetched_at: float          # monotonic
+    fetched_at: float  # monotonic
     fetched_wall: datetime
     last_access: float = 0.0
     saved_at: float = 0.0
 
 
 class MarketCache:
-    def __init__(self, client_factory: Callable[[], Any | None], directory: Path | str | None = None,
-                 monotonic: Callable[[], float] = time.monotonic, clock: Callable[[], datetime] = _now):
+    def __init__(
+        self,
+        client_factory: Callable[[], Any | None],
+        directory: Path | str | None = None,
+        monotonic: Callable[[], float] = time.monotonic,
+        clock: Callable[[], datetime] = _now,
+    ):
         self._client_factory = client_factory
         self._client: Any | None = None
         self._client_checked: float | None = None
@@ -101,7 +106,11 @@ class MarketCache:
         except Exception:
             logger.exception("Market cache could not build its data client")
             self._client = None
-        return self._client if self._client is not None and getattr(self._client, "configured", False) else None
+        return (
+            self._client
+            if self._client is not None and getattr(self._client, "configured", False)
+            else None
+        )
 
     @property
     def available(self) -> bool:
@@ -124,8 +133,12 @@ class MarketCache:
             for path in folder.glob("*.json"):
                 try:
                     data = json.loads(path.read_text())
-                    index = pd.DatetimeIndex(pd.to_datetime(data["index"], utc=True), name="timestamp")
-                    frame = pd.DataFrame(data["data"], index=index, columns=data["columns"]).astype(float)
+                    index = pd.DatetimeIndex(
+                        pd.to_datetime(data["index"], utc=True), name="timestamp"
+                    )
+                    frame = pd.DataFrame(data["data"], index=index, columns=data["columns"]).astype(
+                        float
+                    )
                     frame = frame[~frame.index.duplicated(keep="last")].sort_index()
                     fetched_wall = datetime.fromisoformat(data["fetched_at"])
                 except Exception:
@@ -133,8 +146,13 @@ class MarketCache:
                     continue
                 age = max(0.0, (self._clock() - fetched_wall).total_seconds())
                 self._entries[(path.stem.upper(), timeframe)] = Entry(
-                    frame, data.get("feed"), self._monotonic() - age, fetched_wall,
-                    last_access=self._monotonic() - ACTIVE_SECONDS, saved_at=self._monotonic())
+                    frame,
+                    data.get("feed"),
+                    self._monotonic() - age,
+                    fetched_wall,
+                    last_access=self._monotonic() - ACTIVE_SECONDS,
+                    saved_at=self._monotonic(),
+                )
                 count += 1
         return count
 
@@ -147,9 +165,13 @@ class MarketCache:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             frame = entry.frame
-            payload = {"feed": entry.feed, "fetched_at": entry.fetched_wall.isoformat(),
-                       "index": [stamp.isoformat() for stamp in frame.index],
-                       "columns": list(frame.columns), "data": frame.to_numpy().tolist()}
+            payload = {
+                "feed": entry.feed,
+                "fetched_at": entry.fetched_wall.isoformat(),
+                "index": [stamp.isoformat() for stamp in frame.index],
+                "columns": list(frame.columns),
+                "data": frame.to_numpy().tolist(),
+            }
             temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps(payload))
             os.replace(temp, path)
@@ -168,7 +190,8 @@ class MarketCache:
 
     def _fresh(self, entry: Entry | None, timeframe: str) -> bool:
         return entry is not None and self._monotonic() - entry.fetched_at < fresh_seconds(
-            timeframe, market_active(self._clock()))
+            timeframe, market_active(self._clock())
+        )
 
     def bars(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
         """Cached bars; refreshes only when the cache is older than its freshness window."""
@@ -217,17 +240,31 @@ class MarketCache:
         now = self._clock()
         warm = [symbol for symbol in symbols if self._has_data(symbol, timeframe)]
         cold = [symbol for symbol in symbols if symbol not in warm]
-        overlap = timedelta(days=10) if timeframe == "1Day" else timedelta(minutes=TIMEFRAMES[timeframe] * 3)
+        overlap = (
+            timedelta(days=10)
+            if timeframe == "1Day"
+            else timedelta(minutes=TIMEFRAMES[timeframe] * 3)
+        )
         if warm:
-            start = min(self._entries[(symbol, timeframe)].frame.index[-1] for symbol in warm).to_pydatetime() - overlap
+            start = (
+                min(
+                    self._entries[(symbol, timeframe)].frame.index[-1] for symbol in warm
+                ).to_pydatetime()
+                - overlap
+            )
             self._fetch_merge(client, warm, timeframe, start, now)
-        for symbol in cold:   # initial history is large; fetch one symbol at a time
-            days = AlpacaService._recent_window_days(timeframe, INITIAL_BARS.get(timeframe, DEFAULT_INITIAL_BARS))
+        for symbol in cold:  # initial history is large; fetch one symbol at a time
+            days = AlpacaService._recent_window_days(
+                timeframe, INITIAL_BARS.get(timeframe, DEFAULT_INITIAL_BARS)
+            )
             self._fetch_merge(client, [symbol], timeframe, now - timedelta(days=days), now)
 
-    def _fetch_merge(self, client: Any, symbols: list[str], timeframe: str, start: datetime, end: datetime) -> None:
-        frames = client.get_bars(symbols, timeframe, start, end, limit=None,
-                                 feed="sip" if timeframe == "1Day" else "iex")
+    def _fetch_merge(
+        self, client: Any, symbols: list[str], timeframe: str, start: datetime, end: datetime
+    ) -> None:
+        frames = client.get_bars(
+            symbols, timeframe, start, end, limit=None, feed="sip" if timeframe == "1Day" else "iex"
+        )
         keep = KEEP_BARS.get(timeframe, DEFAULT_KEEP_BARS)
         for symbol in symbols:
             fresh = frames.get(symbol, pd.DataFrame())
@@ -235,7 +272,11 @@ class MarketCache:
             previous = self._entries.get(key)
             if fresh.empty and previous is not None and not previous.frame.empty:
                 continue
-            if previous is not None and fresh.attrs.get("data_feed") and previous.feed != fresh.attrs["data_feed"]:
+            if (
+                previous is not None
+                and fresh.attrs.get("data_feed")
+                and previous.feed != fresh.attrs["data_feed"]
+            ):
                 previous = None
             if previous is not None and not previous.frame.empty:
                 merged = pd.concat([previous.frame, fresh]) if not fresh.empty else previous.frame
@@ -244,10 +285,19 @@ class MarketCache:
                 merged = fresh
             merged = merged.tail(keep).copy()
             merged.attrs = {}
-            feed = fresh.attrs.get("data_feed") if not fresh.empty else (previous.feed if previous else None)
-            entry = Entry(merged, feed, self._monotonic(), self._clock(),
-                          last_access=previous.last_access if previous else self._monotonic(),
-                          saved_at=previous.saved_at if previous else 0.0)
+            feed = (
+                fresh.attrs.get("data_feed")
+                if not fresh.empty
+                else (previous.feed if previous else None)
+            )
+            entry = Entry(
+                merged,
+                feed,
+                self._monotonic(),
+                self._clock(),
+                last_access=previous.last_access if previous else self._monotonic(),
+                saved_at=previous.saved_at if previous else 0.0,
+            )
             with self._entries_lock:
                 self._entries[key] = entry
             if not fresh.empty:
@@ -259,8 +309,12 @@ class MarketCache:
 
         def stale_of(items: list[str]) -> list[str]:
             now = self._monotonic()
-            return [symbol for symbol in items
-                    if symbol not in self._snapshots or now - self._snapshots[symbol][0] >= SNAPSHOT_SECONDS]
+            return [
+                symbol
+                for symbol in items
+                if symbol not in self._snapshots
+                or now - self._snapshots[symbol][0] >= SNAPSHOT_SECONDS
+            ]
 
         if stale_of(symbols):
             with self._snapshot_lock:
@@ -273,7 +327,9 @@ class MarketCache:
                     for symbol in stale:
                         if symbol in fetched:
                             self._snapshots[symbol] = (self._monotonic(), fetched[symbol])
-        return {symbol: self._snapshots[symbol][1] for symbol in symbols if symbol in self._snapshots}
+        return {
+            symbol: self._snapshots[symbol][1] for symbol in symbols if symbol in self._snapshots
+        }
 
     def quotes(self, symbols: list[str]) -> dict[str, Any]:
         """Quote rows without waiting for cold daily history.
@@ -297,8 +353,16 @@ class MarketCache:
             if entry is None:
                 # Placeholder so the background loop picks the symbol up on its next pass.
                 with self._entries_lock:
-                    self._entries.setdefault((symbol, "1Day"), Entry(pd.DataFrame(), None, float("-inf"), self._clock(),
-                                                                    last_access=self._monotonic()))
+                    self._entries.setdefault(
+                        (symbol, "1Day"),
+                        Entry(
+                            pd.DataFrame(),
+                            None,
+                            float("-inf"),
+                            self._clock(),
+                            last_access=self._monotonic(),
+                        ),
+                    )
         return {"as_of": self._clock().isoformat(), "errors": errors, "quotes": quotes}
 
     # ----- background ---------------------------------------------------
@@ -322,11 +386,19 @@ class MarketCache:
         for (symbol, timeframe), entry in list(self._entries.items()):
             if now - entry.last_access < ACTIVE_SECONDS:
                 wanted[timeframe].add(symbol)
-            elif timeframe != "1Day" and symbol not in wanted[timeframe] and now - entry.last_access > EVICT_SECONDS:
+            elif (
+                timeframe != "1Day"
+                and symbol not in wanted[timeframe]
+                and now - entry.last_access > EVICT_SECONDS
+            ):
                 with self._entries_lock:
                     self._entries.pop((symbol, timeframe), None)
         for timeframe, symbols in wanted.items():
-            due = [symbol for symbol in sorted(symbols) if not self._fresh(self._entries.get((symbol, timeframe)), timeframe)]
+            due = [
+                symbol
+                for symbol in sorted(symbols)
+                if not self._fresh(self._entries.get((symbol, timeframe)), timeframe)
+            ]
             warm = [symbol for symbol in due if self._has_data(symbol, timeframe)]
             cold = [symbol for symbol in due if symbol not in warm]
             # Warm symbols share one small incremental request; each cold symbol
@@ -341,7 +413,12 @@ class MarketCache:
             if acquired:
                 self.refresh(acquired, timeframe)
         except Exception:
-            logger.warning("Market cache refresh failed for %s %s", timeframe, ",".join(acquired), exc_info=True)
+            logger.warning(
+                "Market cache refresh failed for %s %s",
+                timeframe,
+                ",".join(acquired),
+                exc_info=True,
+            )
         finally:
             for symbol in acquired:
                 locks[symbol].release()

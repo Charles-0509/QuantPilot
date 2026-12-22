@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Annotated, Any, Literal, Union
+from typing import Annotated, Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
-
 
 Timeframe = Literal["5Min", "15Min", "30Min", "1Hour", "1Day"]
 IndicatorName = Literal[
@@ -382,21 +381,21 @@ class ConnectionConfigRead(BaseModel):
 
 
 class BrokerConfigTarget(BaseModel):
-    broker: Literal['alpaca', 'ibkr'] = 'alpaca'
-    trading_mode: Literal['paper', 'live'] = 'paper'
-    ibkr_gateway_url: str = 'https://127.0.0.1:5000/v1/api'
-    ibkr_account_id: str = ''
+    broker: Literal["alpaca", "ibkr"] = "alpaca"
+    trading_mode: Literal["paper", "live"] = "paper"
+    ibkr_gateway_url: str = "https://127.0.0.1:5000/v1/api"
+    ibkr_account_id: str = ""
     ibkr_verify_tls: bool = True
     revision: int = Field(default=0, ge=0)
 
 
 class MarketDataSourceUpdate(BaseModel):
-    source: Literal['alpaca', 'ibkr'] = 'alpaca'
+    source: Literal["alpaca", "ibkr"] = "alpaca"
 
 
 class BrokerConfigUpdate(BrokerConfigTarget):
-    confirmation_text: str = ''
-    challenge_token: str = ''
+    confirmation_text: str = ""
+    challenge_token: str = ""
 
 
 class AuthSetupRequest(BaseModel):

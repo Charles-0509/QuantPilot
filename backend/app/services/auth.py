@@ -4,7 +4,7 @@ import hashlib
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, Request, Response, status
 from pwdlib import PasswordHash
@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.models import AuthUser, OAuthAccessToken, utcnow
-
 
 SESSION_COOKIE = "quantpilot_session"
 CSRF_COOKIE = "quantpilot_csrf"
@@ -124,7 +123,9 @@ def request_token(request: Request) -> tuple[str | None, bool]:
     return request.cookies.get(SESSION_COOKIE), True
 
 
-def authenticate_raw_token(db: Session, raw_token: str | None, *, via_cookie: bool) -> AuthenticatedSession | None:
+def authenticate_raw_token(
+    db: Session, raw_token: str | None, *, via_cookie: bool
+) -> AuthenticatedSession | None:
     if not raw_token:
         return None
     record = db.scalar(

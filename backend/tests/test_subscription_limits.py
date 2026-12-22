@@ -1,12 +1,8 @@
 import asyncio
 from copy import deepcopy
 
-import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 import app.api as api_module
+import pytest
 from app.api import (
     MAX_SUBSCRIBED_SYMBOLS,
     SUBSCRIPTION_LIMIT_DETAIL,
@@ -21,6 +17,9 @@ from app.database import Base
 from app.models import Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
 from app.schemas import RuleDefinition, StrategyCreate, WatchlistItemCreate, WatchlistUpdate
 from app.templates import TEMPLATES
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 class ConfiguredAlpaca:
@@ -62,9 +61,7 @@ def test_watchlist_rejects_union_over_free_iex_limit(tmp_path) -> None:
         db.commit()
 
         with pytest.raises(HTTPException) as captured:
-            update_watchlist(
-                WatchlistUpdate(symbols=_symbols("B", 16)), db, user_id=7
-            )
+            update_watchlist(WatchlistUpdate(symbols=_symbols("B", 16)), db, user_id=7)
 
         assert captured.value.status_code == 409
         assert captured.value.detail == SUBSCRIPTION_LIMIT_DETAIL
@@ -134,11 +131,7 @@ def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path, mo
         db.flush()
         db.add(_strategy("enabled-strategy", _symbols("A", 20), enabled=True))
         for position, symbol in enumerate(_symbols("B", 10)):
-            db.add(
-                WatchlistItem(
-                    user_id=7, symbol=symbol, group_id=group.id, position=position
-                )
-            )
+            db.add(WatchlistItem(user_id=7, symbol=symbol, group_id=group.id, position=position))
         db.commit()
 
         assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS

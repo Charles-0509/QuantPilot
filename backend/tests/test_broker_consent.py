@@ -1,20 +1,20 @@
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
 from app import broker_api, database
 from app.config import Settings, get_settings
 from app.database import Base
-from app.models import BrokerSettings, BrokerLiveChallenge, EngineState, RiskSettings
+from app.models import BrokerLiveChallenge, BrokerSettings, EngineState, RiskSettings
 from app.schemas import BrokerConfigTarget, BrokerConfigUpdate
-from app.services import engine as engine_module, runtime as runtime_module
-from app.services.engine import TradingEngine
-from app.services.runtime import UserRuntime
-from app.services.ibkr_service import IBKRService
+from app.services import engine as engine_module
+from app.services import runtime as runtime_module
 from app.services.broker_config import LIVE_CONFIRMATION_TEXT
+from app.services.engine import TradingEngine
+from app.services.ibkr_service import IBKRService
+from app.services.runtime import UserRuntime
+from fastapi import HTTPException
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 @pytest.fixture
@@ -207,7 +207,9 @@ def test_default_is_alpaca_paper(context):
 
 
 @pytest.mark.parametrize("saved_url", [None, "https://localhost:5001/v1/api"])
-def test_gateway_default_uses_server_config_without_overwriting_saved_url(context, monkeypatch, saved_url):
+def test_gateway_default_uses_server_config_without_overwriting_saved_url(
+    context, monkeypatch, saved_url
+):
     db, _ = context
     monkeypatch.setenv("IBKR_GATEWAY_URL", "https://localhost:5050/v1/api")
     get_settings.cache_clear()

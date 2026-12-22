@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import pandas as pd
-import pytest
-
 import app.services.indicators as indicators_module
 import app.services.rules as rules_module
+import pandas as pd
+import pytest
 from app.schemas import Condition, ConditionGroup, Operand
 from app.services.indicators import indicator_series
 from app.services.rules import RuleResult, evaluate_latest, evaluate_tree
@@ -454,4 +453,3 @@ def test_guardrails_empty_frame_immutability_errors_and_ephemeral_cache() -> Non
     )
     with pytest.raises(ValueError, match="不支持的指标"):
         indicator_series(frame([10, 11]), bad_operand)
-

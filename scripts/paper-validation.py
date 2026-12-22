@@ -6,24 +6,24 @@ start/finish require --execute. status is read-only except a local report file.
 """
 
 import argparse
-from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone, UTC
 import json
-from pathlib import Path
 import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import requests  # noqa: E402
-from sqlalchemy import select  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
 from app.models import AuthUser, OAuthAccessToken, OrderRecord, Signal, StrategyPosition  # noqa: E402
-from app.services.auth import issue_session  # noqa: E402
-from app.services.runtime import UserRuntimeManager  # noqa: E402
-from app.services.rules import evaluate_tree  # noqa: E402
 from app.schemas import RuleDefinition  # noqa: E402
+from app.services.auth import issue_session  # noqa: E402
+from app.services.rules import evaluate_tree  # noqa: E402
+from app.services.runtime import UserRuntimeManager  # noqa: E402
 from app.validation_rules import SYMBOLS, validation_definitions  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 
 
 def utc(value):
@@ -83,8 +83,8 @@ def start(args, path):
     if path.exists():
         raise RuntimeError("此运行已存在；请先查看status，禁止重复启动")
     alpaca = broker(args.user_id)
-    if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca' or not getattr(alpaca, 'paper', True):
-        raise RuntimeError('此验证只获授权使用Alpaca Paper，当前券商/账户环境不匹配')
+    if getattr(alpaca, "broker_name", "alpaca") != "alpaca" or not getattr(alpaca, "paper", True):
+        raise RuntimeError("此验证只获授权使用Alpaca Paper，当前券商/账户环境不匹配")
     clock = alpaca.get_clock()
     now = datetime.now(UTC)
     if not clock.get("is_open") or utc(clock["next_close"]) - now < timedelta(minutes=35):
@@ -260,11 +260,14 @@ def status(args, path):
 
 def finish(args, path):
     run = json.loads(path.read_text())
-    current = broker(run['user_id'])
-    if getattr(current, 'broker_name', 'alpaca') != 'alpaca' or not getattr(current, 'paper', True):
-        raise RuntimeError('账户已切换，拒绝跨券商恢复旧验证设置')
-    if run.get('broker_account_id') and str(current.get_account().get('id') or '') != run['broker_account_id']:
-        raise RuntimeError('账户已切换，拒绝恢复其他账户的验证设置')
+    current = broker(run["user_id"])
+    if getattr(current, "broker_name", "alpaca") != "alpaca" or not getattr(current, "paper", True):
+        raise RuntimeError("账户已切换，拒绝跨券商恢复旧验证设置")
+    if (
+        run.get("broker_account_id")
+        and str(current.get_account().get("id") or "") != run["broker_account_id"]
+    ):
+        raise RuntimeError("账户已切换，拒绝恢复其他账户的验证设置")
     report = status(args, path)
     if any(
         r["owned_qty"] > 1e-8

@@ -4,8 +4,8 @@ Revision ID: 0010_cash_sweep_controls
 Revises: 0009_broker_settings
 """
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0010_cash_sweep_controls"
 down_revision = "0009_broker_settings"

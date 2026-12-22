@@ -4,9 +4,8 @@ Revision ID: 0003_auth
 Revises: 0002_connection_config
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0003_auth"
 down_revision = "0002_connection_config"
@@ -33,7 +32,9 @@ def upgrade() -> None:
             sa.PrimaryKeyConstraint("id"),
             sa.UniqueConstraint("username_normalized"),
         )
-        op.create_index("ix_auth_users_username_normalized", "auth_users", ["username_normalized"], unique=True)
+        op.create_index(
+            "ix_auth_users_username_normalized", "auth_users", ["username_normalized"], unique=True
+        )
     if "oauth_access_tokens" not in tables:
         op.create_table(
             "oauth_access_tokens",
@@ -50,7 +51,9 @@ def upgrade() -> None:
             sa.UniqueConstraint("token_hash"),
         )
         op.create_index("ix_oauth_access_tokens_user_id", "oauth_access_tokens", ["user_id"])
-        op.create_index("ix_oauth_access_tokens_token_hash", "oauth_access_tokens", ["token_hash"], unique=True)
+        op.create_index(
+            "ix_oauth_access_tokens_token_hash", "oauth_access_tokens", ["token_hash"], unique=True
+        )
         op.create_index("ix_oauth_access_tokens_expires_at", "oauth_access_tokens", ["expires_at"])
         op.create_index("ix_oauth_access_tokens_revoked_at", "oauth_access_tokens", ["revoked_at"])
 

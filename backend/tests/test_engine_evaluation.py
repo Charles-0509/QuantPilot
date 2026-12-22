@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-
+from app.config import Settings
 from app.database import Base
 from app.models import (
     EventLog,
@@ -19,7 +17,8 @@ from app.models import (
 )
 from app.services import engine as engine_module
 from app.services.engine import TradingEngine
-from app.config import Settings
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
 
 def _definition(
@@ -163,9 +162,7 @@ class CountingAlpaca:
             },
         }
 
-    def recent_bars(
-        self, symbols: list[str], timeframe: str, bars: int
-    ) -> dict[str, pd.DataFrame]:
+    def recent_bars(self, symbols: list[str], timeframe: str, bars: int) -> dict[str, pd.DataFrame]:
         self.calls["bars"] += 1
         self.recent_calls.append((list(symbols), timeframe, bars))
         if self.bars_failures:
@@ -223,9 +220,7 @@ def _add_strategies(sessions, count: int = 9) -> None:
                     description="",
                     is_template=False,
                     enabled=True,
-                    definition=_definition(
-                        f"Shared strategy {index}", warmup_bars=30 + index
-                    ),
+                    definition=_definition(f"Shared strategy {index}", warmup_bars=30 + index),
                 )
             )
         db.commit()
@@ -297,9 +292,7 @@ async def test_connection_failure_is_rate_limited_and_recovery_logged_once(
 
 
 @pytest.mark.asyncio
-async def test_first_trading_snapshot_failure_stops_later_calls(
-    tmp_path, monkeypatch
-) -> None:
+async def test_first_trading_snapshot_failure_stops_later_calls(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
@@ -329,9 +322,7 @@ async def test_auxiliary_degradation_does_not_block_engine_but_critical_failure_
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
     alpaca.connection_state = "degraded"
-    alpaca.failed_operations = [
-        {"channel": "data", "operation": "latest_quotes"}
-    ]
+    alpaca.failed_operations = [{"channel": "data", "operation": "latest_quotes"}]
     engine = TradingEngine(
         Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")),
         alpaca,
@@ -365,9 +356,7 @@ async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_fail
 
     alpaca.market_open = False
     alpaca.connection_state = "degraded"
-    alpaca.failed_operations = [
-        {"channel": "trading", "operation": "orders:open"}
-    ]
+    alpaca.failed_operations = [{"channel": "trading", "operation": "orders:open"}]
     await engine.evaluate_active_strategies(force=True)
 
     with sessions() as db:
@@ -382,9 +371,7 @@ async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_fail
 
 
 @pytest.mark.asyncio
-async def test_failed_bar_snapshot_does_not_consume_latest_bar(
-    tmp_path, monkeypatch
-) -> None:
+async def test_failed_bar_snapshot_does_not_consume_latest_bar(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
@@ -463,9 +450,7 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     )
 
     await engine.evaluate_active_strategies(force=True)
-    assert engine._last_evaluated[("boundary-strategy", "SPY")] == (
-        "2026-07-15T13:45:00+00:00"
-    )
+    assert engine._last_evaluated[("boundary-strategy", "SPY")] == ("2026-07-15T13:45:00+00:00")
     assert evaluations == [
         pd.Timestamp("2026-07-15T13:45:00Z"),
         pd.Timestamp("2026-07-15T13:45:00Z"),
@@ -474,9 +459,7 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     now_ref["value"] = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
     await engine.evaluate_active_strategies(force=True)
     await engine.evaluate_active_strategies(force=True)
-    assert engine._last_evaluated[("boundary-strategy", "SPY")] == (
-        "2026-07-15T14:00:00+00:00"
-    )
+    assert engine._last_evaluated[("boundary-strategy", "SPY")] == ("2026-07-15T14:00:00+00:00")
     assert evaluations == [
         pd.Timestamp("2026-07-15T13:45:00Z"),
         pd.Timestamp("2026-07-15T13:45:00Z"),
@@ -549,9 +532,7 @@ async def test_indicator_period_can_require_more_history_than_configured_warmup(
     tmp_path, monkeypatch
 ) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
-    definition = _definition(
-        "Long indicator strategy", symbols=["SPY"], warmup_bars=30
-    )
+    definition = _definition("Long indicator strategy", symbols=["SPY"], warmup_bars=30)
     definition["entry"]["children"][0]["left"] = {
         "kind": "indicator",
         "indicator": "SMA",
@@ -845,9 +826,7 @@ async def test_legacy_database_over_stream_limit_never_starts_partial_subscripti
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     symbols = ["SPY", "QQQ"] + [f"S{index:02d}" for index in range(29)]
     with sessions() as db:
-        db.add_all(
-            [WatchlistItem(user_id=7, symbol=symbol) for symbol in symbols]
-        )
+        db.add_all([WatchlistItem(user_id=7, symbol=symbol) for symbol in symbols])
         db.commit()
     alpaca = CountingAlpaca()
     engine = TradingEngine(
@@ -936,11 +915,10 @@ async def test_missing_ambiguous_order_unblocks_after_safe_reconciliation_window
 async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars_writes(
     tmp_path, monkeypatch
 ) -> None:
-    from sqlalchemy import event
-
     from app.models import MarketBar
     from app.schemas import RuleDefinition
     from app.services.engine import EvaluationSnapshot, PreparedStrategy
+    from sqlalchemy import event
 
     database_engine, raw_sessions = _sessions(tmp_path, monkeypatch)
     symbols = [f"S{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(30)]
@@ -964,7 +942,9 @@ async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars
             sid = f"prefetched-strat-{idx}"
             direction = "short" if idx == 3 else "long"
             instrument = "option" if idx == 4 else "stock"
-            raw_def = _definition(f"Strat {idx}", symbols=symbols, timeframe="15Min", warmup_bars=30)
+            raw_def = _definition(
+                f"Strat {idx}", symbols=symbols, timeframe="15Min", warmup_bars=30
+            )
             raw_def["direction"] = direction
             raw_def["instrument"] = instrument
             raw_def["entry"]["children"][0]["right"]["value"] = 50  # always matches
@@ -1038,7 +1018,9 @@ async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars
                             last_entry_bar=last_bar,
                         )
                     )
-            prepared.append(PreparedStrategy(strategy=strat, definition=RuleDefinition.model_validate(raw_def)))
+            prepared.append(
+                PreparedStrategy(strategy=strat, definition=RuleDefinition.model_validate(raw_def))
+            )
         db.commit()
 
     position_map = {sym: {"symbol": sym, "qty": "5"} for sym in symbols}
@@ -1100,7 +1082,9 @@ async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars
         assert engine._evaluation_status[(sid, symbols[0])]["outcome"] == "waiting_reconciliation"
         assert engine._evaluation_status[(sid, symbols[1])]["outcome"] == "cooldown"
         if idx in (0, 1, 2, 4):
-            assert engine._evaluation_status[(sid, symbols[2])]["outcome"] == "entry_matched_holding"
+            assert (
+                engine._evaluation_status[(sid, symbols[2])]["outcome"] == "entry_matched_holding"
+            )
         else:
             # Short strategy with positive account qty has owned=0, still blocked by cooldown
             assert engine._evaluation_status[(sid, symbols[2])]["outcome"] == "cooldown"
@@ -1125,7 +1109,12 @@ def test_prefetched_state_matches_standalone_helpers_for_all_instrument_types(
     long_def = RuleDefinition.model_validate(
         {
             **_definition("Long", symbols=["AAPL", "MSFT"]),
-            "position": {"mode": "fixed_qty", "value": 1, "allow_pyramiding": True, "max_additions": 3},
+            "position": {
+                "mode": "fixed_qty",
+                "value": 1,
+                "allow_pyramiding": True,
+                "max_additions": 3,
+            },
             "risk": {"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 2},
         }
     )
@@ -1133,7 +1122,12 @@ def test_prefetched_state_matches_standalone_helpers_for_all_instrument_types(
         {
             **_definition("Short", symbols=["TSLA"]),
             "direction": "short",
-            "position": {"mode": "fixed_qty", "value": 1, "allow_pyramiding": False, "max_additions": 1},
+            "position": {
+                "mode": "fixed_qty",
+                "value": 1,
+                "allow_pyramiding": False,
+                "max_additions": 1,
+            },
             "risk": {"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 2},
         }
     )
@@ -1142,42 +1136,78 @@ def test_prefetched_state_matches_standalone_helpers_for_all_instrument_types(
             **_definition("Opt", symbols=["SPY", "QQQ"]),
             "instrument": "option",
             "option": {"right": "call", "min_dte": 7, "max_dte": 30, "strike_mode": "atm"},
-            "position": {"mode": "fixed_qty", "value": 1, "allow_pyramiding": True, "max_additions": 3},
+            "position": {
+                "mode": "fixed_qty",
+                "value": 1,
+                "allow_pyramiding": True,
+                "max_additions": 3,
+            },
             "risk": {"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 2},
         }
     )
 
     with sessions() as db:
-        db.add_all([
-            Strategy(id="s-long", owner_user_id=7, name="Long", definition={}, enabled=True),
-            Strategy(id="s-short", owner_user_id=7, name="Short", definition={}, enabled=True),
-            Strategy(id="s-opt", owner_user_id=7, name="Opt", definition={}, enabled=True),
-            Signal(
-                id="sig-long", user_id=7, unique_key="sig-long", strategy_id="s-long",
-                symbol="MSFT", bar_timestamp=t_new, action="buy", price=100.0, status="pending_submission",
-            ),
-            Signal(
-                id="sig-opt", user_id=7, unique_key="sig-opt", strategy_id="s-opt",
-                symbol="QQQ261218C00500000", bar_timestamp=t_new, action="buy", price=5.0,
-                status="pending_reconciliation",
-            ),
-            StrategyPosition(
-                user_id=7, strategy_id="s-long", symbol="AAPL", qty=10.0,
-                entry_count=2, last_entry_bar=t_old,
-            ),
-            StrategyPosition(
-                user_id=7, strategy_id="s-short", symbol="TSLA", qty=-4.0,
-                entry_count=1, last_entry_bar=t_new,
-            ),
-            StrategyPosition(
-                user_id=7, strategy_id="s-opt", symbol="SPY261218C00600000", qty=2.0,
-                entry_count=1, last_entry_bar=t_old,
-            ),
-            StrategyPosition(
-                user_id=7, strategy_id="s-opt", symbol="SPY261218C00605000", qty=0.0,
-                entry_count=0, last_entry_bar=t_new,
-            ),
-        ])
+        db.add_all(
+            [
+                Strategy(id="s-long", owner_user_id=7, name="Long", definition={}, enabled=True),
+                Strategy(id="s-short", owner_user_id=7, name="Short", definition={}, enabled=True),
+                Strategy(id="s-opt", owner_user_id=7, name="Opt", definition={}, enabled=True),
+                Signal(
+                    id="sig-long",
+                    user_id=7,
+                    unique_key="sig-long",
+                    strategy_id="s-long",
+                    symbol="MSFT",
+                    bar_timestamp=t_new,
+                    action="buy",
+                    price=100.0,
+                    status="pending_submission",
+                ),
+                Signal(
+                    id="sig-opt",
+                    user_id=7,
+                    unique_key="sig-opt",
+                    strategy_id="s-opt",
+                    symbol="QQQ261218C00500000",
+                    bar_timestamp=t_new,
+                    action="buy",
+                    price=5.0,
+                    status="pending_reconciliation",
+                ),
+                StrategyPosition(
+                    user_id=7,
+                    strategy_id="s-long",
+                    symbol="AAPL",
+                    qty=10.0,
+                    entry_count=2,
+                    last_entry_bar=t_old,
+                ),
+                StrategyPosition(
+                    user_id=7,
+                    strategy_id="s-short",
+                    symbol="TSLA",
+                    qty=-4.0,
+                    entry_count=1,
+                    last_entry_bar=t_new,
+                ),
+                StrategyPosition(
+                    user_id=7,
+                    strategy_id="s-opt",
+                    symbol="SPY261218C00600000",
+                    qty=2.0,
+                    entry_count=1,
+                    last_entry_bar=t_old,
+                ),
+                StrategyPosition(
+                    user_id=7,
+                    strategy_id="s-opt",
+                    symbol="SPY261218C00605000",
+                    qty=0.0,
+                    entry_count=0,
+                    last_entry_bar=t_new,
+                ),
+            ]
+        )
         db.commit()
 
     engine = TradingEngine(
@@ -1199,8 +1229,16 @@ def test_prefetched_state_matches_standalone_helpers_for_all_instrument_types(
     assert engine._has_pending_reconciliation("s-opt", "SPY", state=opt_state) is False
 
     # Position ownership equivalence
-    assert engine._owned_qty("s-long", "AAPL", state=long_state) == engine._owned_qty("s-long", "AAPL") == 10.0
-    assert engine._owned_qty("s-long", "MSFT", state=long_state) == engine._owned_qty("s-long", "MSFT") == 0.0
+    assert (
+        engine._owned_qty("s-long", "AAPL", state=long_state)
+        == engine._owned_qty("s-long", "AAPL")
+        == 10.0
+    )
+    assert (
+        engine._owned_qty("s-long", "MSFT", state=long_state)
+        == engine._owned_qty("s-long", "MSFT")
+        == 0.0
+    )
     assert (
         engine._owned_short_qty("s-short", "TSLA", state=short_state)
         == engine._owned_short_qty("s-short", "TSLA")
@@ -1216,17 +1254,18 @@ def test_prefetched_state_matches_standalone_helpers_for_all_instrument_types(
     assert engine._entry_state("s-long", "AAPL", long_def, state=long_state) == engine._entry_state(
         "s-long", "AAPL", long_def
     )
-    assert engine._entry_block("s-long", "AAPL", long_def, frame, True, state=long_state) == engine._entry_block(
-        "s-long", "AAPL", long_def, frame, True
+    assert engine._entry_block(
+        "s-long", "AAPL", long_def, frame, True, state=long_state
+    ) == engine._entry_block("s-long", "AAPL", long_def, frame, True)
+    assert engine._entry_block(
+        "s-short", "TSLA", short_def, frame, True, state=short_state
+    ) == engine._entry_block("s-short", "TSLA", short_def, frame, True)
+    assert engine._entry_state(
+        "s-opt", "SPY", option_def, include_fill=True, state=opt_state
+    ) == engine._entry_state("s-opt", "SPY", option_def, include_fill=True)
+    assert (
+        engine._entry_block("s-opt", "SPY", option_def, frame, True, state=opt_state) == "cooldown"
     )
-    assert engine._entry_block("s-short", "TSLA", short_def, frame, True, state=short_state) == engine._entry_block(
-        "s-short", "TSLA", short_def, frame, True
-    )
-    assert engine._entry_state("s-opt", "SPY", option_def, include_fill=True, state=opt_state) == engine._entry_state(
-        "s-opt", "SPY", option_def, include_fill=True
-    )
-    assert engine._entry_block("s-opt", "SPY", option_def, frame, True, state=opt_state) == "cooldown"
     assert engine._entry_block("s-opt", "SPY", option_def, frame, True) == "cooldown"
 
     database_engine.dispose()
-

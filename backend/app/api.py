@@ -7,44 +7,44 @@ import re
 import time
 from collections.abc import Iterable
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    HTTPException,
+    Query,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import Response
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, defer
 
 from . import __version__ as APP_VERSION
 from . import database
-from .database import SessionLocal, get_db as get_db
+from .database import SessionLocal
+from .database import get_db as get_db
 from .dependencies import (
     ActiveEngine,
     ActiveRuntime,
     AlpacaClient,
     CurrentUserId,
     DbSession,
-    current_user_id as current_user_id,
-    get_alpaca as get_alpaca,
-    get_engine as get_engine,
-    get_runtime as get_runtime,
-    require_session as require_session,
 )
-
-_DEFAULT_SESSION_LOCAL = SessionLocal
-
-
-def _session_local():
-    return SessionLocal if SessionLocal is not _DEFAULT_SESSION_LOCAL else database.SessionLocal
+from .dependencies import current_user_id as current_user_id
+from .dependencies import get_alpaca as get_alpaca
+from .dependencies import get_engine as get_engine
+from .dependencies import get_runtime as get_runtime
+from .dependencies import require_session as require_session
 from .models import (
     AuxiliaryIntent,
-    BacktestRun,
-    RiskAction,
-    ResearchArtifact,
-    ResearchStudy,
     BacktestArtifact,
+    BacktestRun,
     BrokerSettings,
     ConnectionConfig,
     EngineState,
@@ -52,6 +52,9 @@ from .models import (
     ExecutionIncident,
     LlmSettings,
     OrderRecord,
+    ResearchArtifact,
+    ResearchStudy,
+    RiskAction,
     RiskSettings,
     Signal,
     Strategy,
@@ -63,9 +66,6 @@ from .models import (
 )
 from .schemas import (
     AccountCancelAction,
-    ResearchStudyCreate,
-    ResearchTrialRequest,
-    ResearchFreezeRequest,
     BacktestRead,
     BacktestRequest,
     BacktestSummaryRead,
@@ -73,6 +73,9 @@ from .schemas import (
     ConnectionConfigUpdate,
     EngineAction,
     LlmSettingsUpdate,
+    ResearchFreezeRequest,
+    ResearchStudyCreate,
+    ResearchTrialRequest,
     RiskSettingsRead,
     RiskSettingsUpdate,
     RuleDefinition,
@@ -86,29 +89,38 @@ from .schemas import (
     WatchlistItemUpdate,
     WatchlistUpdate,
 )
+from .services import execution_scope, order_state, research
 from .services.alpaca_service import AlpacaService
-from .services.option_backtest import OPTION_DATA_START, RecordingOptionHistory, run_option_backtest
 from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_bars import extract_artifact_bars
 from .services.backtest_compare import compare_feeds, compare_with_paper
-from .services.rules import required_history
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
-from .services.performance import EXIT_LABELS, _fill_time as fill_time, _fee, exit_kind, strategy_performance
-from .services import research, order_state, execution_scope
-from .services.instruments import is_option_symbol
-from .services.strategy_ai import StrategyAIError, draft_strategy, test_connection
 from .services.engine import (
     ConnectionReconfigurationBlockedError,
     ExecutionQuarantineError,
     StrategyExecutionActiveError,
     TradingEngine,
 )
-from .services.runtime import UserRuntime, build_alpaca, build_ibkr, with_market_data
+from .services.instruments import is_option_symbol
+from .services.market_cache import TIMEFRAMES as CACHE_TIMEFRAMES
+from .services.market_cache import MarketCache
+from .services.option_backtest import OPTION_DATA_START, RecordingOptionHistory, run_option_backtest
+from .services.performance import EXIT_LABELS, _fee, exit_kind, strategy_performance
+from .services.performance import _fill_time as fill_time
 from .services.portfolio import enabled_strategy_count
-from .services.market_cache import TIMEFRAMES as CACHE_TIMEFRAMES, MarketCache
 from .services.quotes import market_quotes
+from .services.rules import required_history
+from .services.runtime import UserRuntime, build_alpaca, build_ibkr, with_market_data
+from .services.strategy_ai import StrategyAIError, draft_strategy, test_connection
 from .services.strategy_safety import strategy_has_unresolved_execution
 from .services.websocket import websocket_manager
+
+_DEFAULT_SESSION_LOCAL = SessionLocal
+
+
+def _session_local():
+    return SessionLocal if SessionLocal is not _DEFAULT_SESSION_LOCAL else database.SessionLocal
+
 
 logger = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -126,9 +138,7 @@ def service_error(exc: Exception) -> HTTPException:
     )
 
 
-def ensure_strategy_definition_is_mutable(
-    db: Session, user_id: int, strategy_id: str
-) -> None:
+def ensure_strategy_definition_is_mutable(db: Session, user_id: int, strategy_id: str) -> None:
     if strategy_has_unresolved_execution(db, user_id, strategy_id):
         raise HTTPException(
             status_code=409,
@@ -158,8 +168,13 @@ def operational_engine_status(
 
 @router.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "default_mode": "paper", "brokers": ['alpaca','ibkr'], "version": APP_VERSION,
-            "release": os.environ.get("QUANTPILOT_RELEASE") or "dev"}
+    return {
+        "status": "ok",
+        "default_mode": "paper",
+        "brokers": ["alpaca", "ibkr"],
+        "version": APP_VERSION,
+        "release": os.environ.get("QUANTPILOT_RELEASE") or "dev",
+    }
 
 
 @router.get("/metadata")
@@ -194,23 +209,28 @@ def connection(alpaca: AlpacaClient) -> dict[str, Any]:
     snapshot = dict(alpaca.connection_status())
     failures = (snapshot.get("health") or {}).get("failed_operations") or []
     snapshot["execution_dependencies_ready"] = TradingEngine._accepting_new_orders(snapshot)
-    snapshot["operation_issues"] = [{key: item.get(key) for key in ("operation", "channel", "category", "at")}
-                                    for item in failures]
-    if snapshot.get("state") == "degraded" and snapshot["execution_dependencies_ready"] and failures:
+    snapshot["operation_issues"] = [
+        {key: item.get(key) for key in ("operation", "channel", "category", "at")}
+        for item in failures
+    ]
+    if (
+        snapshot.get("state") == "degraded"
+        and snapshot["execution_dependencies_ready"]
+        and failures
+    ):
         snapshot["message"] = "交易所需的基础接口可用，部分功能仍有待复核的错误"
     return snapshot
 
 
 def data_keys_client(alpaca: Any, user_id: int) -> AlpacaService:
     """The Alpaca client holding this user's keys (the broker itself, or the data source)."""
-    if getattr(alpaca, 'broker_name', 'alpaca') == 'alpaca':
+    if getattr(alpaca, "broker_name", "alpaca") == "alpaca":
         return alpaca
-    return getattr(alpaca, 'data', None) or build_alpaca(alpaca.settings, user_id)
+    return getattr(alpaca, "data", None) or build_alpaca(alpaca.settings, user_id)
 
 
 @router.get("/connection/config", response_model=ConnectionConfigRead)
-def connection_config(alpaca: AlpacaClient,
-                      user_id: CurrentUserId) -> dict[str, Any]:
+def connection_config(alpaca: AlpacaClient, user_id: CurrentUserId) -> dict[str, Any]:
     """Return connection metadata only; API secrets are never returned."""
     return data_keys_client(alpaca, user_id).connection_config()
 
@@ -219,8 +239,12 @@ async def rebuild_market_data(runtime: UserRuntime, user_id: int) -> None:
     def _build_client():
         with _session_local()() as db:
             broker_settings = db.get(BrokerSettings, user_id)
-        return with_market_data(runtime.alpaca.settings, user_id, broker_settings,
-                                build_ibkr(runtime.alpaca.settings, broker_settings))
+        return with_market_data(
+            runtime.alpaca.settings,
+            user_id,
+            broker_settings,
+            build_ibkr(runtime.alpaca.settings, broker_settings),
+        )
 
     client = await asyncio.to_thread(_build_client)
     await runtime.replace_broker(client)
@@ -234,7 +258,7 @@ async def update_connection_config(
     runtime: ActiveRuntime = None,
     user_id: CurrentUserId = None,
 ) -> dict[str, Any]:
-    data_only = getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca'
+    data_only = getattr(alpaca, "broker_name", "alpaca") != "alpaca"
     api_key_id = payload.api_key_id.strip()
     api_secret_key = payload.api_secret_key.strip()
     if not AlpacaService._credentials_valid(api_key_id, api_secret_key):
@@ -245,7 +269,9 @@ async def update_connection_config(
     except Exception:
         # Do not return SDK exception text: it can include request details and is
         # not useful enough to justify any chance of exposing credential data.
-        raise HTTPException(status_code=422, detail="Alpaca Paper 验证失败，请检查 API Key、Secret 和网络")
+        raise HTTPException(
+            status_code=422, detail="Alpaca Paper 验证失败，请检查 API Key、Secret 和网络"
+        ) from None
 
     try:
         api_key_cipher = encrypt_credential(api_key_id, alpaca.settings)
@@ -255,9 +281,7 @@ async def update_connection_config(
 
     def _save_connection_config():
         with _session_local()() as db:
-            saved = db.scalar(
-                select(ConnectionConfig).where(ConnectionConfig.user_id == user_id)
-            )
+            saved = db.scalar(select(ConnectionConfig).where(ConnectionConfig.user_id == user_id))
             if saved is None:
                 saved = ConnectionConfig(
                     user_id=user_id,
@@ -278,7 +302,9 @@ async def update_connection_config(
         # IBKR executes; these keys only feed bars/quotes, so trading is not paused.
         await asyncio.to_thread(_save_connection_config)
         await rebuild_market_data(runtime, user_id)
-        return await asyncio.to_thread(lambda: data_keys_client(runtime.alpaca, user_id).connection_config())
+        return await asyncio.to_thread(
+            lambda: data_keys_client(runtime.alpaca, user_id).connection_config()
+        )
 
     reason = "Alpaca 连接配置已更新，请检查后重新启动引擎"
     try:
@@ -307,17 +333,17 @@ async def delete_connection_config(
 ) -> dict[str, Any]:
     def _delete_connection_config() -> None:
         with _session_local()() as db:
-            saved = db.scalar(
-                select(ConnectionConfig).where(ConnectionConfig.user_id == user_id)
-            )
+            saved = db.scalar(select(ConnectionConfig).where(ConnectionConfig.user_id == user_id))
             if saved is not None:
                 db.delete(saved)
                 db.commit()
 
-    if getattr(alpaca, 'broker_name', 'alpaca') != 'alpaca':
+    if getattr(alpaca, "broker_name", "alpaca") != "alpaca":
         await asyncio.to_thread(_delete_connection_config)
         await rebuild_market_data(runtime, user_id)
-        return await asyncio.to_thread(lambda: data_keys_client(runtime.alpaca, user_id).connection_config())
+        return await asyncio.to_thread(
+            lambda: data_keys_client(runtime.alpaca, user_id).connection_config()
+        )
     reason = "已移除网页 Alpaca 配置，请检查后重新启动引擎"
     try:
         async with engine.connection_reconfiguration(reason):
@@ -399,7 +425,11 @@ async def market_bars(
     if not alpaca.configured:
         raise HTTPException(status_code=409, detail="券商未配置")
     try:
-        cache = await asyncio.to_thread(market_cache_for, request, alpaca) if timeframe in CACHE_TIMEFRAMES else None
+        cache = (
+            await asyncio.to_thread(market_cache_for, request, alpaca)
+            if timeframe in CACHE_TIMEFRAMES
+            else None
+        )
         if cache is not None:
             frame = await asyncio.to_thread(cache.bars, symbol.upper(), timeframe, limit)
         else:
@@ -407,7 +437,7 @@ async def market_bars(
             frame = frames.get(symbol.upper())
         if frame is None or frame.empty:
             return []
-        feed = frame.attrs.get('data_feed') or getattr(alpaca, 'feed', '')
+        feed = frame.attrs.get("data_feed") or getattr(alpaca, "feed", "")
         fetched_at = frame.attrs.get("fetched_at")
         return [
             {
@@ -418,8 +448,10 @@ async def market_bars(
                 "close": float(row["close"]),
                 "volume": float(row["volume"]),
                 "feed": feed,
-                "symbol": symbol.upper(), "timeframe": timeframe,
-                "fetched_at": fetched_at, "stale": bool(frame.attrs.get("stale")),
+                "symbol": symbol.upper(),
+                "timeframe": timeframe,
+                "fetched_at": fetched_at,
+                "stale": bool(frame.attrs.get("stale")),
             }
             for index, row in frame.tail(limit).iterrows()
         ]
@@ -428,9 +460,7 @@ async def market_bars(
 
 
 @router.get("/watchlist")
-def get_watchlist(
-    db: DbSession, user_id: CurrentUserId
-) -> list[str]:
+def get_watchlist(db: DbSession, user_id: CurrentUserId) -> list[str]:
     return db.scalars(
         select(WatchlistItem.symbol)
         .where(WatchlistItem.user_id == user_id)
@@ -446,20 +476,30 @@ def update_watchlist(
 ) -> list[str]:
     ensure_subscription_limit(db, user_id, watchlist_symbols=payload.symbols)
     group_id = default_group(db, user_id).id
-    existing = {row.symbol: row for row in db.scalars(select(WatchlistItem).where(WatchlistItem.user_id == user_id)).all()}
+    existing = {
+        row.symbol: row
+        for row in db.scalars(select(WatchlistItem).where(WatchlistItem.user_id == user_id)).all()
+    }
     for symbol, row in existing.items():
         if symbol not in payload.symbols:
             db.delete(row)
     for position, symbol in enumerate(payload.symbols):
         if symbol not in existing:
-            db.add(WatchlistItem(user_id=user_id, symbol=symbol, group_id=group_id, position=1000 + position))
+            db.add(
+                WatchlistItem(
+                    user_id=user_id, symbol=symbol, group_id=group_id, position=1000 + position
+                )
+            )
     db.commit()
     return payload.symbols
 
 
 def default_group(db: Session, user_id: int) -> WatchlistGroup:
-    group = db.scalar(select(WatchlistGroup).where(WatchlistGroup.user_id == user_id)
-                      .order_by(WatchlistGroup.position, WatchlistGroup.id))
+    group = db.scalar(
+        select(WatchlistGroup)
+        .where(WatchlistGroup.user_id == user_id)
+        .order_by(WatchlistGroup.position, WatchlistGroup.id)
+    )
     if group is None:
         group = WatchlistGroup(user_id=user_id, name="自选", position=0)
         db.add(group)
@@ -469,17 +509,30 @@ def default_group(db: Session, user_id: int) -> WatchlistGroup:
 
 def watchlist_groups_view(db: Session, user_id: int) -> list[dict[str, Any]]:
     fallback = default_group(db, user_id)
-    groups = db.scalars(select(WatchlistGroup).where(WatchlistGroup.user_id == user_id)
-                        .order_by(WatchlistGroup.position, WatchlistGroup.id)).all()
-    items = db.scalars(select(WatchlistItem).where(WatchlistItem.user_id == user_id)
-                       .order_by(WatchlistItem.position, WatchlistItem.symbol)).all()
+    groups = db.scalars(
+        select(WatchlistGroup)
+        .where(WatchlistGroup.user_id == user_id)
+        .order_by(WatchlistGroup.position, WatchlistGroup.id)
+    ).all()
+    items = db.scalars(
+        select(WatchlistItem)
+        .where(WatchlistItem.user_id == user_id)
+        .order_by(WatchlistItem.position, WatchlistItem.symbol)
+    ).all()
     known = {group.id for group in groups}
     for item in items:
         if item.group_id not in known:
             item.group_id = fallback.id
     db.commit()
-    return [{"id": group.id, "name": group.name, "position": group.position,
-             "symbols": [item.symbol for item in items if item.group_id == group.id]} for group in groups]
+    return [
+        {
+            "id": group.id,
+            "name": group.name,
+            "position": group.position,
+            "symbols": [item.symbol for item in items if item.group_id == group.id],
+        }
+        for group in groups
+    ]
 
 
 def owned_group(db: Session, user_id: int, group_id: int) -> WatchlistGroup:
@@ -500,9 +553,7 @@ def subscribed_symbol_count(
 ) -> int:
     if watchlist_symbols is None:
         symbols = set(
-            db.scalars(
-                select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)
-            ).all()
+            db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.user_id == user_id)).all()
         )
     else:
         symbols = set(watchlist_symbols)
@@ -552,9 +603,17 @@ def list_watchlist_groups(db: DbSession, user_id: CurrentUserId) -> list[dict[st
 
 
 @router.post("/watchlist/groups")
-def create_watchlist_group(payload: WatchlistGroupCreate, db: DbSession,
-                           user_id: CurrentUserId) -> list[dict[str, Any]]:
-    count = db.scalar(select(func.count()).select_from(WatchlistGroup).where(WatchlistGroup.user_id == user_id)) or 0
+def create_watchlist_group(
+    payload: WatchlistGroupCreate, db: DbSession, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
+    count = (
+        db.scalar(
+            select(func.count())
+            .select_from(WatchlistGroup)
+            .where(WatchlistGroup.user_id == user_id)
+        )
+        or 0
+    )
     if count >= 20:
         raise HTTPException(status_code=409, detail="最多 20 个分组")
     db.add(WatchlistGroup(user_id=user_id, name=payload.name.strip(), position=count))
@@ -563,14 +622,22 @@ def create_watchlist_group(payload: WatchlistGroupCreate, db: DbSession,
 
 
 @router.patch("/watchlist/groups/{group_id}")
-def update_watchlist_group(group_id: int, payload: WatchlistGroupUpdate, db: DbSession,
-                           user_id: CurrentUserId) -> list[dict[str, Any]]:
+def update_watchlist_group(
+    group_id: int, payload: WatchlistGroupUpdate, db: DbSession, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
     group = owned_group(db, user_id, group_id)
     if payload.name is not None:
         group.name = payload.name.strip()
     if payload.position is not None:
-        groups = [row for row in db.scalars(select(WatchlistGroup).where(WatchlistGroup.user_id == user_id)
-                  .order_by(WatchlistGroup.position, WatchlistGroup.id)).all() if row.id != group.id]
+        groups = [
+            row
+            for row in db.scalars(
+                select(WatchlistGroup)
+                .where(WatchlistGroup.user_id == user_id)
+                .order_by(WatchlistGroup.position, WatchlistGroup.id)
+            ).all()
+            if row.id != group.id
+        ]
         groups.insert(min(payload.position, len(groups)), group)
         for position, row in enumerate(groups):
             row.position = position
@@ -579,17 +646,28 @@ def update_watchlist_group(group_id: int, payload: WatchlistGroupUpdate, db: DbS
 
 
 @router.delete("/watchlist/groups/{group_id}")
-def delete_watchlist_group(group_id: int, db: DbSession,
-                           user_id: CurrentUserId) -> list[dict[str, Any]]:
+def delete_watchlist_group(
+    group_id: int, db: DbSession, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
     group = owned_group(db, user_id, group_id)
-    others = db.scalars(select(WatchlistGroup).where(WatchlistGroup.user_id == user_id, WatchlistGroup.id != group.id)
-                        .order_by(WatchlistGroup.position, WatchlistGroup.id)).all()
+    others = db.scalars(
+        select(WatchlistGroup)
+        .where(WatchlistGroup.user_id == user_id, WatchlistGroup.id != group.id)
+        .order_by(WatchlistGroup.position, WatchlistGroup.id)
+    ).all()
     if not others:
         raise HTTPException(status_code=409, detail="至少保留一个分组")
     target = others[0]
-    offset = len(db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.group_id == target.id)).all())
-    for index, item in enumerate(db.scalars(select(WatchlistItem).where(
-            WatchlistItem.user_id == user_id, WatchlistItem.group_id == group.id).order_by(WatchlistItem.position)).all()):
+    offset = len(
+        db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.group_id == target.id)).all()
+    )
+    for index, item in enumerate(
+        db.scalars(
+            select(WatchlistItem)
+            .where(WatchlistItem.user_id == user_id, WatchlistItem.group_id == group.id)
+            .order_by(WatchlistItem.position)
+        ).all()
+    ):
         item.group_id, item.position = target.id, offset + index
     db.delete(group)
     db.commit()
@@ -597,9 +675,9 @@ def delete_watchlist_group(group_id: int, db: DbSession,
 
 
 @router.post("/watchlist/items")
-async def add_watchlist_item(payload: WatchlistItemCreate,
-                             alpaca: AlpacaClient,
-                             user_id: CurrentUserId) -> list[dict[str, Any]]:
+async def add_watchlist_item(
+    payload: WatchlistItemCreate, alpaca: AlpacaClient, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
     def _validate_target() -> int:
         with _session_local()() as db:
             group = owned_group(db, user_id, payload.group_id)
@@ -613,14 +691,24 @@ async def add_watchlist_item(payload: WatchlistItemCreate,
         try:
             asset = await asyncio.to_thread(alpaca.get_asset, payload.symbol)
         except Exception as exc:
-            raise HTTPException(status_code=422, detail=f"无法确认股票代码 {payload.symbol}，请检查拼写或稍后重试") from exc
+            raise HTTPException(
+                status_code=422, detail=f"无法确认股票代码 {payload.symbol}，请检查拼写或稍后重试"
+            ) from exc
         if not asset.get("tradable", True):
             raise HTTPException(status_code=422, detail=f"{payload.symbol} 当前不可交易")
 
     def _insert_item() -> list[dict[str, Any]]:
         with _session_local()() as db:
-            count = len(db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.group_id == group_id)).all())
-            db.add(WatchlistItem(user_id=user_id, symbol=payload.symbol, group_id=group_id, position=count))
+            count = len(
+                db.scalars(
+                    select(WatchlistItem.symbol).where(WatchlistItem.group_id == group_id)
+                ).all()
+            )
+            db.add(
+                WatchlistItem(
+                    user_id=user_id, symbol=payload.symbol, group_id=group_id, position=count
+                )
+            )
             db.commit()
             return watchlist_groups_view(db, user_id)
 
@@ -628,15 +716,26 @@ async def add_watchlist_item(payload: WatchlistItemCreate,
 
 
 @router.patch("/watchlist/items/{symbol}")
-def update_watchlist_item(symbol: str, payload: WatchlistItemUpdate, db: DbSession,
-                          user_id: CurrentUserId) -> list[dict[str, Any]]:
+def update_watchlist_item(
+    symbol: str, payload: WatchlistItemUpdate, db: DbSession, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
     item = db.get(WatchlistItem, (user_id, symbol.upper()))
     if item is None:
         raise HTTPException(status_code=404, detail="该股票不在自选列表中")
-    target = owned_group(db, user_id, payload.group_id) if payload.group_id is not None else owned_group(db, user_id, item.group_id)
-    rows = [row for row in db.scalars(select(WatchlistItem).where(
-        WatchlistItem.user_id == user_id, WatchlistItem.group_id == target.id)
-        .order_by(WatchlistItem.position, WatchlistItem.symbol)).all() if row.symbol != item.symbol]
+    target = (
+        owned_group(db, user_id, payload.group_id)
+        if payload.group_id is not None
+        else owned_group(db, user_id, item.group_id)
+    )
+    rows = [
+        row
+        for row in db.scalars(
+            select(WatchlistItem)
+            .where(WatchlistItem.user_id == user_id, WatchlistItem.group_id == target.id)
+            .order_by(WatchlistItem.position, WatchlistItem.symbol)
+        ).all()
+        if row.symbol != item.symbol
+    ]
     rows.insert(len(rows) if payload.position is None else min(payload.position, len(rows)), item)
     item.group_id = target.id
     for position, row in enumerate(rows):
@@ -646,8 +745,9 @@ def update_watchlist_item(symbol: str, payload: WatchlistItemUpdate, db: DbSessi
 
 
 @router.delete("/watchlist/items/{symbol}")
-def delete_watchlist_item(symbol: str, db: DbSession,
-                          user_id: CurrentUserId) -> list[dict[str, Any]]:
+def delete_watchlist_item(
+    symbol: str, db: DbSession, user_id: CurrentUserId
+) -> list[dict[str, Any]]:
     item = db.get(WatchlistItem, (user_id, symbol.upper()))
     if item is not None:
         db.delete(item)
@@ -686,15 +786,19 @@ async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaClient)
         asset = await asyncio.to_thread(alpaca.get_asset, symbol)
     except Exception:
         asset = {}
-    return {**quote, "name": asset.get("name"), "exchange": str(asset.get("exchange") or "").split(".")[-1] or None,
-            "asset_class": str(asset.get("class") or asset.get("asset_class") or "").split(".")[-1] or None,
-            "fractionable": asset.get("fractionable"), "shortable": asset.get("shortable")}
+    return {
+        **quote,
+        "name": asset.get("name"),
+        "exchange": str(asset.get("exchange") or "").split(".")[-1] or None,
+        "asset_class": str(asset.get("class") or asset.get("asset_class") or "").split(".")[-1]
+        or None,
+        "fractionable": asset.get("fractionable"),
+        "shortable": asset.get("shortable"),
+    }
 
 
 @router.get("/strategies", response_model=list[StrategyRead])
-def list_strategies(
-    db: DbSession, user_id: CurrentUserId
-) -> list[Strategy]:
+def list_strategies(db: DbSession, user_id: CurrentUserId) -> list[Strategy]:
     return db.scalars(
         select(Strategy)
         .where((Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id))
@@ -776,7 +880,9 @@ def update_strategy(
     strategy.description = payload.definition.description
     strategy.definition = definition
     strategy.updated_at = utcnow()
-    db.add(StrategyVersion(strategy_id=strategy.id, version=strategy.version, definition=definition))
+    db.add(
+        StrategyVersion(strategy_id=strategy.id, version=strategy.version, definition=definition)
+    )
     db.commit()
     db.refresh(strategy)
     return strategy
@@ -829,9 +935,19 @@ def delete_strategy(
     if strategy.is_template:
         raise HTTPException(status_code=409, detail="内置模板不能删除")
     ensure_strategy_definition_is_mutable(db, user_id, strategy_id)
-    db.add(EventLog(user_id=user_id, level="warning", category="strategy",
-                    message=f"策略已删除：{strategy.name}（{'、'.join((strategy.definition or {}).get('symbols', []))}）",
-                    details={"strategy_id": strategy.id, "enabled": strategy.enabled, "version": strategy.version}))
+    db.add(
+        EventLog(
+            user_id=user_id,
+            level="warning",
+            category="strategy",
+            message=f"策略已删除：{strategy.name}（{'、'.join((strategy.definition or {}).get('symbols', []))}）",
+            details={
+                "strategy_id": strategy.id,
+                "enabled": strategy.enabled,
+                "version": strategy.version,
+            },
+        )
+    )
     db.delete(strategy)
     db.commit()
 
@@ -853,14 +969,20 @@ def enable_strategy(
     if not alpaca.configured:
         raise HTTPException(status_code=503, detail="请先配置当前券商账户")
     definition = RuleDefinition.model_validate(strategy.definition)
-    if definition.order.trailing_stop and not getattr(alpaca,'supports_trailing_stop',True):
-        raise HTTPException(status_code=422,detail='当前券商接入尚不支持移动止损，请改用规则离场或Bracket')
-    if definition.paper_validation and not getattr(alpaca,'paper',True):
-        raise HTTPException(status_code=422,detail='Paper验证策略不能在真实账户启用')
-    if definition.is_short and not getattr(alpaca, 'supports_short', False):
-        raise HTTPException(status_code=422, detail='当前券商接入不支持做空，请切换到 Alpaca 后再启用')
-    if definition.is_option and not getattr(alpaca, 'supports_options', False):
-        raise HTTPException(status_code=422, detail='当前券商接入不支持期权，请切换到 Alpaca 后再启用')
+    if definition.order.trailing_stop and not getattr(alpaca, "supports_trailing_stop", True):
+        raise HTTPException(
+            status_code=422, detail="当前券商接入尚不支持移动止损，请改用规则离场或Bracket"
+        )
+    if definition.paper_validation and not getattr(alpaca, "paper", True):
+        raise HTTPException(status_code=422, detail="Paper验证策略不能在真实账户启用")
+    if definition.is_short and not getattr(alpaca, "supports_short", False):
+        raise HTTPException(
+            status_code=422, detail="当前券商接入不支持做空，请切换到 Alpaca 后再启用"
+        )
+    if definition.is_option and not getattr(alpaca, "supports_options", False):
+        raise HTTPException(
+            status_code=422, detail="当前券商接入不支持期权，请切换到 Alpaca 后再启用"
+        )
     ensure_subscription_limit(
         db,
         user_id,
@@ -880,8 +1002,8 @@ async def disable_strategy(
 ) -> StrategyRead:
     try:
         await engine.disable_strategy(strategy_id)
-    except KeyError:
-        raise HTTPException(status_code=404, detail="策略不存在")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="策略不存在") from exc
     except StrategyExecutionActiveError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -953,16 +1075,16 @@ def restore_strategy(
     strategy.definition = definition
     strategy.name = definition["name"]
     strategy.description = definition["description"]
-    db.add(StrategyVersion(strategy_id=strategy.id, version=strategy.version, definition=definition))
+    db.add(
+        StrategyVersion(strategy_id=strategy.id, version=strategy.version, definition=definition)
+    )
     db.commit()
     db.refresh(strategy)
     return strategy
 
 
 @router.get("/backtests", response_model=list[BacktestSummaryRead])
-def list_backtests(
-    db: DbSession, user_id: CurrentUserId
-) -> list[BacktestRun]:
+def list_backtests(db: DbSession, user_id: CurrentUserId) -> list[BacktestRun]:
     return db.scalars(
         select(BacktestRun)
         .where(BacktestRun.user_id == user_id)
@@ -999,6 +1121,7 @@ async def execute_backtest_job(
     alpaca: AlpacaService,
 ) -> None:
     async with backtest_semaphore:
+
         def _mark_running() -> tuple[dict[str, Any], dict[str, Any]] | None:
             with _session_local()() as db:
                 run = db.scalar(
@@ -1010,7 +1133,7 @@ async def execute_backtest_job(
                     return None
                 run.status = "running"
                 frozen_parameters = deepcopy(run.parameters)
-                frozen_risk = frozen_parameters.get('risk_settings', {})
+                frozen_risk = frozen_parameters.get("risk_settings", {})
                 db.commit()
                 return frozen_parameters, frozen_risk
 
@@ -1026,8 +1149,14 @@ async def execute_backtest_job(
         def execute():
             requested = list(dict.fromkeys([*definition.symbols, payload.benchmark]))
             history_bars = max(definition.warmup_bars, required_history(definition))
-            history_start = payload.start - timedelta(days=AlpacaService._recent_window_days(definition.timeframe, history_bars))
-            feed_kwargs = {'feed': payload.data_feed} if hasattr(getattr(alpaca, 'data', alpaca), '_sip_history_available') else {}
+            history_start = payload.start - timedelta(
+                days=AlpacaService._recent_window_days(definition.timeframe, history_bars)
+            )
+            feed_kwargs = (
+                {"feed": payload.data_feed}
+                if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available")
+                else {}
+            )
             frames = alpaca.get_bars(
                 requested,
                 definition.timeframe,
@@ -1038,11 +1167,12 @@ async def execute_backtest_job(
             )
             for symbol in requested:
                 if symbol not in frames or frames[symbol].empty:
-                    raise ValueError(f'{symbol} 缺少回测行情，无法生成可信结果')
+                    raise ValueError(f"{symbol} 缺少回测行情，无法生成可信结果")
             warnings = [
-                f'{symbol} 在区间开始时预热不足（需要 {history_bars} 根）；数据满足前不会生成信号'
+                f"{symbol} 在区间开始时预热不足（需要 {history_bars} 根）；数据满足前不会生成信号"
                 for symbol in definition.symbols
-                if frames[symbol].index.searchsorted(pd.Timestamp(payload.start), side='right') < history_bars
+                if frames[symbol].index.searchsorted(pd.Timestamp(payload.start), side="right")
+                < history_bars
             ]
             if definition.is_option:
                 history = RecordingOptionHistory(alpaca, definition.timeframe)
@@ -1053,89 +1183,180 @@ async def execute_backtest_job(
                     initial_cash=payload.initial_cash,
                     slippage_bps=payload.slippage_bps,
                     commission=payload.commission,
-                    benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
+                    benchmark=frames[payload.benchmark].loc[
+                        frames[payload.benchmark].index >= payload.start
+                    ],
                     start=payload.start,
                     end=payload.end,
                     risk_settings=frozen_risk,
                 )
                 artifact, metadata = pack_experiment(
-                    definition_data, payload_data, {**frames, **history.frames}, frozen_risk,
-                    data_feed=frames[requested[0]].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex'),
-                    adjustment=getattr(alpaca, 'history_adjustment', 'all'), option_chains=history.chains)
+                    definition_data,
+                    payload_data,
+                    {**frames, **history.frames},
+                    frozen_risk,
+                    data_feed=frames[requested[0]].attrs.get("data_feed")
+                    or getattr(alpaca, "feed", "iex"),
+                    adjustment=getattr(alpaca, "history_adjustment", "all"),
+                    option_chains=history.chains,
+                )
                 if result.metrics.get("skipped_option_entries"):
-                    warnings.append("期权入场未执行。" + "，".join(
-                        f"{reason} {count} 次" for reason, count in result.metrics["skipped_option_entries"].items()))
-                warnings.append('期权价格来自 Alpaca 免费 indicative 数据（非交易所实际报价），成交为估算；'
-                                '历史数据从 2024 年 2 月开始，历史持仓量不可用，合约只按到期日和行权价规则选择。')
-                metadata['warnings'] = warnings
-                return result.metrics, result.equity_curve, result.benchmark_curve, result.trades, artifact, metadata
-            fractionable = bool(getattr(alpaca, 'supports_fractional', True))
+                    warnings.append(
+                        "期权入场未执行。"
+                        + "，".join(
+                            f"{reason} {count} 次"
+                            for reason, count in result.metrics["skipped_option_entries"].items()
+                        )
+                    )
+                warnings.append(
+                    "期权价格来自 Alpaca 免费 indicative 数据（非交易所实际报价），成交为估算；"
+                    "历史数据从 2024 年 2 月开始，历史持仓量不可用，合约只按到期日和行权价规则选择。"
+                )
+                metadata["warnings"] = warnings
+                return (
+                    result.metrics,
+                    result.equity_curve,
+                    result.benchmark_curve,
+                    result.trades,
+                    artifact,
+                    metadata,
+                )
+            fractionable = bool(getattr(alpaca, "supports_fractional", True))
             run_kwargs = dict(
                 initial_cash=payload.initial_cash,
                 slippage_bps=payload.slippage_bps,
                 commission=payload.commission,
-                benchmark=frames[payload.benchmark].loc[frames[payload.benchmark].index >= payload.start],
+                benchmark=frames[payload.benchmark].loc[
+                    frames[payload.benchmark].index >= payload.start
+                ],
                 start=payload.start,
                 risk_settings=frozen_risk,
                 fractionable=fractionable,
             )
 
             def fetch_minutes(symbol, start, end):
-                return alpaca.get_bars([symbol], '1Min', start.to_pydatetime(), end.to_pydatetime(),
-                                       use_cache=True, **feed_kwargs).get(symbol)
+                return alpaca.get_bars(
+                    [symbol],
+                    "1Min",
+                    start.to_pydatetime(),
+                    end.to_pydatetime(),
+                    use_cache=True,
+                    **feed_kwargs,
+                ).get(symbol)
 
-            symbol_frames = {symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols}
+            symbol_frames = {
+                symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols
+            }
             result, minute_frames, fill_model = run_stock_backtest(
-                definition, symbol_frames, fetch_minutes=fetch_minutes, **run_kwargs)
-            feed_by_symbol = {symbol: frames[symbol].attrs.get('data_feed') or getattr(alpaca, 'feed', 'iex')
-                              for symbol in requested}
-            fallbacks = sorted(symbol for symbol, feed in feed_by_symbol.items() if feed != payload.data_feed)
+                definition, symbol_frames, fetch_minutes=fetch_minutes, **run_kwargs
+            )
+            feed_by_symbol = {
+                symbol: frames[symbol].attrs.get("data_feed") or getattr(alpaca, "feed", "iex")
+                for symbol in requested
+            }
+            fallbacks = sorted(
+                symbol for symbol, feed in feed_by_symbol.items() if feed != payload.data_feed
+            )
             if fallbacks:
-                warnings.append(f'{"、".join(fallbacks)} 请求 {payload.data_feed.upper()} 行情但实际使用 '
-                                f'{feed_by_symbol[fallbacks[0]].upper()}（订阅不含该行情源时自动回退）')
+                warnings.append(
+                    f"{'、'.join(fallbacks)} 请求 {payload.data_feed.upper()} 行情但实际使用 "
+                    f"{feed_by_symbol[fallbacks[0]].upper()}（订阅不含该行情源时自动回退）"
+                )
             comparison = None
-            if fill_model['ambiguous_bars'] > fill_model['resolved_bars']:
-                warnings.append(f'{fill_model["ambiguous_bars"] - fill_model["resolved_bars"]} 根K线内止损/止盈顺序无法确定，'
-                                '结果按保守顺序计算，另列乐观情景供对比')
+            if fill_model["ambiguous_bars"] > fill_model["resolved_bars"]:
+                warnings.append(
+                    f"{fill_model['ambiguous_bars'] - fill_model['resolved_bars']} 根K线内止损/止盈顺序无法确定，"
+                    "结果按保守顺序计算，另列乐观情景供对比"
+                )
             if payload.compare_feed and feed_kwargs:
-                other = 'iex' if payload.data_feed == 'sip' else 'sip'
-                other_frames = alpaca.get_bars(requested, definition.timeframe, history_start,
-                                               payload.end, use_cache=True, feed=other)
-                if any(symbol not in other_frames or other_frames[symbol].empty for symbol in requested):
+                other = "iex" if payload.data_feed == "sip" else "sip"
+                other_frames = alpaca.get_bars(
+                    requested,
+                    definition.timeframe,
+                    history_start,
+                    payload.end,
+                    use_cache=True,
+                    feed=other,
+                )
+                if any(
+                    symbol not in other_frames or other_frames[symbol].empty for symbol in requested
+                ):
                     raise ValueError("对照行情缺少标的或基准，不能生成可信对照")
 
                 def other_minutes(symbol, start, end):
-                    return alpaca.get_bars([symbol], "1Min", start.to_pydatetime(), end.to_pydatetime(),
-                                           use_cache=True, feed=other).get(symbol)
+                    return alpaca.get_bars(
+                        [symbol],
+                        "1Min",
+                        start.to_pydatetime(),
+                        end.to_pydatetime(),
+                        use_cache=True,
+                        feed=other,
+                    ).get(symbol)
 
-                other_kwargs = {**run_kwargs, "benchmark": other_frames[payload.benchmark].loc[
-                    other_frames[payload.benchmark].index >= payload.start]}
+                other_kwargs = {
+                    **run_kwargs,
+                    "benchmark": other_frames[payload.benchmark].loc[
+                        other_frames[payload.benchmark].index >= payload.start
+                    ],
+                }
                 other_result, other_minutes_data, other_model = run_stock_backtest(
-                    definition, {symbol: other_frames[symbol] for symbol in definition.symbols},
-                    fetch_minutes=other_minutes, **other_kwargs)
-                other_feeds = {symbol: other_frames[symbol].attrs.get("data_feed") or "unknown"
-                               for symbol in requested}
+                    definition,
+                    {symbol: other_frames[symbol] for symbol in definition.symbols},
+                    fetch_minutes=other_minutes,
+                    **other_kwargs,
+                )
+                other_feeds = {
+                    symbol: other_frames[symbol].attrs.get("data_feed") or "unknown"
+                    for symbol in requested
+                }
                 comparison, _ = pack_experiment(
-                    definition_data, {**payload_data, "data_feed": other, "compare_feed": False},
-                    other_frames, frozen_risk, data_feed=other_feeds[requested[0]],
-                    adjustment=getattr(alpaca, "history_adjustment", "all"), minute_frames=other_minutes_data,
-                    fill_model=other_model, feed_by_symbol=other_feeds)
+                    definition_data,
+                    {**payload_data, "data_feed": other, "compare_feed": False},
+                    other_frames,
+                    frozen_risk,
+                    data_feed=other_feeds[requested[0]],
+                    adjustment=getattr(alpaca, "history_adjustment", "all"),
+                    minute_frames=other_minutes_data,
+                    fill_model=other_model,
+                    feed_by_symbol=other_feeds,
+                )
                 result.metrics["feed_comparison"] = compare_feeds(
-                    payload.data_feed, {symbol: feed_by_symbol[symbol] for symbol in definition.symbols}, result,
-                    other, {symbol: other_feeds[symbol] for symbol in definition.symbols}, other_result)
+                    payload.data_feed,
+                    {symbol: feed_by_symbol[symbol] for symbol in definition.symbols},
+                    result,
+                    other,
+                    {symbol: other_feeds[symbol] for symbol in definition.symbols},
+                    other_result,
+                )
             elif payload.compare_feed:
                 warnings.append("该行情接入无法执行 SIP / IEX 双源对照")
             artifact, metadata = pack_experiment(
-                definition_data, payload_data, frames, frozen_risk, data_feed=feed_by_symbol[requested[0]],
-                adjustment=getattr(alpaca, "history_adjustment", "all"), minute_frames=minute_frames,
-                fill_model=fill_model, feed_by_symbol=feed_by_symbol, comparison=comparison)
+                definition_data,
+                payload_data,
+                frames,
+                frozen_risk,
+                data_feed=feed_by_symbol[requested[0]],
+                adjustment=getattr(alpaca, "history_adjustment", "all"),
+                minute_frames=minute_frames,
+                fill_model=fill_model,
+                feed_by_symbol=feed_by_symbol,
+                comparison=comparison,
+            )
             metadata["warnings"] = warnings
             metadata["requested_feed"] = payload.data_feed
-            return (result.metrics, result.equity_curve, result.benchmark_curve, result.trades,
-                    artifact, {**metadata, 'decisions': result.decisions})
+            return (
+                result.metrics,
+                result.equity_curve,
+                result.benchmark_curve,
+                result.trades,
+                artifact,
+                {**metadata, "decisions": result.decisions},
+            )
 
         try:
-            metrics, equity, benchmark, trades, artifact, metadata = await asyncio.to_thread(execute)
+            metrics, equity, benchmark, trades, artifact, metadata = await asyncio.to_thread(
+                execute
+            )
 
             def _save_completed() -> bool:
                 with _session_local()() as db:
@@ -1147,8 +1368,12 @@ async def execute_backtest_job(
                     if run is None:
                         return False
                     run.status = "completed"
-                    run.decisions = metadata.pop('decisions', None) or []
-                    run.parameters = {**frozen_parameters, **metadata, 'strategy_definition': definition_data}
+                    run.decisions = metadata.pop("decisions", None) or []
+                    run.parameters = {
+                        **frozen_parameters,
+                        **metadata,
+                        "strategy_definition": definition_data,
+                    }
                     db.add(BacktestArtifact(run_id=run.id, content=artifact))
                     run.metrics = metrics
                     run.equity_curve = equity
@@ -1228,15 +1453,24 @@ def create_backtest(
     if definition.is_option:
         start_utc = payload.start if payload.start.tzinfo else payload.start.replace(tzinfo=UTC)
         if start_utc < OPTION_DATA_START.to_pydatetime():
-            raise HTTPException(status_code=422, detail="期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后")
-        if not getattr(alpaca, "supports_options", False) or not hasattr(alpaca, "get_option_contracts"):
-            raise HTTPException(status_code=409, detail="期权回测需要 Alpaca 账户（当前券商接入不提供期权数据）")
+            raise HTTPException(
+                status_code=422,
+                detail="期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后",
+            )
+        if not getattr(alpaca, "supports_options", False) or not hasattr(
+            alpaca, "get_option_contracts"
+        ):
+            raise HTTPException(
+                status_code=409, detail="期权回测需要 Alpaca 账户（当前券商接入不提供期权数据）"
+            )
     parameters = payload.model_dump(mode="json")
     parameters["symbols"] = definition.symbols
-    parameters['strategy_definition'] = definition.model_dump(mode='json')
-    parameters['strategy_version'] = strategy.version
+    parameters["strategy_definition"] = definition.model_dump(mode="json")
+    parameters["strategy_version"] = strategy.version
     risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
-    parameters['risk_settings'] = TradingEngine._risk_settings_snapshot(risk) if risk is not None else {}
+    parameters["risk_settings"] = (
+        TradingEngine._risk_settings_snapshot(risk) if risk is not None else {}
+    )
     run = BacktestRun(
         user_id=user_id, strategy_id=strategy.id, status="queued", parameters=parameters
     )
@@ -1264,13 +1498,17 @@ def backtest_paper_comparison(
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
     """Match a completed backtest's signals with the same strategy's Paper execution."""
-    run = db.scalar(select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id))
+    run = db.scalar(
+        select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id)
+    )
     if run is None:
         raise HTTPException(status_code=404, detail="回测记录不存在")
     if run.status != "completed":
         raise HTTPException(status_code=409, detail="回测尚未完成")
     if not run.decisions and not (run.parameters or {}).get("fill_model"):
-        raise HTTPException(status_code=409, detail="此回测没有逐笔决策记录（旧版本回测），请重新运行")
+        raise HTTPException(
+            status_code=409, detail="此回测没有逐笔决策记录（旧版本回测），请重新运行"
+        )
     params = run.parameters or {}
     start = datetime.fromisoformat(str(params["start"]))
     end = datetime.fromisoformat(str(params["end"]))
@@ -1279,12 +1517,26 @@ def backtest_paper_comparison(
     if end.tzinfo is None:
         end = end.replace(tzinfo=UTC)
     symbols = set(params.get("symbols") or [])
-    signals = db.scalars(select(Signal).where(
-        Signal.user_id == user_id, Signal.strategy_id == run.strategy_id,
-        Signal.bar_timestamp >= start, Signal.bar_timestamp <= end,
-    ).order_by(Signal.bar_timestamp)).all()
-    orders = db.scalars(select(OrderRecord).where(
-        OrderRecord.user_id == user_id, OrderRecord.signal_id.in_([row.id for row in signals]))).all() if signals else []
+    signals = db.scalars(
+        select(Signal)
+        .where(
+            Signal.user_id == user_id,
+            Signal.strategy_id == run.strategy_id,
+            Signal.bar_timestamp >= start,
+            Signal.bar_timestamp <= end,
+        )
+        .order_by(Signal.bar_timestamp)
+    ).all()
+    orders = (
+        db.scalars(
+            select(OrderRecord).where(
+                OrderRecord.user_id == user_id,
+                OrderRecord.signal_id.in_([row.id for row in signals]),
+            )
+        ).all()
+        if signals
+        else []
+    )
     primary: dict[str, OrderRecord] = {}
     for record in orders:
         if order_state.parent_id(record) or record.purpose == execution_scope.ROLE_PROTECTIVE:
@@ -1297,7 +1549,9 @@ def backtest_paper_comparison(
         if symbols and row.symbol.upper() not in symbols:
             continue
         record = primary.get(row.id)
-        if (row.payload or {}).get("paper") is False or (record and ":live:" in (record.account_scope or "")):
+        if (row.payload or {}).get("paper") is False or (
+            record and ":live:" in (record.account_scope or "")
+        ):
             continue
         raw = (record.raw or {}) if record else {}
         raw = raw.get("order") if isinstance(raw.get("order"), dict) else raw
@@ -1306,101 +1560,158 @@ def backtest_paper_comparison(
             status = str(record.status or status).lower().split(".")[-1]
             if status in ("canceled", "cancelled", "expired") and (record.filled_qty or 0) > 0:
                 status = "partially_filled_canceled"
-        paper_signals.append({
-            "symbol": row.symbol.upper(), "bar_timestamp": row.bar_timestamp, "action": row.action,
-            "status": status, "reason": (row.payload or {}).get("error") or "",
-            "payload": row.payload or {}, "filled_qty": record.filled_qty if record else 0,
-            "signal_id": row.id, "order_id": record.id if record else None,
-            "approved_qty": record.qty if record else (row.payload or {}).get("qty"),
-            "approved_notional": (row.payload or {}).get("notional"),
-            "signal_price": row.price, "reference_price": (row.payload or {}).get("risk_reference_price"),
-            "data_feed": (row.payload or {}).get("data_feed"), "decision_time": row.created_at,
-            "submitted_at": raw.get("submitted_at") or (row.payload or {}).get("submitted_at"),
-            "fill_price": record.filled_avg_price if record else None,
-            "fill_time": (record.execution_at if record else None) or raw.get("filled_at"),
-            "fees": _fee(record) if record and any(raw.get(key) is not None for key in ("commission", "fees")) else None,
-        })
+        paper_signals.append(
+            {
+                "symbol": row.symbol.upper(),
+                "bar_timestamp": row.bar_timestamp,
+                "action": row.action,
+                "status": status,
+                "reason": (row.payload or {}).get("error") or "",
+                "payload": row.payload or {},
+                "filled_qty": record.filled_qty if record else 0,
+                "signal_id": row.id,
+                "order_id": record.id if record else None,
+                "approved_qty": record.qty if record else (row.payload or {}).get("qty"),
+                "approved_notional": (row.payload or {}).get("notional"),
+                "signal_price": row.price,
+                "reference_price": (row.payload or {}).get("risk_reference_price"),
+                "data_feed": (row.payload or {}).get("data_feed"),
+                "decision_time": row.created_at,
+                "submitted_at": raw.get("submitted_at") or (row.payload or {}).get("submitted_at"),
+                "fill_price": record.filled_avg_price if record else None,
+                "fill_time": (record.execution_at if record else None) or raw.get("filled_at"),
+                "fees": _fee(record)
+                if record and any(raw.get(key) is not None for key in ("commission", "fees"))
+                else None,
+            }
+        )
     rejections = []
-    logs = db.scalars(select(EventLog).where(
-        EventLog.user_id == user_id, EventLog.category == "risk",
-        EventLog.created_at >= start, EventLog.created_at <= end + timedelta(days=1),
-    )).all()
+    logs = db.scalars(
+        select(EventLog).where(
+            EventLog.user_id == user_id,
+            EventLog.category == "risk",
+            EventLog.created_at >= start,
+            EventLog.created_at <= end + timedelta(days=1),
+        )
+    ).all()
     for log in logs:
         details = log.details or {}
-        if details.get("strategy_id") != run.strategy_id or not details.get("decision") or not details.get("bar_timestamp"):
+        if (
+            details.get("strategy_id") != run.strategy_id
+            or not details.get("decision")
+            or not details.get("bar_timestamp")
+        ):
             continue
         if symbols and str(details.get("symbol", "")).upper() not in symbols:
             continue
-        rejections.append({"symbol": str(details["symbol"]).upper(), "bar_timestamp": details["bar_timestamp"],
-                           "action": "short" if (run.parameters or {}).get("strategy_definition", {}).get("direction") == "short" else "buy",
-                           "decision": details["decision"], "reason": details["decision"].get("reason")})
+        rejections.append(
+            {
+                "symbol": str(details["symbol"]).upper(),
+                "bar_timestamp": details["bar_timestamp"],
+                "action": "short"
+                if (run.parameters or {}).get("strategy_definition", {}).get("direction") == "short"
+                else "buy",
+                "decision": details["decision"],
+                "reason": details["decision"].get("reason"),
+            }
+        )
     report = compare_with_paper(
-        decisions=run.decisions or [], initial_cash=float(params.get("initial_cash") or 100_000),
-        paper_signals=paper_signals, paper_rejections=rejections,
-        strategy_version=params.get("strategy_version"))
+        decisions=run.decisions or [],
+        initial_cash=float(params.get("initial_cash") or 100_000),
+        paper_signals=paper_signals,
+        paper_rejections=rejections,
+        strategy_version=params.get("strategy_version"),
+    )
     report["window"] = {"start": start.isoformat(), "end": end.isoformat()}
-    report["note"] = ("优先比较决策时的净值占比，再核对成交比例、终态、成交价和已知费用。"
-                      "历史记录缺少决策净值时，回测使用初始资金，缺少占比时按数量比较。"
-                      "缺少成交量、费用或策略版本证明的匹配项标为待核实。")
+    report["note"] = (
+        "优先比较决策时的净值占比，再核对成交比例、终态、成交价和已知费用。"
+        "历史记录缺少决策净值时，回测使用初始资金，缺少占比时按数量比较。"
+        "缺少成交量、费用或策略版本证明的匹配项标为待核实。"
+    )
     return report
 
 
-@router.get('/backtests/{run_id}/artifact')
+@router.get("/backtests/{run_id}/artifact")
 def export_backtest_artifact(run_id: str, db: DbSession, user_id: CurrentUserId):
-    artifact = db.scalar(select(BacktestArtifact).join(BacktestRun).where(
-        BacktestArtifact.run_id == run_id, BacktestRun.user_id == user_id))
+    artifact = db.scalar(
+        select(BacktestArtifact)
+        .join(BacktestRun)
+        .where(BacktestArtifact.run_id == run_id, BacktestRun.user_id == user_id)
+    )
     if artifact is None:
-        raise HTTPException(status_code=404, detail='此回测没有实验快照（旧记录不支持补造）')
-    return Response(content=artifact.content, media_type='application/gzip',
-                    headers={'Content-Disposition': f'attachment; filename="backtest-{run_id}.json.gz"'})
+        raise HTTPException(status_code=404, detail="此回测没有实验快照（旧记录不支持补造）")
+    return Response(
+        content=artifact.content,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="backtest-{run_id}.json.gz"'},
+    )
 
 
-@router.get('/backtests/{run_id}/bars')
+@router.get("/backtests/{run_id}/bars")
 def get_backtest_bars(
     run_id: str,
     symbol: Annotated[str, Query(min_length=1, max_length=32)],
     db: DbSession,
     user_id: CurrentUserId,
 ) -> list[dict[str, Any]]:
-    run = db.scalar(select(BacktestRun).where(
-        BacktestRun.id == run_id, BacktestRun.user_id == user_id))
+    run = db.scalar(
+        select(BacktestRun).where(BacktestRun.id == run_id, BacktestRun.user_id == user_id)
+    )
     if run is None:
-        raise HTTPException(status_code=404, detail='回测记录不存在')
+        raise HTTPException(status_code=404, detail="回测记录不存在")
     artifact = db.scalar(select(BacktestArtifact).where(BacktestArtifact.run_id == run.id))
     if artifact is None:
-        raise HTTPException(status_code=404, detail='此回测没有实验快照（旧记录不支持补造）')
+        raise HTTPException(status_code=404, detail="此回测没有实验快照（旧记录不支持补造）")
     try:
         return extract_artifact_bars(artifact.content, symbol)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=f'实验快照中不包含标的 {symbol.strip().upper()} 的 K 线数据') from exc
+        raise HTTPException(
+            status_code=404, detail=f"实验快照中不包含标的 {symbol.strip().upper()} 的 K 线数据"
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-
 
 
 # ----- out-of-sample research (checklist 08) --------------------------------
 research_lock = asyncio.Lock()
 
 
-def study_view(study: ResearchStudy, *, full: bool = True, trial_count: int | None = None) -> dict[str, Any]:
+def study_view(
+    study: ResearchStudy, *, full: bool = True, trial_count: int | None = None
+) -> dict[str, Any]:
     trials = None if (not full and trial_count is not None) else (study.trials or [])
     count = int(trial_count) if trial_count is not None else len(trials)
     data = {
-        "id": study.id, "strategy_id": study.strategy_id, "strategy_version": study.strategy_version,
-        "status": study.status, "train_start": study.train_start, "train_end": study.train_end,
-        "oos_end": study.oos_end, "parameters": study.parameters or {}, "trial_count": count,
-        "frozen_trial_id": study.frozen_trial_id, "frozen_at": study.frozen_at, "error": study.error,
-        "created_at": study.created_at, "updated_at": study.updated_at,
+        "id": study.id,
+        "strategy_id": study.strategy_id,
+        "strategy_version": study.strategy_version,
+        "status": study.status,
+        "train_start": study.train_start,
+        "train_end": study.train_end,
+        "oos_end": study.oos_end,
+        "parameters": study.parameters or {},
+        "trial_count": count,
+        "frozen_trial_id": study.frozen_trial_id,
+        "frozen_at": study.frozen_at,
+        "error": study.error,
+        "created_at": study.created_at,
+        "updated_at": study.updated_at,
     }
     if full:
-        data["trials"] = [{key: value for key, value in trial.items() if key != "definition"} for trial in trials]
-        data["stability"] = research.stability(trials, (study.parameters or {}).get("base_trial_id"))
+        data["trials"] = [
+            {key: value for key, value in trial.items() if key != "definition"} for trial in trials
+        ]
+        data["stability"] = research.stability(
+            trials, (study.parameters or {}).get("base_trial_id")
+        )
         data["report"] = study.report
     return data
 
 
 def _owned_study(db: Session, study_id: str, user_id: int, *deferred: Any) -> ResearchStudy:
-    statement = select(ResearchStudy).where(ResearchStudy.id == study_id, ResearchStudy.user_id == user_id)
+    statement = select(ResearchStudy).where(
+        ResearchStudy.id == study_id, ResearchStudy.user_id == user_id
+    )
     if deferred:
         statement = statement.options(*(defer(column) for column in deferred))
     study = db.scalar(statement)
@@ -1421,10 +1732,16 @@ def _load_study_frames(study_id: str) -> dict[str, pd.DataFrame]:
 
 
 def _transition_study(db: Session, study: ResearchStudy, target: str, **values) -> None:
-    result = db.execute(update(ResearchStudy).where(
-        ResearchStudy.id == study.id, ResearchStudy.user_id == study.user_id,
-        ResearchStudy.status == study.status, ResearchStudy.updated_at == study.updated_at,
-    ).values(status=target, error=None, **values))
+    result = db.execute(
+        update(ResearchStudy)
+        .where(
+            ResearchStudy.id == study.id,
+            ResearchStudy.user_id == study.user_id,
+            ResearchStudy.status == study.status,
+            ResearchStudy.updated_at == study.updated_at,
+        )
+        .values(status=target, error=None, **values)
+    )
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(status_code=409, detail="研究已被其他任务更新，请刷新查看")
@@ -1444,8 +1761,11 @@ async def _study_job(study_id: str, work) -> None:
                     study = db.get(ResearchStudy, study_id)
                     if study is not None:
                         study.error = error_message
-                        study.status = {"preparing": "failed", "evaluating": "frozen",
-                                        "training": "exploring"}.get(study.status, study.status)
+                        study.status = {
+                            "preparing": "failed",
+                            "evaluating": "frozen",
+                            "training": "exploring",
+                        }.get(study.status, study.status)
                         db.commit()
 
             await asyncio.to_thread(_record_study_error)
@@ -1470,23 +1790,34 @@ def list_studies(
     if strategy_id:
         statement = statement.where(ResearchStudy.strategy_id == strategy_id)
     rows = db.execute(statement.order_by(ResearchStudy.created_at.desc()).limit(30)).all()
-    return [study_view(row, full=False, trial_count=int(trial_count or 0)) for row, trial_count in rows]
+    return [
+        study_view(row, full=False, trial_count=int(trial_count or 0)) for row, trial_count in rows
+    ]
 
 
 @router.get("/research/studies/{study_id}")
 def get_study(study_id: str, db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     return study_view(
-        _owned_study(db, study_id, user_id, ResearchStudy.base_definition, ResearchStudy.frozen_definition)
+        _owned_study(
+            db, study_id, user_id, ResearchStudy.base_definition, ResearchStudy.frozen_definition
+        )
     )
 
 
 @router.post("/research/studies", status_code=202)
-def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks,
-                 db: DbSession, alpaca: AlpacaClient,
-                 user_id: CurrentUserId) -> dict[str, Any]:
-    strategy = db.scalar(select(Strategy).where(
-        Strategy.id == payload.strategy_id,
-        (Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id)))
+def create_study(
+    payload: ResearchStudyCreate,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    alpaca: AlpacaClient,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    strategy = db.scalar(
+        select(Strategy).where(
+            Strategy.id == payload.strategy_id,
+            (Strategy.is_template.is_(True)) | (Strategy.owner_user_id == user_id),
+        )
+    )
     if strategy is None:
         raise HTTPException(status_code=404, detail="策略不存在")
     definition = RuleDefinition.model_validate(strategy.definition)
@@ -1495,14 +1826,27 @@ def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks
     if not alpaca.configured:
         raise HTTPException(status_code=503, detail="需要配置券商账户以获取历史行情")
     risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
-    params = {"initial_cash": payload.initial_cash, "slippage_bps": payload.slippage_bps,
-              "commission": payload.commission, "benchmark": payload.benchmark, "data_feed": payload.data_feed,
-              "risk_settings": TradingEngine._risk_settings_snapshot(risk) if risk is not None else {},
-              "fractionable": bool(getattr(alpaca, "supports_fractional", True))}
-    study = ResearchStudy(user_id=user_id, strategy_id=strategy.id, strategy_version=strategy.version,
-                          status="preparing", train_start=payload.train_start, train_end=payload.train_end,
-                          oos_end=payload.oos_end, parameters=params,
-                          base_definition=definition.model_dump(mode="json"), trials=[])
+    params = {
+        "initial_cash": payload.initial_cash,
+        "slippage_bps": payload.slippage_bps,
+        "commission": payload.commission,
+        "benchmark": payload.benchmark,
+        "data_feed": payload.data_feed,
+        "risk_settings": TradingEngine._risk_settings_snapshot(risk) if risk is not None else {},
+        "fractionable": bool(getattr(alpaca, "supports_fractional", True)),
+    }
+    study = ResearchStudy(
+        user_id=user_id,
+        strategy_id=strategy.id,
+        strategy_version=strategy.version,
+        status="preparing",
+        train_start=payload.train_start,
+        train_end=payload.train_end,
+        oos_end=payload.oos_end,
+        parameters=params,
+        base_definition=definition.model_dump(mode="json"),
+        trials=[],
+    )
     db.add(study)
     db.commit()
     study_id = study.id
@@ -1512,17 +1856,29 @@ def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks
     def work() -> None:
         history_bars = max(definition.warmup_bars, required_history(definition))
         history_start = payload.train_start - timedelta(
-            days=AlpacaService._recent_window_days(definition.timeframe, history_bars))
+            days=AlpacaService._recent_window_days(definition.timeframe, history_bars)
+        )
         requested = list(dict.fromkeys([*definition.symbols, payload.benchmark]))
-        feed_kwargs = {"feed": payload.data_feed} if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available") else {}
-        frames = alpaca.get_bars(requested, definition.timeframe, history_start, payload.oos_end,
-                                 use_cache=True, **feed_kwargs)
+        feed_kwargs = (
+            {"feed": payload.data_feed}
+            if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available")
+            else {}
+        )
+        frames = alpaca.get_bars(
+            requested,
+            definition.timeframe,
+            history_start,
+            payload.oos_end,
+            use_cache=True,
+            **feed_kwargs,
+        )
         for symbol in requested:
             if symbol not in frames or frames[symbol].empty:
                 raise ValueError(f"{symbol} 缺少行情，无法建立研究快照")
         feeds = {symbol: frames[symbol].attrs.get("data_feed") for symbol in requested}
-        content, digest = research.pack_study_data(frames, {"feed_by_symbol": feeds,
-                                                            "timeframe": definition.timeframe})
+        content, digest = research.pack_study_data(
+            frames, {"feed_by_symbol": feeds, "timeframe": definition.timeframe}
+        )
         base = definition.model_dump(mode="json")
         result = research.run_window(base, frames, payload.train_start, payload.train_end, params)
         trial = research.make_trial("原始参数", "base", base, result, digest)
@@ -1530,8 +1886,12 @@ def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks
             session.add(ResearchArtifact(study_id=study_id, content=content))
             row = session.get(ResearchStudy, study_id)
             row.trials = [trial]
-            row.parameters = {**row.parameters, "dataset_sha256": digest, "feed_by_symbol": feeds,
-                              "base_trial_id": trial["id"]}
+            row.parameters = {
+                **row.parameters,
+                "dataset_sha256": digest,
+                "feed_by_symbol": feeds,
+                "base_trial_id": trial["id"],
+            }
             row.status = "exploring"
             session.commit()
 
@@ -1540,21 +1900,31 @@ def create_study(payload: ResearchStudyCreate, background_tasks: BackgroundTasks
 
 
 @router.post("/research/studies/{study_id}/trials", status_code=202)
-def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: BackgroundTasks,
-               db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
+def add_trials(
+    study_id: str,
+    payload: ResearchTrialRequest,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status != "exploring":
         raise HTTPException(status_code=409, detail="参数已冻结或研究未就绪，不能再在训练期试验")
     if len(study.trials or []) >= research.MAX_TRIALS:
         raise HTTPException(status_code=409, detail=f"每个研究最多 {research.MAX_TRIALS} 次试验")
-    base = (study.base_definition or {})
+    base = study.base_definition or {}
     if payload.mode == "custom":
         if payload.definition is None:
             raise HTTPException(status_code=422, detail="自定义试验需要策略定义")
         custom = payload.definition.model_dump(mode="json")
-        if (custom["symbols"] != base.get("symbols") or custom["timeframe"] != base.get("timeframe")
-                or payload.definition.is_option):
-            raise HTTPException(status_code=422, detail="试验不能改变股票池或周期（快照只包含原始股票池）")
+        if (
+            custom["symbols"] != base.get("symbols")
+            or custom["timeframe"] != base.get("timeframe")
+            or payload.definition.is_option
+        ):
+            raise HTTPException(
+                status_code=422, detail="试验不能改变股票池或周期（快照只包含原始股票池）"
+            )
         variants = [(payload.label or "自定义参数", custom)]
         kind = "custom"
     else:
@@ -1564,16 +1934,22 @@ def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: B
             raise HTTPException(status_code=422, detail="策略中没有可调整的数值参数")
     params = dict(study.parameters or {})
     train_start, train_end = study.train_start, study.train_end
-    variants = variants[:research.MAX_TRIALS - len(study.trials or [])]
+    variants = variants[: research.MAX_TRIALS - len(study.trials or [])]
     _transition_study(db, study, "training")
     db.close()
 
     def work() -> None:
         frames = _load_study_frames(study_id)
-        new_trials = [research.make_trial(label, kind, definition,
-                                          research.run_window(definition, frames, train_start, train_end, params),
-                                          params.get("dataset_sha256", ""))
-                      for label, definition in variants]
+        new_trials = [
+            research.make_trial(
+                label,
+                kind,
+                definition,
+                research.run_window(definition, frames, train_start, train_end, params),
+                params.get("dataset_sha256", ""),
+            )
+            for label, definition in variants
+        ]
         with _session_local()() as session:
             row = session.get(ResearchStudy, study_id)
             if row.status != "training":
@@ -1587,25 +1963,35 @@ def add_trials(study_id: str, payload: ResearchTrialRequest, background_tasks: B
 
 
 @router.post("/research/studies/{study_id}/freeze")
-def freeze_study(study_id: str, payload: ResearchFreezeRequest, db: DbSession,
-                 user_id: CurrentUserId) -> dict[str, Any]:
+def freeze_study(
+    study_id: str, payload: ResearchFreezeRequest, db: DbSession, user_id: CurrentUserId
+) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status != "exploring":
         raise HTTPException(status_code=409, detail="只有探索阶段的研究可以冻结参数")
     trial = next((item for item in study.trials or [] if item["id"] == payload.trial_id), None)
     if trial is None:
         raise HTTPException(status_code=404, detail="试验不存在")
-    _transition_study(db, study, "frozen", frozen_trial_id=trial["id"],
-                      frozen_definition=trial["definition"], frozen_at=utcnow())
+    _transition_study(
+        db,
+        study,
+        "frozen",
+        frozen_trial_id=trial["id"],
+        frozen_definition=trial["definition"],
+        frozen_at=utcnow(),
+    )
     return study_view(study)
 
 
 @router.post("/research/studies/{study_id}/evaluate", status_code=202)
-def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSession,
-                   user_id: CurrentUserId) -> dict[str, Any]:
+def evaluate_study(
+    study_id: str, background_tasks: BackgroundTasks, db: DbSession, user_id: CurrentUserId
+) -> dict[str, Any]:
     study = _owned_study(db, study_id, user_id)
     if study.status == "evaluated":
-        raise HTTPException(status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）")
+        raise HTTPException(
+            status_code=409, detail="样本外区间已评估过一次，不能重复评估（防止反复调参）"
+        )
     if study.status != "frozen" or not study.frozen_definition:
         raise HTTPException(status_code=409, detail="请先在训练期选定并冻结参数")
     _transition_study(db, study, "evaluating")
@@ -1621,10 +2007,27 @@ def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSessi
         oos = research.run_window(frozen, frames, train_end, oos_end, params)
         stress = []
         for label, slip, extra in research.STRESS_SCENARIOS:
-            result = oos if (slip, extra) == (1.0, 0.0) else research.run_window(
-                frozen, frames, train_end, oos_end, params, slippage_scale=slip, extra_commission=extra)
-            stress.append({"label": label, "slippage_bps": params["slippage_bps"] * slip,
-                           "extra_commission": extra, **research.summarize(result)})
+            result = (
+                oos
+                if (slip, extra) == (1.0, 0.0)
+                else research.run_window(
+                    frozen,
+                    frames,
+                    train_end,
+                    oos_end,
+                    params,
+                    slippage_scale=slip,
+                    extra_commission=extra,
+                )
+            )
+            stress.append(
+                {
+                    "label": label,
+                    "slippage_bps": params["slippage_bps"] * slip,
+                    "extra_commission": extra,
+                    **research.summarize(result),
+                }
+            )
         report = {
             "evaluated_at": datetime.now(UTC).isoformat(),
             "dataset_sha256": params.get("dataset_sha256"),
@@ -1633,9 +2036,12 @@ def evaluate_study(study_id: str, background_tasks: BackgroundTasks, db: DbSessi
             "train": frozen_trial["metrics"] if frozen_trial else None,
             "out_of_sample": research.summarize(oos),
             "stress": stress,
-            "breakdown": research.breakdown(oos, frames, {**params, "symbols": frozen.get("symbols")}, train_end, oos_end),
+            "breakdown": research.breakdown(
+                oos, frames, {**params, "symbols": frozen.get("symbols")}, train_end, oos_end
+            ),
             "stability": research.stability(trials, frozen_trial["id"] if frozen_trial else None)
-            if frozen_trial and frozen_trial["kind"] == "base" else research.stability(trials, params.get("base_trial_id")),
+            if frozen_trial and frozen_trial["kind"] == "base"
+            else research.stability(trials, params.get("base_trial_id")),
             "intrabar_scenarios": (oos.metrics or {}).get("intrabar_scenarios"),
         }
         with _session_local()() as session:
@@ -1665,18 +2071,32 @@ def export_study_artifact(study_id: str, db: DbSession, user_id: CurrentUserId):
     artifact = db.get(ResearchArtifact, study_id)
     if artifact is None:
         raise HTTPException(status_code=404, detail="研究快照尚未生成")
-    return Response(content=artifact.content, media_type="application/gzip",
-                    headers={"Content-Disposition": f'attachment; filename="research-{study_id}.json.gz"'})
+    return Response(
+        content=artifact.content,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="research-{study_id}.json.gz"'},
+    )
 
 
 def execution_incident_summaries(db: Session, user_id: int) -> list[dict[str, Any]]:
-    query = select(ExecutionIncident).where(ExecutionIncident.user_id == user_id).order_by(
-        ExecutionIncident.updated_at.desc())
+    query = (
+        select(ExecutionIncident)
+        .where(ExecutionIncident.user_id == user_id)
+        .order_by(ExecutionIncident.updated_at.desc())
+    )
     rows = db.scalars(query.where(ExecutionIncident.status == "active")).all()
     rows += db.scalars(query.where(ExecutionIncident.status != "active").limit(10)).all()
-    return [{'id': row.id, 'symbol': row.symbol, 'status': row.status,
-             'reason': row.reason, 'updated_at': row.updated_at,
-             'details': row.details or {}} for row in rows]
+    return [
+        {
+            "id": row.id,
+            "symbol": row.symbol,
+            "status": row.status,
+            "reason": row.reason,
+            "updated_at": row.updated_at,
+            "details": row.details or {},
+        }
+        for row in rows
+    ]
 
 
 @router.get("/engine")
@@ -1695,25 +2115,50 @@ def engine_status(
         )
     ).all()
     connection = alpaca.connection_status()
-    operational_status, accepting_new_orders, operational_reason = operational_engine_status(state.status, connection)
+    operational_status, accepting_new_orders, operational_reason = operational_engine_status(
+        state.status, connection
+    )
     now = datetime.now(UTC)
     heartbeat = order_state.parse_time(state.last_heartbeat)
     heartbeat_age = (now - heartbeat).total_seconds() if heartbeat else None
-    pending = db.scalars(select(AuxiliaryIntent).where(
-        AuxiliaryIntent.user_id == user_id, AuxiliaryIntent.status.in_(["pending_reconciliation", "review_required"])
-    ).order_by(AuxiliaryIntent.created_at.desc())).all()
+    pending = db.scalars(
+        select(AuxiliaryIntent)
+        .where(
+            AuxiliaryIntent.user_id == user_id,
+            AuxiliaryIntent.status.in_(["pending_reconciliation", "review_required"]),
+        )
+        .order_by(AuxiliaryIntent.created_at.desc())
+    ).all()
     unresolved = [row for row in pending if row.status == "pending_reconciliation"]
     # Reviews must survive restarts and remain visible when the engine is paused
     # or before the first evaluation. Never treat absent in-memory state as safe.
     scope = order_state.account_scope(alpaca)
-    holdings = {(row.strategy_id, row.symbol) for row in db.scalars(select(StrategyPosition).where(
-        StrategyPosition.user_id == user_id, StrategyPosition.qty != 0))}
-    reviews = [row for row in pending if row.status == "review_required" and row.account_scope == scope
-               and (row.strategy_id, row.symbol) in holdings]
-    blocked = set(engine._uncertain_symbols) | set(active_incidents) | {row.symbol for row in reviews + unresolved}
-    blocked.update(row["symbol"] for row in engine._protection_snapshot
-                   if (row["strategy_id"], row["symbol"]) in holdings
-                   and row["status"] in execution_scope.COVERAGE_PROBLEMS)
+    holdings = {
+        (row.strategy_id, row.symbol)
+        for row in db.scalars(
+            select(StrategyPosition).where(
+                StrategyPosition.user_id == user_id, StrategyPosition.qty != 0
+            )
+        )
+    }
+    reviews = [
+        row
+        for row in pending
+        if row.status == "review_required"
+        and row.account_scope == scope
+        and (row.strategy_id, row.symbol) in holdings
+    ]
+    blocked = (
+        set(engine._uncertain_symbols)
+        | set(active_incidents)
+        | {row.symbol for row in reviews + unresolved}
+    )
+    blocked.update(
+        row["symbol"]
+        for row in engine._protection_snapshot
+        if (row["strategy_id"], row["symbol"]) in holdings
+        and row["status"] in execution_scope.COVERAGE_PROBLEMS
+    )
     last_sync = engine.last_reconciled_at
     if state.status == "running":
         reason = None
@@ -1728,40 +2173,79 @@ def engine_status(
         elif engine._unsettled_action(db):
             reason = "有委托或处置结果待核，暂停新增风险"
         if reason:
-            operational_status, accepting_new_orders, operational_reason = "reconciling", False, reason
+            operational_status, accepting_new_orders, operational_reason = (
+                "reconciling",
+                False,
+                reason,
+            )
     evaluation = engine.evaluation_health(engine.market_open_observed)
-    expected = {(item.id, symbol): item for item in db.scalars(select(Strategy).where(
-        Strategy.owner_user_id == user_id, Strategy.is_template.is_(False), Strategy.enabled.is_(True)))
-        for symbol in item.definition.get("symbols", [])}
-    evaluation["rows"] = [row for row in evaluation["rows"] if (row["strategy_id"], row["symbol"]) in expected
-                          and row.get("strategy_version") == expected[row["strategy_id"], row["symbol"]].version]
+    expected = {
+        (item.id, symbol): item
+        for item in db.scalars(
+            select(Strategy).where(
+                Strategy.owner_user_id == user_id,
+                Strategy.is_template.is_(False),
+                Strategy.enabled.is_(True),
+            )
+        )
+        for symbol in item.definition.get("symbols", [])
+    }
+    evaluation["rows"] = [
+        row
+        for row in evaluation["rows"]
+        if (row["strategy_id"], row["symbol"]) in expected
+        and row.get("strategy_version") == expected[row["strategy_id"], row["symbol"]].version
+    ]
     present = {(row["strategy_id"], row["symbol"]) for row in evaluation["rows"]}
     evaluation["expected"] = len(expected)
     evaluation["tracked"] = len(present)
-    evaluation["missing"] = [f"{item.name}/{symbol}" for (key, symbol), item in expected.items()
-                             if (key, symbol) not in present]
-    evaluation["stalled"] = [f"{row['strategy_name']}/{row['symbol']}" for row in evaluation["rows"] if row["stalled"]]
+    evaluation["missing"] = [
+        f"{item.name}/{symbol}"
+        for (key, symbol), item in expected.items()
+        if (key, symbol) not in present
+    ]
+    evaluation["stalled"] = [
+        f"{row['strategy_name']}/{row['symbol']}" for row in evaluation["rows"] if row["stalled"]
+    ]
     return {
-        "last_reconciled_at": last_sync, "reconciliation_error": engine.last_reconciliation_error,
+        "last_reconciled_at": last_sync,
+        "reconciliation_error": engine.last_reconciliation_error,
         "heartbeat_age_seconds": round(heartbeat_age, 1) if heartbeat_age is not None else None,
         "protection_checked_at": engine._last_protection_check,
         "blocked_symbols": sorted(blocked),
-        "protection_reviews": [{"symbol": row.symbol, "strategy_id": row.strategy_id,
-                                "qty": row.qty, "created_at": row.created_at,
-                                **{key: (row.details or {}).get(key) for key in
-                                   ("entry_id", "quote_at", "stop_price", "take_price", "bid")}} for row in reviews],
+        "protection_reviews": [
+            {
+                "symbol": row.symbol,
+                "strategy_id": row.strategy_id,
+                "qty": row.qty,
+                "created_at": row.created_at,
+                **{
+                    key: (row.details or {}).get(key)
+                    for key in ("entry_id", "quote_at", "stop_price", "take_price", "bid")
+                },
+            }
+            for row in reviews
+        ],
         "control_context": engine.control_context,
-        "unresolved_orders": [{"symbol": row.symbol, "purpose": row.purpose, "qty": row.qty,
-                               "status": row.status, "created_at": row.created_at,
-                               "reference": row.client_order_id[-12:],
-                               "error": (row.details or {}).get("last_error")} for row in unresolved],
+        "unresolved_orders": [
+            {
+                "symbol": row.symbol,
+                "purpose": row.purpose,
+                "qty": row.qty,
+                "status": row.status,
+                "created_at": row.created_at,
+                "reference": row.client_order_id[-12:],
+                "error": (row.details or {}).get("last_error"),
+            }
+            for row in unresolved
+        ],
         "evaluation_health": evaluation,
         "status": state.status,
         "reason": state.reason,
         "last_heartbeat": state.last_heartbeat,
         "enabled_strategies": enabled_count,
-        "paper": bool(getattr(alpaca,'paper',True)),
-        "broker": getattr(alpaca,'broker_name','alpaca'),
+        "paper": bool(getattr(alpaca, "paper", True)),
+        "broker": getattr(alpaca, "broker_name", "alpaca"),
         "operational_status": operational_status,
         "operational_reason": operational_reason,
         "accepting_new_orders": accepting_new_orders,
@@ -1805,43 +2289,117 @@ async def monitoring_summary(
             connection_info = connection(alpaca)
             status = engine_status(db, alpaca, engine, user_id)
             now = datetime.now(UTC)
-            day_start = now.astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
-            signals = db.execute(select(Signal.status, func.count()).where(
-                Signal.user_id == user_id, Signal.created_at >= day_start).group_by(Signal.status)).all()
-            last_signal = db.scalar(select(func.max(Signal.created_at)).where(Signal.user_id == user_id))
-            problems = db.scalars(select(EventLog).where(
-                EventLog.user_id == user_id, EventLog.created_at >= day_start,
-                EventLog.level.in_(["warning", "error", "critical"])).order_by(EventLog.created_at.desc()).limit(20)).all()
+            day_start = (
+                now.astimezone(ET)
+                .replace(hour=0, minute=0, second=0, microsecond=0)
+                .astimezone(UTC)
+            )
+            signals = db.execute(
+                select(Signal.status, func.count())
+                .where(Signal.user_id == user_id, Signal.created_at >= day_start)
+                .group_by(Signal.status)
+            ).all()
+            last_signal = db.scalar(
+                select(func.max(Signal.created_at)).where(Signal.user_id == user_id)
+            )
+            problems = db.scalars(
+                select(EventLog)
+                .where(
+                    EventLog.user_id == user_id,
+                    EventLog.created_at >= day_start,
+                    EventLog.level.in_(["warning", "error", "critical"]),
+                )
+                .order_by(EventLog.created_at.desc())
+                .limit(20)
+            ).all()
             current_scope = order_state.account_scope(alpaca)
-            fills = db.scalar(select(func.count()).select_from(OrderRecord).where(
-                OrderRecord.user_id == user_id, OrderRecord.account_scope == current_scope,
-                OrderRecord.filled_qty > 0, OrderRecord.execution_at >= day_start, OrderRecord.execution_at <= now))
-            rejected = db.scalar(select(func.count()).select_from(OrderRecord).where(
-                OrderRecord.user_id == user_id, OrderRecord.account_scope == current_scope,
-                OrderRecord.submitted_at >= day_start, OrderRecord.submitted_at <= now, OrderRecord.status == "rejected"))
-            actions = db.scalars(select(RiskAction).where(RiskAction.user_id == user_id,
-                (RiskAction.status == "pending_reconciliation") | (RiskAction.created_at >= day_start)
-            ).order_by(RiskAction.id.desc())).all()
+            fills = db.scalar(
+                select(func.count())
+                .select_from(OrderRecord)
+                .where(
+                    OrderRecord.user_id == user_id,
+                    OrderRecord.account_scope == current_scope,
+                    OrderRecord.filled_qty > 0,
+                    OrderRecord.execution_at >= day_start,
+                    OrderRecord.execution_at <= now,
+                )
+            )
+            rejected = db.scalar(
+                select(func.count())
+                .select_from(OrderRecord)
+                .where(
+                    OrderRecord.user_id == user_id,
+                    OrderRecord.account_scope == current_scope,
+                    OrderRecord.submitted_at >= day_start,
+                    OrderRecord.submitted_at <= now,
+                    OrderRecord.status == "rejected",
+                )
+            )
+            actions = db.scalars(
+                select(RiskAction)
+                .where(
+                    RiskAction.user_id == user_id,
+                    (RiskAction.status == "pending_reconciliation")
+                    | (RiskAction.created_at >= day_start),
+                )
+                .order_by(RiskAction.id.desc())
+            ).all()
             return {
-                "checked_at": now, "trading_date_et": day_start.astimezone(ET).date(),
-                "version": APP_VERSION, "release": health()["release"],
-                "engine": status, "snapshot_id": snapshot.get("snapshot_id") if snapshot else None,
-                "filled_orders_today": fills, "rejected_orders_today": rejected,
-                "risk_actions": [{"id": row.id, "status": row.status, "kind": row.kind, "updated_at": row.updated_at}
-                                 for row in actions],
+                "checked_at": now,
+                "trading_date_et": day_start.astimezone(ET).date(),
+                "version": APP_VERSION,
+                "release": health()["release"],
+                "engine": status,
+                "snapshot_id": snapshot.get("snapshot_id") if snapshot else None,
+                "filled_orders_today": fills,
+                "rejected_orders_today": rejected,
+                "risk_actions": [
+                    {
+                        "id": row.id,
+                        "status": row.status,
+                        "kind": row.kind,
+                        "updated_at": row.updated_at,
+                    }
+                    for row in actions
+                ],
                 "recent_fills": recent_fills(db, user_id, account=current_scope),
                 "cash_orders": engine.recent_cash_orders(db),
-                "connection": {key: connection_info.get(key) for key in (
-                    "state", "broker", "paper", "message", "last_success_at", "last_failure_at", "retry_at",
-                    "consecutive_failures", "execution_dependencies_ready", "operation_issues", "market_data")},
-                "incidents": [row for row in status["execution_incidents"] if row["status"] == "active"],
+                "connection": {
+                    key: connection_info.get(key)
+                    for key in (
+                        "state",
+                        "broker",
+                        "paper",
+                        "message",
+                        "last_success_at",
+                        "last_failure_at",
+                        "retry_at",
+                        "consecutive_failures",
+                        "execution_dependencies_ready",
+                        "operation_issues",
+                        "market_data",
+                    )
+                },
+                "incidents": [
+                    row for row in status["execution_incidents"] if row["status"] == "active"
+                ],
                 "evaluation_health": status["evaluation_health"],
                 "cash_sweep": engine.cash_sweep_status(settings) if settings else None,
-                "signals_today": dict(signals), "last_signal_at": last_signal,
-                "recent_problems": [{"id": row.id, "level": row.level, "category": row.category, "message": row.message,
-                                     "created_at": row.created_at} for row in problems],
+                "signals_today": dict(signals),
+                "last_signal_at": last_signal,
+                "recent_problems": [
+                    {
+                        "id": row.id,
+                        "level": row.level,
+                        "category": row.category,
+                        "message": row.message,
+                        "created_at": row.created_at,
+                    }
+                    for row in problems
+                ],
                 "portfolio": snapshot,
             }
+
     return await asyncio.to_thread(read)
 
 
@@ -1855,18 +2413,28 @@ async def performance_strategies(
 
     def read() -> dict[str, Any]:
         with _session_local()() as db:
-            prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []
-                      if portfolio_snapshot["status"] == "ok" and row.get("current_price")}
+            prices = {
+                row["symbol"]: row["current_price"]
+                for row in portfolio_snapshot.get("positions") or []
+                if portfolio_snapshot["status"] == "ok" and row.get("current_price")
+            }
             closes, closes_status = performance_daily_closes(alpaca, db, user_id)
-            return {"as_of": portfolio_snapshot["as_of"], "prices_status": portfolio_snapshot["status"],
-                    "closes_status": closes_status,
-                    "paper": bool(getattr(alpaca, "paper", True)),
-                    "broker": getattr(alpaca, "broker_name", "alpaca"),
-                    "strategies": strategy_performance(
-                        db, user_id, prices, closes,
-                        account=order_state.account_scope(alpaca),
-                        include_details=False,
-                    )}
+            return {
+                "as_of": portfolio_snapshot["as_of"],
+                "prices_status": portfolio_snapshot["status"],
+                "closes_status": closes_status,
+                "paper": bool(getattr(alpaca, "paper", True)),
+                "broker": getattr(alpaca, "broker_name", "alpaca"),
+                "strategies": strategy_performance(
+                    db,
+                    user_id,
+                    prices,
+                    closes,
+                    account=order_state.account_scope(alpaca),
+                    include_details=False,
+                ),
+            }
+
     return await asyncio.to_thread(read)
 
 
@@ -1883,11 +2451,17 @@ async def performance_strategy_detail(
 
     def read() -> dict[str, Any]:
         with SessionLocal() as db:
-            prices = {row["symbol"]: row["current_price"] for row in portfolio_snapshot.get("positions") or []
-                      if portfolio_snapshot["status"] == "ok" and row.get("current_price")}
+            prices = {
+                row["symbol"]: row["current_price"]
+                for row in portfolio_snapshot.get("positions") or []
+                if portfolio_snapshot["status"] == "ok" and row.get("current_price")
+            }
             closes, _ = performance_daily_closes(alpaca, db, user_id)
             rows = strategy_performance(
-                db, user_id, prices, closes,
+                db,
+                user_id,
+                prices,
+                closes,
                 account=order_state.account_scope(alpaca),
                 strategy_id=strategy_id,
                 include_details=True,
@@ -1897,6 +2471,7 @@ async def performance_strategy_detail(
             if not rows:
                 raise HTTPException(status_code=404, detail="Strategy performance not found")
             return rows[0]
+
     return await asyncio.to_thread(read)
 
 
@@ -1911,9 +2486,15 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
 
     Cached per user for ten minutes; completed sessions do not change.
     """
-    rows = db.execute(select(OrderRecord.symbol, func.min(OrderRecord.submitted_at)).where(
-        OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
-    ).group_by(OrderRecord.symbol)).all()
+    rows = db.execute(
+        select(OrderRecord.symbol, func.min(OrderRecord.submitted_at))
+        .where(
+            OrderRecord.user_id == user_id,
+            OrderRecord.strategy_id.is_not(None),
+            OrderRecord.filled_qty > 0,
+        )
+        .group_by(OrderRecord.symbol)
+    ).all()
     if not rows or not getattr(alpaca, "configured", False):
         return {}, "unavailable" if rows else "ok"
     symbols_key = (order_state.account_scope(alpaca), *sorted(row[0].upper() for row in rows))
@@ -1931,13 +2512,19 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
     status = "ok"
     if stocks:
         try:
-            kwargs = {"feed": "sip"} if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available") else {}
+            kwargs = (
+                {"feed": "sip"}
+                if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available")
+                else {}
+            )
             frames.update(alpaca.get_bars(stocks, "1Day", start, end, use_cache=True, **kwargs))
         except Exception as exc:
             logger.warning("Performance stock closes unavailable: %s", exc)
             status = "partial"
     if options:
-        if _option_closes_blocked_until.get(user_id, 0) > now_monotonic or not hasattr(alpaca, "get_option_bars"):
+        if _option_closes_blocked_until.get(user_id, 0) > now_monotonic or not hasattr(
+            alpaca, "get_option_bars"
+        ):
             status = "options_unavailable" if status == "ok" else status
         else:
             try:
@@ -1953,7 +2540,10 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
             continue
         index = pd.DatetimeIndex(frame.index)
         index = index.tz_localize("UTC") if index.tz is None else index
-        series = pd.Series(frame["close"].astype(float).values, index=[stamp.date() for stamp in index.tz_convert(ET)])
+        series = pd.Series(
+            frame["close"].astype(float).values,
+            index=[stamp.date() for stamp in index.tz_convert(ET)],
+        )
         closes[symbol.upper()] = series[~series.index.duplicated(keep="last")].sort_index()
     if status != "partial":
         _closes_cache[user_id] = (now_monotonic, symbols_key, closes, status)
@@ -1963,15 +2553,19 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
 @router.get("/ai/settings")
 def ai_settings(db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
-    return {"configured": row is not None, "provider": row.provider if row else "openai",
-            "base_url": row.base_url if row else "",
-            "model": row.model if row else "", "updated_at": row.updated_at if row else None}
+    return {
+        "configured": row is not None,
+        "provider": row.provider if row else "openai",
+        "base_url": row.base_url if row else "",
+        "model": row.model if row else "",
+        "updated_at": row.updated_at if row else None,
+    }
 
 
 @router.put("/ai/settings")
-def update_ai_settings(payload: LlmSettingsUpdate, db: DbSession,
-                       alpaca: AlpacaClient,
-                       user_id: CurrentUserId) -> dict[str, Any]:
+def update_ai_settings(
+    payload: LlmSettingsUpdate, db: DbSession, alpaca: AlpacaClient, user_id: CurrentUserId
+) -> dict[str, Any]:
     row = db.get(LlmSettings, user_id)
     if row is None and not payload.api_key.strip():
         raise HTTPException(status_code=422, detail="首次配置需要填写 API Key")
@@ -1993,13 +2587,19 @@ def delete_ai_settings(db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
     if row is not None:
         db.delete(row)
         db.commit()
-    return {"configured": False, "provider": "openai", "base_url": "", "model": "", "updated_at": None}
+    return {
+        "configured": False,
+        "provider": "openai",
+        "base_url": "",
+        "model": "",
+        "updated_at": None,
+    }
 
 
 @router.post("/ai/strategy-draft")
-async def ai_strategy_draft(payload: StrategyDraftRequest,
-                            alpaca: AlpacaClient,
-                            user_id: CurrentUserId) -> dict[str, Any]:
+async def ai_strategy_draft(
+    payload: StrategyDraftRequest, alpaca: AlpacaClient, user_id: CurrentUserId
+) -> dict[str, Any]:
     def _load_llm() -> tuple[str, str, str, str]:
         with _session_local()() as db:
             row = db.get(LlmSettings, user_id)
@@ -2008,24 +2608,33 @@ async def ai_strategy_draft(payload: StrategyDraftRequest,
             try:
                 api_key = decrypt_credential(row.api_key_cipher, alpaca.settings)
             except CredentialDecryptionError as exc:
-                raise HTTPException(status_code=409, detail="大模型 API Key 无法解密，请重新保存") from exc
+                raise HTTPException(
+                    status_code=409, detail="大模型 API Key 无法解密，请重新保存"
+                ) from exc
             return row.provider, row.base_url, row.model, api_key
 
     provider, base_url, model, api_key = await asyncio.to_thread(_load_llm)
     try:
-        return await draft_strategy(payload.text, provider=provider, base_url=base_url, model=model,
-                                    api_key=api_key, current=payload.current_definition)
+        return await draft_strategy(
+            payload.text,
+            provider=provider,
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            current=payload.current_definition,
+        )
     except StrategyAIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.post("/ai/test")
-async def ai_test(payload: LlmSettingsUpdate,
-                  alpaca: AlpacaClient,
-                  user_id: CurrentUserId) -> dict[str, Any]:
+async def ai_test(
+    payload: LlmSettingsUpdate, alpaca: AlpacaClient, user_id: CurrentUserId
+) -> dict[str, Any]:
     """Test the form values; a blank key reuses the saved one without revealing it."""
     api_key = payload.api_key.strip()
     if not api_key:
+
         def _load_api_key() -> str:
             with _session_local()() as db:
                 row = db.get(LlmSettings, user_id)
@@ -2034,12 +2643,18 @@ async def ai_test(payload: LlmSettingsUpdate,
                 try:
                     return decrypt_credential(row.api_key_cipher, alpaca.settings)
                 except CredentialDecryptionError as exc:
-                    raise HTTPException(status_code=409, detail="已保存的 API Key 无法解密，请重新填写") from exc
+                    raise HTTPException(
+                        status_code=409, detail="已保存的 API Key 无法解密，请重新填写"
+                    ) from exc
 
         api_key = await asyncio.to_thread(_load_api_key)
     try:
-        reply = await test_connection(provider=payload.provider, base_url=payload.base_url.strip(),
-                                      model=payload.model.strip(), api_key=api_key)
+        reply = await test_connection(
+            provider=payload.provider,
+            base_url=payload.base_url.strip(),
+            model=payload.model.strip(),
+            api_key=api_key,
+        )
     except StrategyAIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {"ok": True, "reply": reply}
@@ -2052,11 +2667,13 @@ async def clear_engine_incidents(
 ) -> dict[str, Any]:
     symbol = (payload or {}).get("symbol")
     if symbol is not None and not isinstance(symbol, str):
-        raise HTTPException(status_code=422, detail='股票代码必须是字符串')
+        raise HTTPException(status_code=422, detail="股票代码必须是字符串")
     try:
         cleared = await engine.clear_execution_incidents(symbol)
     except ExecutionQuarantineError as exc:
-        raise HTTPException(status_code=409, detail='无法解除隔离：请先核对持仓、开放订单和待对账订单') from exc
+        raise HTTPException(
+            status_code=409, detail="无法解除隔离：请先核对持仓、开放订单和待对账订单"
+        ) from exc
     except Exception as exc:
         raise service_error(exc) from exc
     return {"status": "ok", "cleared": cleared}
@@ -2099,16 +2716,23 @@ async def cancel_strategy_entries(
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
     """Cancel one strategy's unfilled entries; its protective orders stay active."""
+
     def _strategy_name() -> str:
         with _session_local()() as db:
-            strategy = db.scalar(select(Strategy).where(Strategy.id == strategy_id, Strategy.owner_user_id == user_id))
+            strategy = db.scalar(
+                select(Strategy).where(
+                    Strategy.id == strategy_id, Strategy.owner_user_id == user_id
+                )
+            )
             if strategy is None:
                 raise HTTPException(status_code=404, detail="策略不存在")
             return strategy.name
 
     strategy_name = await asyncio.to_thread(_strategy_name)
     try:
-        action_id = await engine.cancel_strategy_entries(strategy_id, f"用户撤销策略 {strategy_name} 未成交入场单")
+        action_id = await engine.cancel_strategy_entries(
+            strategy_id, f"用户撤销策略 {strategy_name} 未成交入场单"
+        )
     except Exception as exc:
         raise service_error(exc) from exc
     return {"risk_action_id": action_id}
@@ -2120,20 +2744,34 @@ def list_risk_actions(
     user_id: CurrentUserId,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> list[dict[str, Any]]:
-    statement = select(RiskAction).where(RiskAction.user_id == user_id).order_by(RiskAction.id.desc())
+    statement = (
+        select(RiskAction).where(RiskAction.user_id == user_id).order_by(RiskAction.id.desc())
+    )
     rows = db.scalars(statement.where(RiskAction.status == "pending_reconciliation")).all()
-    rows += db.scalars(statement.where(RiskAction.status != "pending_reconciliation").limit(limit)).all()
-    return [{"id": row.id, "kind": row.kind, "scope": row.scope, "reason": row.reason,
-             "status": row.status, "details": row.details or {},
-             "created_at": row.created_at, "updated_at": row.updated_at} for row in rows]
+    rows += db.scalars(
+        statement.where(RiskAction.status != "pending_reconciliation").limit(limit)
+    ).all()
+    return [
+        {
+            "id": row.id,
+            "kind": row.kind,
+            "scope": row.scope,
+            "reason": row.reason,
+            "status": row.status,
+            "details": row.details or {},
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+        for row in rows
+    ]
 
 
 @router.post("/engine/emergency-liquidate")
-async def emergency_liquidate(
-    payload: AccountCancelAction, engine: ActiveEngine
-) -> dict[str, Any]:
+async def emergency_liquidate(payload: AccountCancelAction, engine: ActiveEngine) -> dict[str, Any]:
     if not payload.confirm_account_scope:
-        raise HTTPException(status_code=422, detail="账户级平仓会撤销所有挂单并处理全部持仓，需要明确确认")
+        raise HTTPException(
+            status_code=422, detail="账户级平仓会撤销所有挂单并处理全部持仓，需要明确确认"
+        )
     try:
         result = await engine.emergency_liquidate(payload.reason, expected=payload.control_context)
         return {"status": "liquidating", "orders": result}
@@ -2144,9 +2782,7 @@ async def emergency_liquidate(
 
 
 @router.get("/risk-settings", response_model=RiskSettingsRead)
-def get_risk_settings(
-    db: DbSession, user_id: CurrentUserId
-) -> RiskSettings:
+def get_risk_settings(db: DbSession, user_id: CurrentUserId) -> RiskSettings:
     return db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
 
 
@@ -2156,8 +2792,10 @@ async def update_risk_settings(
     engine: ActiveEngine,
     user_id: CurrentUserId,
 ) -> RiskSettingsRead:
-    if payload.cash_sweep_enabled and not getattr(getattr(engine,'alpaca',None),'supports_cash_sweep',True):
-        raise HTTPException(status_code=422,detail='当前IBKR适配不启用自动现金归集')
+    if payload.cash_sweep_enabled and not getattr(
+        getattr(engine, "alpaca", None), "supports_cash_sweep", True
+    ):
+        raise HTTPException(status_code=422, detail="当前IBKR适配不启用自动现金归集")
     await engine.update_risk_settings(payload.model_dump())
 
     def _read_settings() -> RiskSettingsRead:
@@ -2207,19 +2845,27 @@ def signals(
         .order_by(Signal.created_at.desc())
         .limit(limit)
     ).all()
-    orders = db.scalars(select(OrderRecord).where(
-        OrderRecord.user_id == user_id, OrderRecord.signal_id.in_([row.id for row in rows])
-    )).all() if rows else []
+    orders = (
+        db.scalars(
+            select(OrderRecord).where(
+                OrderRecord.user_id == user_id, OrderRecord.signal_id.in_([row.id for row in rows])
+            )
+        ).all()
+        if rows
+        else []
+    )
     by_signal = {(order.signal_id, order.side): order for order in orders}
 
     def execution(row):
-        order = by_signal.get((row.id, {'short': 'sell', 'cover': 'buy'}.get(row.action, row.action)))
+        order = by_signal.get(
+            (row.id, {"short": "sell", "cover": "buy"}.get(row.action, row.action))
+        )
         if order is None:
-            return {'execution_status': row.status, 'filled_qty': 0}
-        status = TradingEngine._order_status_str({'status': order.status})
-        if order.filled_qty > 0 and status in {'canceled', 'cancelled', 'expired'}:
-            status = 'partially_filled_canceled'
-        return {'execution_status': status, 'filled_qty': order.filled_qty}
+            return {"execution_status": row.status, "filled_qty": 0}
+        status = TradingEngine._order_status_str({"status": order.status})
+        if order.filled_qty > 0 and status in {"canceled", "cancelled", "expired"}:
+            status = "partially_filled_canceled"
+        return {"execution_status": status, "filled_qty": order.filled_qty}
 
     return [
         {
@@ -2231,7 +2877,9 @@ def signals(
             "reason": row.reason,
             "status": row.status,
             **execution(row),
-            'execution_error': (row.payload or {}).get('error') if row.status in {'rejected', 'pending_submission', 'pending_reconciliation'} else None,
+            "execution_error": (row.payload or {}).get("error")
+            if row.status in {"rejected", "pending_submission", "pending_reconciliation"}
+            else None,
             "bar_timestamp": row.bar_timestamp,
             "created_at": row.created_at,
         }
@@ -2247,6 +2895,7 @@ async def dashboard(
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
     ready = portfolio_snapshot["status"] == "ok"
+
     def read() -> dict[str, Any]:
         with _session_local()() as db:
             status = engine_status(db, alpaca, engine, user_id)
@@ -2263,23 +2912,36 @@ async def dashboard(
                 .limit(8)
             ).all()
             signal_strategy_names = dict(
-                db.execute(select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)).all()
+                db.execute(
+                    select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)
+                ).all()
             )
             return {
                 "connection": connection(alpaca),
                 "account": portfolio_snapshot.get("account"),
                 "positions": portfolio_snapshot.get("positions"),
                 "orders": portfolio_snapshot.get("orders"),
-                "clock": ({"is_open": portfolio_snapshot["market_open"], "next_open": portfolio_snapshot.get("next_open"),
-                           "next_close": portfolio_snapshot.get("next_close")} if ready else None),
-                "availability": {key: "fresh" if ready else "unavailable" for key in ("account", "positions", "orders", "clock")},
+                "clock": (
+                    {
+                        "is_open": portfolio_snapshot["market_open"],
+                        "next_open": portfolio_snapshot.get("next_open"),
+                        "next_close": portfolio_snapshot.get("next_close"),
+                    }
+                    if ready
+                    else None
+                ),
+                "availability": {
+                    key: "fresh" if ready else "unavailable"
+                    for key in ("account", "positions", "orders", "clock")
+                },
                 "data_errors": {} if ready else {"account": "账户快照未通过核对"},
                 "snapshot_at": portfolio_snapshot["as_of"],
                 "portfolio": portfolio_snapshot,
                 "engine": status,
                 "events": [
                     {
-                        "id": row.id, "level": row.level,
+                        "id": row.id,
+                        "level": row.level,
                         "category": row.category,
                         "message": row.message,
                         "created_at": row.created_at,
@@ -2288,7 +2950,8 @@ async def dashboard(
                 ],
                 "signals": [
                     {
-                        "id": row.id, "symbol": row.symbol,
+                        "id": row.id,
+                        "symbol": row.symbol,
                         "strategy_id": row.strategy_id,
                         "strategy_name": signal_strategy_names.get(row.strategy_id),
                         "action": row.action,
@@ -2305,43 +2968,86 @@ async def dashboard(
     return await asyncio.to_thread(read)
 
 
-def recent_fills(db: Session, user_id: int, limit: int = 12, *, account: str | None = None) -> list[dict[str, Any]]:
+def recent_fills(
+    db: Session, user_id: int, limit: int = 12, *, account: str | None = None
+) -> list[dict[str, Any]]:
     """Latest strategy fills with execution price, including bracket/OCO stop and take-profit legs."""
-    names = dict(db.execute(select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)).all())
+    names = dict(
+        db.execute(
+            select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)
+        ).all()
+    )
     statement = select(OrderRecord).where(
-        OrderRecord.user_id == user_id, OrderRecord.strategy_id.is_not(None), OrderRecord.filled_qty > 0,
+        OrderRecord.user_id == user_id,
+        OrderRecord.strategy_id.is_not(None),
+        OrderRecord.filled_qty > 0,
     )
     if account is not None:
-        statement = statement.where((OrderRecord.account_scope == account) | OrderRecord.account_scope.is_(None))
-    records = db.scalars(statement.order_by(
-        func.coalesce(OrderRecord.execution_at, OrderRecord.submitted_at).desc(), OrderRecord.id.desc()
-    ).limit(limit)).all()
-    signals = {row.id: row for row in db.scalars(select(Signal).where(
-        Signal.user_id == user_id, Signal.id.in_([record.signal_id for record in records if record.signal_id]))).all()}
+        statement = statement.where(
+            (OrderRecord.account_scope == account) | OrderRecord.account_scope.is_(None)
+        )
+    records = db.scalars(
+        statement.order_by(
+            func.coalesce(OrderRecord.execution_at, OrderRecord.submitted_at).desc(),
+            OrderRecord.id.desc(),
+        ).limit(limit)
+    ).all()
+    signals = {
+        row.id: row
+        for row in db.scalars(
+            select(Signal).where(
+                Signal.user_id == user_id,
+                Signal.id.in_([record.signal_id for record in records if record.signal_id]),
+            )
+        ).all()
+    }
     rows = []
     for record in records:
         signal = signals.get(record.signal_id) if record.signal_id else None
-        opening = signal is not None and signal.action in ("buy", "short") and record.side == (
-            "sell" if signal.action == "short" else "buy")
+        opening = (
+            signal is not None
+            and signal.action in ("buy", "short")
+            and record.side == ("sell" if signal.action == "short" else "buy")
+        )
         kind = "entry" if opening else exit_kind(record, signal)
-        rows.append({"order_id": record.id, "parent_order_id": order_state.parent_id(record),
-                     "signal_id": record.signal_id, "strategy_id": record.strategy_id,
-                     "status": record.status, "requested_qty": record.qty,
-                     "account_confirmed": bool(record.account_scope),
-                     "time_confirmed": bool(record.execution_at or order_state.order_data(record).get("filled_at")),
-                     "filled_at": fill_time(record), "symbol": record.symbol, "side": record.side,
-                     "qty": record.filled_qty, "price": record.filled_avg_price, "kind": kind,
-                     "label": "开仓" if opening else EXIT_LABELS[kind],
-                     "strategy_name": names.get(record.strategy_id, record.strategy_id)})
+        rows.append(
+            {
+                "order_id": record.id,
+                "parent_order_id": order_state.parent_id(record),
+                "signal_id": record.signal_id,
+                "strategy_id": record.strategy_id,
+                "status": record.status,
+                "requested_qty": record.qty,
+                "account_confirmed": bool(record.account_scope),
+                "time_confirmed": bool(
+                    record.execution_at or order_state.order_data(record).get("filled_at")
+                ),
+                "filled_at": fill_time(record),
+                "symbol": record.symbol,
+                "side": record.side,
+                "qty": record.filled_qty,
+                "price": record.filled_avg_price,
+                "kind": kind,
+                "label": "开仓" if opening else EXIT_LABELS[kind],
+                "strategy_name": names.get(record.strategy_id, record.strategy_id),
+            }
+        )
     return sorted(rows, key=lambda row: row["filled_at"], reverse=True)[:limit]
 
 
 async def websocket_endpoint(websocket: WebSocket, user_id: int) -> None:
     await websocket_manager.connect(websocket, user_id)
     try:
-        manager = getattr(websocket.app.state,'runtime_manager',None)
+        manager = getattr(websocket.app.state, "runtime_manager", None)
         runtime = await manager.ensure(user_id) if manager else None
-        await websocket.send_json({"event": "connected", "data": {"paper": bool(getattr(runtime.alpaca,'paper',True)) if runtime else True}})
+        await websocket.send_json(
+            {
+                "event": "connected",
+                "data": {
+                    "paper": bool(getattr(runtime.alpaca, "paper", True)) if runtime else True
+                },
+            }
+        )
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:

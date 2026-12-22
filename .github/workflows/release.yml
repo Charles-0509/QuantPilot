@@ -91,8 +91,10 @@ jobs:
       - name: Install backend dependencies
         run: uv sync --frozen
 
-      - name: Ruff (errors and unused code)
-        run: uv run ruff check backend/app --select E9,F63,F7,F82,F401,F841
+      - name: Ruff lint
+        run: uv run ruff check backend scripts
+      - name: Ruff format check
+        run: uv run ruff format --check backend scripts
 
       - name: Backend tests
         env:

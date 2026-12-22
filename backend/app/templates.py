@@ -6,7 +6,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
-from .models import EngineState, RiskSettings, Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
+from .models import (
+    EngineState,
+    RiskSettings,
+    Strategy,
+    StrategyVersion,
+    WatchlistGroup,
+    WatchlistItem,
+)
 from .schemas import RuleDefinition
 
 
@@ -100,7 +107,9 @@ TEMPLATES: dict[str, dict] = {
         "长期趋势向上且 RSI 进入超卖区域时入场，RSI 修复后离场。",
         group(
             condition(indicator("RSI", {"period": 14}), "<", number(30), "RSI 低于 30"),
-            condition(price("close"), ">", indicator("SMA", {"period": 200}), "价格位于 SMA200 上方"),
+            condition(
+                price("close"), ">", indicator("SMA", {"period": 200}), "价格位于 SMA200 上方"
+            ),
         ),
         group(condition(indicator("RSI", {"period": 14}), ">", number(55), "RSI 高于 55")),
         timeframe="1Day",
@@ -193,7 +202,9 @@ TEMPLATES: dict[str, dict] = {
             ),
         ),
         group(
-            condition(price("close"), "crosses_below", indicator("EMA", {"period": 20}), "跌破 EMA20")
+            condition(
+                price("close"), "crosses_below", indicator("EMA", {"period": 20}), "跌破 EMA20"
+            )
         ),
     ),
     "dca": make_template(
@@ -232,12 +243,22 @@ TEMPLATES: dict[str, dict] = {
             condition(indicator("RSI", {"period": 14}), ">", number(55), "RSI 高于 55"),
         ),
         group(
-            condition(price("close"), "crosses_below", indicator("SMA", {"period": 50}), "收盘价跌破 SMA50")
+            condition(
+                price("close"),
+                "crosses_below",
+                indicator("SMA", {"period": 50}),
+                "收盘价跌破 SMA50",
+            )
         ),
         symbols=["GOOGL"],
         timeframe="1Day",
         warmup_bars=280,
-        position={"mode": "percent_equity", "value": 7, "allow_pyramiding": False, "max_additions": 1},
+        position={
+            "mode": "percent_equity",
+            "value": 7,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
         order={
             "type": "market",
             "limit_offset_bps": 10,
@@ -262,12 +283,22 @@ TEMPLATES: dict[str, dict] = {
             condition(price("close"), ">", indicator("EMA", {"period": 100}), "价格高于 EMA100"),
         ),
         group(
-            condition(price("close"), "crosses_below", indicator("EMA", {"period": 20}), "收盘价跌破 EMA20")
+            condition(
+                price("close"),
+                "crosses_below",
+                indicator("EMA", {"period": 20}),
+                "收盘价跌破 EMA20",
+            )
         ),
         symbols=["GOOGL"],
         timeframe="15Min",
         warmup_bars=240,
-        position={"mode": "percent_equity", "value": 5, "allow_pyramiding": False, "max_additions": 1},
+        position={
+            "mode": "percent_equity",
+            "value": 5,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
         order={
             "type": "market",
             "limit_offset_bps": 10,
@@ -298,12 +329,22 @@ TEMPLATES: dict[str, dict] = {
             condition(indicator("ROC", {"period": 12}), ">", number(0), "12周期动量为正"),
         ),
         group(
-            condition(price("close"), "crosses_below", indicator("EMA", {"period": 20}), "收盘价跌破 EMA20")
+            condition(
+                price("close"),
+                "crosses_below",
+                indicator("EMA", {"period": 20}),
+                "收盘价跌破 EMA20",
+            )
         ),
         symbols=["GOOGL"],
         timeframe="15Min",
         warmup_bars=240,
-        position={"mode": "percent_equity", "value": 5, "allow_pyramiding": False, "max_additions": 1},
+        position={
+            "mode": "percent_equity",
+            "value": 5,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
         order={
             "type": "market",
             "limit_offset_bps": 10,
@@ -338,7 +379,12 @@ TEMPLATES: dict[str, dict] = {
         symbols=["GOOGL"],
         timeframe="1Day",
         warmup_bars=280,
-        position={"mode": "percent_equity", "value": 6, "allow_pyramiding": False, "max_additions": 1},
+        position={
+            "mode": "percent_equity",
+            "value": 6,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
         order={
             "type": "market",
             "limit_offset_bps": 10,
@@ -353,15 +399,32 @@ TEMPLATES: dict[str, dict] = {
         "跌破均线做空（示例）",
         "日线收盘价跌破50日均线且RSI低于45时卖出开空，重新站上20日均线时买入平空；止损在上方3%，止盈在下方6%。",
         group(
-            condition(price("close"), "crosses_below", indicator("SMA", {"period": 50}), "收盘价跌破50日均线"),
+            condition(
+                price("close"),
+                "crosses_below",
+                indicator("SMA", {"period": 50}),
+                "收盘价跌破50日均线",
+            ),
             condition(indicator("RSI", {"period": 14}), "<", number(45), "RSI低于45"),
         ),
-        group(condition(price("close"), "crosses_above", indicator("SMA", {"period": 20}), "收盘价站上20日均线")),
+        group(
+            condition(
+                price("close"),
+                "crosses_above",
+                indicator("SMA", {"period": 20}),
+                "收盘价站上20日均线",
+            )
+        ),
         symbols=["QQQ"],
         timeframe="1Day",
         warmup_bars=160,
         direction="short",
-        position={"mode": "percent_equity", "value": 5, "allow_pyramiding": False, "max_additions": 1},
+        position={
+            "mode": "percent_equity",
+            "value": 5,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
         order={
             "type": "market",
             "limit_offset_bps": 10,
@@ -375,20 +438,52 @@ TEMPLATES: dict[str, dict] = {
     "breakout_call_option": make_template(
         "突破买入看涨期权（示例）",
         "日线突破20日高点时买入约30天到期的平值看涨期权；权利金跌50%止损、涨100%止盈，到期前1天平仓，跌破10日低点离场。",
-        group(condition(price("close"), "crosses_above",
-                        indicator("HIGHEST", {"period": 20, "exclude_current": True}), "突破20日高点")),
-        group(condition(price("close"), "crosses_below",
-                        indicator("LOWEST", {"period": 10, "exclude_current": True}), "跌破10日低点")),
+        group(
+            condition(
+                price("close"),
+                "crosses_above",
+                indicator("HIGHEST", {"period": 20, "exclude_current": True}),
+                "突破20日高点",
+            )
+        ),
+        group(
+            condition(
+                price("close"),
+                "crosses_below",
+                indicator("LOWEST", {"period": 10, "exclude_current": True}),
+                "跌破10日低点",
+            )
+        ),
         symbols=["SPY"],
         timeframe="1Day",
         warmup_bars=90,
         instrument="option",
-        option={"right": "call", "min_dte": 21, "max_dte": 45, "strike_mode": "atm", "strike_offset_pct": 0,
-                "min_open_interest": 100, "max_spread_pct": 15, "stop_loss_pct": 50, "take_profit_pct": 100,
-                "close_dte": 1},
-        position={"mode": "percent_equity", "value": 2, "allow_pyramiding": False, "max_additions": 1},
-        order={"type": "limit", "limit_offset_bps": 0, "time_in_force": "day",
-               "stop_loss": None, "take_profit": None, "trailing_stop": None},
+        option={
+            "right": "call",
+            "min_dte": 21,
+            "max_dte": 45,
+            "strike_mode": "atm",
+            "strike_offset_pct": 0,
+            "min_open_interest": 100,
+            "max_spread_pct": 15,
+            "stop_loss_pct": 50,
+            "take_profit_pct": 100,
+            "close_dte": 1,
+        },
+        position={
+            "mode": "percent_equity",
+            "value": 2,
+            "allow_pyramiding": False,
+            "max_additions": 1,
+        },
+        order={
+            "type": "limit",
+            "limit_offset_bps": 0,
+            "time_in_force": "day",
+            "stop_loss": None,
+            "take_profit": None,
+            "trailing_stop": None,
+        },
         risk={"max_symbol_pct": 3, "max_positions": 1, "cooldown_bars": 3},
     ),
 }
@@ -432,5 +527,9 @@ def seed_user_defaults(db: Session, user_id: int) -> None:
             item.group_id, item.position = group.id, position
         if not items:
             for position, symbol in enumerate(get_settings().default_symbols):
-                db.add(WatchlistItem(user_id=user_id, symbol=symbol, group_id=group.id, position=position))
+                db.add(
+                    WatchlistItem(
+                        user_id=user_id, symbol=symbol, group_id=group.id, position=position
+                    )
+                )
     db.commit()

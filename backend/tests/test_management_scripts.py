@@ -6,7 +6,6 @@ import socket
 import subprocess
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 QUAN = ROOT / "scripts" / "quan"
 INSTALLER = ROOT / "scripts" / "install.sh"
@@ -19,10 +18,11 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_checksums(path: Path, quan_source: Path = QUAN, installer_source: Path = INSTALLER) -> Path:
+def write_checksums(
+    path: Path, quan_source: Path = QUAN, installer_source: Path = INSTALLER
+) -> Path:
     path.write_text(
-        f"{sha256_file(installer_source)}  install.sh\n"
-        f"{sha256_file(quan_source)}  quan\n"
+        f"{sha256_file(installer_source)}  install.sh\n{sha256_file(quan_source)}  quan\n"
     )
     return path
 
@@ -69,7 +69,7 @@ exit 0
     )
     executable(
         bin_dir / "sudo",
-        "#!/usr/bin/env bash\nexec \"$@\"\n",
+        '#!/usr/bin/env bash\nexec "$@"\n',
     )
     checksums_file = write_checksums(tmp_path / "SHA256SUMS")
     executable(
@@ -312,7 +312,9 @@ def test_quan_upgrade_rejects_tampered_script_and_missing_checksums(tmp_path: Pa
         environment, docker_log = fake_environment(case_dir)
         install_dir = case_dir / "quantpilot"
         install_dir.mkdir()
-        write_compose_file(install_dir / "docker-compose.yml", "ghcr.io/charles-0509/quantpilot:1.3.3")
+        write_compose_file(
+            install_dir / "docker-compose.yml", "ghcr.io/charles-0509/quantpilot:1.3.3"
+        )
         config = case_dir / "quan.conf"
         installed_quan = case_dir / "installed" / "quan"
         installed_quan.parent.mkdir()
@@ -393,7 +395,7 @@ printf '{{"status":"ok","paper":true,"version":"1.3.3"}}\\n'
 def installer_environment(tmp_path: Path, tty_text: str) -> tuple[dict[str, str], Path, Path, Path]:
     environment, docker_log = fake_environment(tmp_path)
     os_release = tmp_path / "os-release"
-    os_release.write_text('ID=debian\nVERSION_CODENAME=bookworm\n')
+    os_release.write_text("ID=debian\nVERSION_CODENAME=bookworm\n")
     tty_file = tmp_path / "tty-input"
     tty_file.write_text(tty_text)
     config = tmp_path / "etc" / "quan.conf"
@@ -422,7 +424,7 @@ def test_installer_supports_custom_directory_port_and_repair(tmp_path: Path) -> 
 
     assert installed.returncode == 0, installed.stderr
     assert (install_dir / "docker-compose.yml").exists()
-    assert '0.0.0.0:19321:10000' in (install_dir / "docker-compose.yml").read_text()
+    assert "0.0.0.0:19321:10000" in (install_dir / "docker-compose.yml").read_text()
     assert "build:" not in (install_dir / "docker-compose.yml").read_text()
     assert (install_dir / ".env").stat().st_mode & 0o777 == 0o600
     assert "QUANTPILOT_COOKIE_SECURE=false" in (install_dir / ".env").read_text()
@@ -479,9 +481,7 @@ def test_uninstall_can_keep_or_delete_persistent_data(tmp_path: Path) -> None:
     delete_root = tmp_path / "delete-case"
     delete_root.mkdir()
     delete_dir = delete_root / "delete-install"
-    delete_env, _, delete_config, _ = installer_environment(
-        delete_root, f"{delete_dir}\n19323\n"
-    )
+    delete_env, _, delete_config, _ = installer_environment(delete_root, f"{delete_dir}\n19323\n")
     assert run_script(INSTALLER, env=delete_env).returncode == 0
     (delete_dir / "data" / "delete.db").write_text("remove")
     delete_tty = delete_root / "delete-input"
@@ -566,9 +566,7 @@ def test_quan_upgrade_preserves_non_root_data_ownership_before_compose_up(tmp_pa
 
 def test_installer_resolves_latest_release_verifies_checksum_and_pins_image(tmp_path: Path) -> None:
     install_dir = tmp_path / "verified-install"
-    environment, _, config, quan_bin = installer_environment(
-        tmp_path, f"{install_dir}\n19324\n"
-    )
+    environment, _, config, quan_bin = installer_environment(tmp_path, f"{install_dir}\n19324\n")
     environment.pop("QUANTPILOT_QUAN_SOURCE", None)
     environment.pop("QUANTPILOT_INSTALL_REF", None)
     environment["FAKE_LATEST_RELEASE_JSON"] = '{"tag_name":"v1.7.2"}'
@@ -591,9 +589,7 @@ def test_installer_rejects_tampered_quan_and_missing_checksums(tmp_path: Path) -
         case_dir = tmp_path / case
         case_dir.mkdir()
         install_dir = case_dir / "quantpilot"
-        environment, _, _, quan_bin = installer_environment(
-            case_dir, f"{install_dir}\n19325\n"
-        )
+        environment, _, _, quan_bin = installer_environment(case_dir, f"{install_dir}\n19325\n")
         environment.pop("QUANTPILOT_QUAN_SOURCE", None)
         environment.pop("QUANTPILOT_INSTALL_REF", None)
         if case == "tampered":
@@ -624,7 +620,9 @@ def test_release_workflow_and_docs_enforce_checksum_verification() -> None:
 
     for doc in (README_FILE, DEPLOYMENT_DOC):
         text = doc.read_text()
-        assert "raw.githubusercontent.com/Charles-0509/QuantPilot/main/scripts/install.sh" not in text
+        assert (
+            "raw.githubusercontent.com/Charles-0509/QuantPilot/main/scripts/install.sh" not in text
+        )
         assert "| sudo bash" not in text
         assert "SHA256SUMS" in text
         assert "sha256sum -c" in text

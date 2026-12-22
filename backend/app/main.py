@@ -17,15 +17,20 @@ from sqlalchemy import select, update
 from . import __version__
 from .api import router, websocket_endpoint
 from .auth_api import router as auth_router
-from .users_api import router as users_router
 from .broker_api import router as broker_router
 from .config import get_settings
 from .database import SessionLocal, init_db
 from .models import AuthUser, BacktestRun, EngineState, ResearchStudy, WatchlistItem, utcnow
-from .services.auth import SESSION_COOKIE, authenticate_raw_token, authenticate_request, validate_csrf
+from .services.auth import (
+    SESSION_COOKIE,
+    authenticate_raw_token,
+    authenticate_request,
+    validate_csrf,
+)
 from .services.market_cache import MarketCache
 from .services.runtime import UserRuntimeManager, build_alpaca
 from .templates import seed_templates, seed_user_defaults
+from .users_api import router as users_router
 
 settings = get_settings()
 logger = logging.getLogger(__name__)
@@ -38,7 +43,9 @@ logging.basicConfig(
 def market_data_client():
     """A dedicated Alpaca data client (first active user with keys) for the shared market cache."""
     with SessionLocal() as db:
-        user_ids = db.scalars(select(AuthUser.id).where(AuthUser.is_active.is_(True)).order_by(AuthUser.id)).all()
+        user_ids = db.scalars(
+            select(AuthUser.id).where(AuthUser.is_active.is_(True)).order_by(AuthUser.id)
+        ).all()
     for user_id in user_ids:
         client = build_alpaca(settings, user_id)
         if client.configured:
@@ -93,7 +100,10 @@ async def lifespan(app: FastAPI):
     app.state.runtime_manager = runtime_manager
     await runtime_manager.start()
     db_path = Path(settings.investor_db_path)
-    market_cache = MarketCache(market_data_client, (db_path if db_path.is_absolute() else Path.cwd() / db_path).parent / "market-cache")
+    market_cache = MarketCache(
+        market_data_client,
+        (db_path if db_path.is_absolute() else Path.cwd() / db_path).parent / "market-cache",
+    )
     app.state.market_cache = market_cache
     market_cache.start(watchlist_symbols)
     yield
@@ -127,8 +137,11 @@ PROTECTED_DOC_PATHS = {"/docs", "/docs/", "/redoc", "/redoc/", "/openapi.json"}
 
 async def _authenticated_request(request: Request, call_next):
     path = request.url.path
-    protected = (path.startswith("/api/") and path not in PUBLIC_API_PATHS) or path in PROTECTED_DOC_PATHS
+    protected = (
+        path.startswith("/api/") and path not in PUBLIC_API_PATHS
+    ) or path in PROTECTED_DOC_PATHS
     if protected:
+
         def _authenticate():
             with SessionLocal() as db:
                 auth_session = authenticate_request(db, request)
@@ -148,7 +161,9 @@ async def _authenticated_request(request: Request, call_next):
                 headers={"WWW-Authenticate": "Bearer"},
             )
         if not csrf_ok:
-            return JSONResponse(status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"})
+            return JSONResponse(
+                status_code=403, content={"detail": "CSRF 校验失败，请刷新页面后重试"}
+            )
         request.state.auth_session = auth_session
     return await call_next(request)
 
@@ -165,7 +180,9 @@ async def oauth_session_auth(request: Request, call_next):
             raise
         # No query strings, broker responses, request payloads or credentials in logs.
         logger.error("API request=%s error=%s", request_id, type(exc).__name__)
-        response = JSONResponse(status_code=500, content={"detail": "服务处理失败，请凭请求编号核查"})
+        response = JSONResponse(
+            status_code=500, content={"detail": "服务处理失败，请凭请求编号核查"}
+        )
     if path.startswith("/api/"):
         duration = round((time.monotonic() - started) * 1000)
         response.headers["X-Request-ID"] = request_id
@@ -173,8 +190,13 @@ async def oauth_session_auth(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "private, no-store")
         if duration > 3000 or response.status_code >= 500:
             route = getattr(request.scope.get("route"), "path", "unknown")
-            logger.warning("API request=%s route=%s status=%s duration_ms=%s",
-                           request_id, route, response.status_code, duration)
+            logger.warning(
+                "API request=%s route=%s status=%s duration_ms=%s",
+                request_id,
+                route,
+                response.status_code,
+                duration,
+            )
     return response
 
 

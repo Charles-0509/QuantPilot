@@ -4,9 +4,8 @@ Revision ID: 0006_execution_incidents
 Revises: 0005_trade_safety
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0006_execution_incidents"
 down_revision = "0005_trade_safety"
@@ -32,9 +31,7 @@ def upgrade() -> None:
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["user_id"], ["auth_users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "user_id", "symbol", name="uq_execution_incident_user_symbol"
-        ),
+        sa.UniqueConstraint("user_id", "symbol", name="uq_execution_incident_user_symbol"),
     )
     op.create_index(
         "ix_execution_incidents_user_id",

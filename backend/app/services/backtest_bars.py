@@ -45,9 +45,17 @@ def extract_artifact_bars(content: bytes, symbol: str) -> list[dict[str, Any]]:
         raise ValueError("实验快照缺少 OHLCV 字段")
 
     attrs = entry.get("attrs") if isinstance(entry.get("attrs"), dict) else {}
-    feed_by_symbol = bundle.get("feed_by_symbol") if isinstance(bundle.get("feed_by_symbol"), dict) else {}
-    feed = str(attrs.get("data_feed") or feed_by_symbol.get(normalized) or bundle.get("data_feed") or "")
-    strategy_def = bundle.get("strategy_definition") if isinstance(bundle.get("strategy_definition"), dict) else {}
+    feed_by_symbol = (
+        bundle.get("feed_by_symbol") if isinstance(bundle.get("feed_by_symbol"), dict) else {}
+    )
+    feed = str(
+        attrs.get("data_feed") or feed_by_symbol.get(normalized) or bundle.get("data_feed") or ""
+    )
+    strategy_def = (
+        bundle.get("strategy_definition")
+        if isinstance(bundle.get("strategy_definition"), dict)
+        else {}
+    )
     timeframe = str(strategy_def.get("timeframe") or "")
 
     o_i = col_idx["open"]
@@ -57,7 +65,7 @@ def extract_artifact_bars(content: bytes, symbol: str) -> list[dict[str, Any]]:
     v_i = col_idx["volume"]
 
     bars: list[dict[str, Any]] = []
-    for ts, row in zip(index, rows):
+    for ts, row in zip(index, rows, strict=False):
         if ts is None or not isinstance(row, list):
             continue
         bars.append(

@@ -1,15 +1,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, timezone, UTC
 
 import pandas as pd
 import pytest
-from fastapi import HTTPException
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
 from app import api as api_module
 from app.api import update_connection_config
 from app.config import Settings
@@ -20,6 +16,9 @@ from app.services import engine as engine_module
 from app.services.alpaca_service import AlpacaService
 from app.services.credentials import credential_key_path, decrypt_credential, encrypt_credential
 from app.services.engine import TradingEngine
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def local_settings(tmp_path: Path) -> Settings:
@@ -37,7 +36,9 @@ def test_credentials_are_encrypted_with_a_local_sidecar_key(tmp_path: Path) -> N
     assert credential_key_path(settings).exists()
 
 
-def test_service_runtime_configuration_is_always_paper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_service_runtime_configuration_is_always_paper(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     class FakeHistorical:
         def __init__(self, key: str, secret: str):
             self.key = key
@@ -130,7 +131,14 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
         def __init__(self) -> None:
             self.settings = settings
             self.configured = False
-            self._config: dict = {"configured": False, "paper": True, "source": "none", "api_key_hint": None, "feed": "iex", "updated_at": None}
+            self._config: dict = {
+                "configured": False,
+                "paper": True,
+                "source": "none",
+                "api_key_hint": None,
+                "feed": "iex",
+                "updated_at": None,
+            }
 
         def configure(self, key: str, _secret: str, **kwargs) -> None:
             self.configured = True
@@ -159,7 +167,9 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
         def reset_connection(self) -> None:
             self.reset_called = True
 
-    monkeypatch.setattr(AlpacaService, "validate_credentials", staticmethod(lambda _key, _secret: None))
+    monkeypatch.setattr(
+        AlpacaService, "validate_credentials", staticmethod(lambda _key, _secret: None)
+    )
     fake_alpaca = FakeAlpaca()
     fake_engine = FakeEngine()
     secret = "paper-secret-not-in-database"
@@ -175,9 +185,7 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
     assert secret not in saved.api_secret_cipher
     assert decrypt_credential(saved.api_secret_cipher, settings) == secret
     assert result["api_key_hint"] == "...ABCD"
-    assert fake_engine.reconfiguration_reasons == [
-        "Alpaca 连接配置已更新，请检查后重新启动引擎"
-    ]
+    assert fake_engine.reconfiguration_reasons == ["Alpaca 连接配置已更新，请检查后重新启动引擎"]
     assert fake_engine.reset_called is True
     session.close()
 

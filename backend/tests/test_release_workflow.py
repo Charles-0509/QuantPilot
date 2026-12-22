@@ -8,7 +8,6 @@ from pathlib import Path
 
 import yaml
 
-
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 
@@ -65,14 +64,18 @@ def test_release_workflow_image_metadata_and_attestations() -> None:
     workflow = load_workflow()
     image_steps = workflow["jobs"]["publish-image"]["steps"]
 
-    meta_step = next(s for s in image_steps if s.get("uses", "").startswith("docker/metadata-action@"))
+    meta_step = next(
+        s for s in image_steps if s.get("uses", "").startswith("docker/metadata-action@")
+    )
     assert meta_step["with"]["images"] == "ghcr.io/charles-0509/quantpilot"
     tags = meta_step["with"]["tags"]
     assert "type=semver,pattern={{version}}" in tags
     assert "type=semver,pattern={{major}}.{{minor}}" in tags
     assert "type=raw,value=latest" in tags
 
-    build_step = next(s for s in image_steps if s.get("uses", "").startswith("docker/build-push-action@"))
+    build_step = next(
+        s for s in image_steps if s.get("uses", "").startswith("docker/build-push-action@")
+    )
     assert build_step["with"]["platforms"] == "linux/amd64,linux/arm64"
     assert build_step["with"]["file"] == "./Dockerfile"
     assert build_step["with"]["push"] is True
@@ -94,7 +97,9 @@ def test_release_workflow_image_metadata_and_attestations() -> None:
 def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
     workflow = load_workflow()
     verify_steps = workflow["jobs"]["verify"]["steps"]
-    parity_step = next(s for s in verify_steps if s.get("name") == "Validate tag format and version parity")
+    parity_step = next(
+        s for s in verify_steps if s.get("name") == "Validate tag format and version parity"
+    )
     assert parity_step["env"]["RELEASE_TAG"] == "${{ github.ref_name }}"
 
     script = parity_step["run"]
@@ -150,7 +155,9 @@ def test_package_release_assets_and_sha256sums_step(tmp_path: Path) -> None:
     workflow = load_workflow()
     release_steps = workflow["jobs"]["publish-release"]["steps"]
     package_step = next(
-        s for s in release_steps if s.get("name") == "Package release assets and generate SHA256SUMS"
+        s
+        for s in release_steps
+        if s.get("name") == "Package release assets and generate SHA256SUMS"
     )
 
     # Copy required repo files into isolated tmpdir to run the exact workflow step

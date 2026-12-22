@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone, UTC
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, Index, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -33,7 +46,9 @@ class Strategy(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
     versions: Mapped[list[StrategyVersion]] = relationship(
         back_populates="strategy", cascade="all, delete-orphan"
@@ -45,7 +60,9 @@ class StrategyVersion(Base):
     __table_args__ = (UniqueConstraint("strategy_id", "version", name="uq_strategy_version"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
-    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), index=True)
+    strategy_id: Mapped[str] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), index=True
+    )
     version: Mapped[int] = mapped_column(Integer)
     definition: Mapped[dict[str, Any]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -55,15 +72,15 @@ class StrategyVersion(Base):
 
 class BacktestRun(Base):
     __tablename__ = "backtest_runs"
-    __table_args__ = (
-        Index("ix_backtest_runs_user_created", "user_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_backtest_runs_user_created", "user_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
     user_id: Mapped[int] = mapped_column(
         ForeignKey("auth_users.id", ondelete="CASCADE"), default=1, index=True
     )
-    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), index=True)
+    strategy_id: Mapped[str] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), index=True
+    )
     status: Mapped[str] = mapped_column(String(24), default="pending", index=True)
     parameters: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
@@ -78,9 +95,11 @@ class BacktestRun(Base):
 
 
 class BacktestArtifact(Base):
-    __tablename__ = 'backtest_artifacts'
+    __tablename__ = "backtest_artifacts"
 
-    run_id: Mapped[str] = mapped_column(ForeignKey('backtest_runs.id', ondelete='CASCADE'), primary_key=True)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("backtest_runs.id", ondelete="CASCADE"), primary_key=True
+    )
     content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
@@ -88,7 +107,9 @@ class Signal(Base):
     __tablename__ = "signals"
     __table_args__ = (
         Index("ix_signals_user_created_status", "user_id", "created_at", "status"),
-        Index("ix_signals_user_strategy_status_symbol", "user_id", "strategy_id", "status", "symbol"),
+        Index(
+            "ix_signals_user_strategy_status_symbol", "user_id", "strategy_id", "status", "symbol"
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
@@ -96,7 +117,9 @@ class Signal(Base):
         ForeignKey("auth_users.id", ondelete="CASCADE"), default=1, index=True
     )
     unique_key: Mapped[str] = mapped_column(String(220), unique=True, index=True)
-    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), index=True)
+    strategy_id: Mapped[str] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), index=True
+    )
     symbol: Mapped[str] = mapped_column(String(16), index=True)
     bar_timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     action: Mapped[str] = mapped_column(String(16))
@@ -117,7 +140,9 @@ class OrderRecord(Base):
             text("id DESC"),
         ),
         Index("ix_orders_user_scope_exec", "user_id", "account_scope", "execution_at"),
-        Index("ix_orders_user_scope_status_sub", "user_id", "account_scope", "status", "submitted_at"),
+        Index(
+            "ix_orders_user_scope_status_sub", "user_id", "account_scope", "status", "submitted_at"
+        ),
         Index("ix_orders_user_symbol", "user_id", "symbol"),
     )
 
@@ -143,7 +168,9 @@ class OrderRecord(Base):
     filled_avg_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     raw: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class AuxiliaryIntent(Base):
@@ -155,7 +182,9 @@ class AuxiliaryIntent(Base):
     )
 
     client_order_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
     account_scope: Mapped[str] = mapped_column(String(80))
     strategy_id: Mapped[str | None] = mapped_column(String(36))
     signal_id: Mapped[str | None] = mapped_column(String(36))
@@ -166,7 +195,9 @@ class AuxiliaryIntent(Base):
     status: Mapped[str] = mapped_column(String(32), default="pending_reconciliation", index=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class StrategyPosition(Base):
@@ -190,8 +221,12 @@ class StrategyPosition(Base):
     entry_count: Mapped[int] = mapped_column(Integer, default=0)
     # Signal bar of the latest filled entry; anchors the bar-counted cooldown.
     last_entry_bar: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_entry_fill_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    last_entry_fill_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class RiskAction(Base):
@@ -200,14 +235,20 @@ class RiskAction(Base):
     __tablename__ = "risk_actions"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
     kind: Mapped[str] = mapped_column(String(32), index=True)
     scope: Mapped[str] = mapped_column(String(16), default="entries")
     reason: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(32), default="completed", index=True)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class ResearchStudy(Base):
@@ -220,8 +261,12 @@ class ResearchStudy(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
-    strategy_id: Mapped[str] = mapped_column(ForeignKey("strategies.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
+    strategy_id: Mapped[str] = mapped_column(
+        ForeignKey("strategies.id", ondelete="CASCADE"), index=True
+    )
     strategy_version: Mapped[int] = mapped_column(Integer, default=1)
     status: Mapped[str] = mapped_column(String(24), default="preparing", index=True)
     train_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -236,7 +281,9 @@ class ResearchStudy(Base):
     report: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class ResearchArtifact(Base):
@@ -244,15 +291,15 @@ class ResearchArtifact(Base):
 
     __tablename__ = "research_artifacts"
 
-    study_id: Mapped[str] = mapped_column(ForeignKey("research_studies.id", ondelete="CASCADE"), primary_key=True)
+    study_id: Mapped[str] = mapped_column(
+        ForeignKey("research_studies.id", ondelete="CASCADE"), primary_key=True
+    )
     content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class MarketBar(Base):
     __tablename__ = "market_bars"
-    __table_args__ = (
-        UniqueConstraint("symbol", "timeframe", "timestamp", name="uq_market_bar"),
-    )
+    __table_args__ = (UniqueConstraint("symbol", "timeframe", "timestamp", name="uq_market_bar"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     symbol: Mapped[str] = mapped_column(String(16), index=True)
@@ -268,9 +315,7 @@ class MarketBar(Base):
 
 class EventLog(Base):
     __tablename__ = "event_logs"
-    __table_args__ = (
-        Index("ix_event_logs_user_created", "user_id", "created_at"),
-    )
+    __table_args__ = (Index("ix_event_logs_user_created", "user_id", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int | None] = mapped_column(
@@ -280,7 +325,9 @@ class EventLog(Base):
     category: Mapped[str] = mapped_column(String(32), default="system", index=True)
     message: Mapped[str] = mapped_column(Text)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
 
 
 class ExecutionIncident(Base):
@@ -304,9 +351,7 @@ class ExecutionIncident(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
-    resolved_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RiskSettings(Base):
@@ -325,10 +370,14 @@ class RiskSettings(Base):
     cash_sweep_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     cash_sweep_symbol: Mapped[str] = mapped_column(String(16), default="SGOV")
     cash_sweep_buffer_pct: Mapped[float] = mapped_column(Float, default=2.0)
-    cash_sweep_paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cash_sweep_paused_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     cash_sweep_cooldown_minutes: Mapped[int] = mapped_column(Integer, default=60)
     cash_sweep_min_trade_usd: Mapped[float] = mapped_column(Float, default=1000.0)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class EngineState(Base):
@@ -344,7 +393,9 @@ class EngineState(Base):
     day_start_equity: Mapped[float | None] = mapped_column(Float, nullable=True)
     daily_high_equity: Mapped[float | None] = mapped_column(Float, nullable=True)
     session_date: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class WatchlistGroup(Base):
@@ -353,7 +404,9 @@ class WatchlistGroup(Base):
     __tablename__ = "watchlist_groups"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
     name: Mapped[str] = mapped_column(String(40))
     position: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -366,7 +419,9 @@ class WatchlistItem(Base):
         ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True, default=1
     )
     symbol: Mapped[str] = mapped_column(String(16), primary_key=True)
-    group_id: Mapped[int | None] = mapped_column(ForeignKey("watchlist_groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("watchlist_groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     position: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -383,7 +438,9 @@ class ConnectionConfig(Base):
     api_key_cipher: Mapped[str] = mapped_column(Text)
     api_secret_cipher: Mapped[str] = mapped_column(Text)
     data_feed: Mapped[str] = mapped_column(String(12), default="iex")
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class LlmSettings(Base):
@@ -391,41 +448,61 @@ class LlmSettings(Base):
 
     __tablename__ = "llm_settings"
 
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True
+    )
     provider: Mapped[str] = mapped_column(String(16), default="openai")
     base_url: Mapped[str] = mapped_column(String(500))
     model: Mapped[str] = mapped_column(String(120))
     api_key_cipher: Mapped[str] = mapped_column(Text)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class BrokerSettings(Base):
-    __tablename__ = 'broker_settings'
+    __tablename__ = "broker_settings"
     __table_args__ = (
-        Index('uq_active_ibkr_gateway', 'ibkr_gateway_url', unique=True,
-              sqlite_where=text("broker = 'ibkr' AND ibkr_account_id != ''")),
-        Index('uq_active_ibkr_account', 'ibkr_account_id', unique=True,
-              sqlite_where=text("broker = 'ibkr' AND ibkr_account_id != ''")),
+        Index(
+            "uq_active_ibkr_gateway",
+            "ibkr_gateway_url",
+            unique=True,
+            sqlite_where=text("broker = 'ibkr' AND ibkr_account_id != ''"),
+        ),
+        Index(
+            "uq_active_ibkr_account",
+            "ibkr_account_id",
+            unique=True,
+            sqlite_where=text("broker = 'ibkr' AND ibkr_account_id != ''"),
+        ),
     )
 
-    user_id: Mapped[int] = mapped_column(ForeignKey('auth_users.id', ondelete='CASCADE'), primary_key=True)
-    broker: Mapped[str] = mapped_column(String(16), default='alpaca')
-    trading_mode: Mapped[str] = mapped_column(String(8), default='paper')
-    ibkr_gateway_url: Mapped[str] = mapped_column(String(500), default='https://127.0.0.1:5000/v1/api')
-    ibkr_account_id: Mapped[str] = mapped_column(String(32), default='')
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), primary_key=True
+    )
+    broker: Mapped[str] = mapped_column(String(16), default="alpaca")
+    trading_mode: Mapped[str] = mapped_column(String(8), default="paper")
+    ibkr_gateway_url: Mapped[str] = mapped_column(
+        String(500), default="https://127.0.0.1:5000/v1/api"
+    )
+    ibkr_account_id: Mapped[str] = mapped_column(String(32), default="")
     ibkr_verify_tls: Mapped[bool] = mapped_column(Boolean, default=True)
-    market_data_source: Mapped[str] = mapped_column(String(16), default='alpaca')
+    market_data_source: Mapped[str] = mapped_column(String(16), default="alpaca")
     revision: Mapped[int] = mapped_column(Integer, default=0)
     live_consent_context: Mapped[str | None] = mapped_column(String(64), nullable=True)
     live_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class BrokerLiveChallenge(Base):
-    __tablename__ = 'broker_live_challenges'
+    __tablename__ = "broker_live_challenges"
 
     token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey('auth_users.id', ondelete='CASCADE'), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
     context_hash: Mapped[str] = mapped_column(String(64))
     revision: Mapped[int] = mapped_column(Integer)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -445,17 +522,23 @@ class AuthUser(Base):
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class OAuthAccessToken(Base):
     __tablename__ = "oauth_access_tokens"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
-    user_id: Mapped[int] = mapped_column(ForeignKey("auth_users.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), index=True
+    )
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     csrf_token_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )

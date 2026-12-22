@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0017_composite_indexes"
 down_revision = "0016_order_safety"

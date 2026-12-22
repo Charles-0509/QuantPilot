@@ -20,7 +20,7 @@ class OptionSymbol:
     symbol: str
     root: str
     expiration: date
-    right: str          # "call" | "put"
+    right: str  # "call" | "put"
     strike: float
 
 
@@ -33,7 +33,9 @@ def parse_option_symbol(symbol: str | None) -> OptionSymbol | None:
         expiration = date(2000 + int(yy), int(mm), int(dd))
     except ValueError:
         return None
-    return OptionSymbol(match.group(0), root, expiration, "call" if right == "C" else "put", int(strike) / 1000)
+    return OptionSymbol(
+        match.group(0), root, expiration, "call" if right == "C" else "put", int(strike) / 1000
+    )
 
 
 def is_option_symbol(symbol: str | None) -> bool:
@@ -78,13 +80,17 @@ def target_strike(underlying_price: float, right: str, mode: str, offset_pct: fl
     return underlying_price * (1 + direction * offset_pct / 100)
 
 
-def choose_contract(contracts: list[dict], underlying_price: float, config, today: date) -> dict | None:
+def choose_contract(
+    contracts: list[dict], underlying_price: float, config, today: date
+) -> dict | None:
     """Pick the listed contract closest to the configured expiry window and strike."""
     ranked = rank_contracts(contracts, underlying_price, config, today)
     return ranked[0] if ranked else None
 
 
-def rank_contracts(contracts: list[dict], underlying_price: float, config, today: date) -> list[dict]:
+def rank_contracts(
+    contracts: list[dict], underlying_price: float, config, today: date
+) -> list[dict]:
     """Eligible contracts in preference order.
 
     The expiration nearest the middle of [min_dte, max_dte] ranks first (ties prefer
@@ -106,12 +112,23 @@ def rank_contracts(contracts: list[dict], underlying_price: float, config, today
         if dte < config.min_dte or dte > config.max_dte:
             continue
         open_interest = contract.get("open_interest")
-        if config.min_open_interest and (open_interest is None or float(open_interest) < config.min_open_interest):
+        if config.min_open_interest and (
+            open_interest is None or float(open_interest) < config.min_open_interest
+        ):
             continue
         eligible.append((parsed, contract, dte))
     middle = (config.min_dte + config.max_dte) / 2
-    target = target_strike(underlying_price, config.right, config.strike_mode, config.strike_offset_pct)
+    target = target_strike(
+        underlying_price, config.right, config.strike_mode, config.strike_offset_pct
+    )
     otm_sign = 1 if config.right == "call" else -1
-    ordered = sorted(eligible, key=lambda item: (abs(item[2] - middle), item[2],
-                                                 abs(item[0].strike - target), -otm_sign * item[0].strike))
+    ordered = sorted(
+        eligible,
+        key=lambda item: (
+            abs(item[2] - middle),
+            item[2],
+            abs(item[0].strike - target),
+            -otm_sign * item[0].strike,
+        ),
+    )
     return [contract for _parsed, contract, _dte in ordered]

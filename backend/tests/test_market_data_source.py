@@ -1,10 +1,9 @@
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
 from alpaca.data.enums import DataFeed
-
 from app.services import alpaca_service as alpaca_module
 from app.services.market_data import MarketDataRouter, market_data_info
 from tests.test_alpaca_resilience import api_error, attached_service
@@ -12,7 +11,9 @@ from tests.test_alpaca_resilience import api_error, attached_service
 
 def bars_frame(start="2026-11-17 14:30"):
     index = pd.date_range(start, periods=4, freq="15min", tz="UTC")
-    return pd.DataFrame({"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 1000.0}, index=index)
+    return pd.DataFrame(
+        {"open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 1000.0}, index=index
+    )
 
 
 class Historical:
@@ -53,7 +54,9 @@ def test_sip_permission_denied_falls_back_to_iex_without_degrading_connection(tm
 
 
 @pytest.mark.parametrize("timeframe, feed", [("15Min", DataFeed.IEX), ("1Day", DataFeed.SIP)])
-def test_live_intraday_stays_on_one_realtime_feed_while_daily_uses_sip(tmp_path: Path, timeframe, feed):
+def test_live_intraday_stays_on_one_realtime_feed_while_daily_uses_sip(
+    tmp_path: Path, timeframe, feed
+):
     historical = Historical()
     service = attached_service(tmp_path, object(), historical)
     service.recent_bars(["SPY"], timeframe, bars=5)
@@ -101,11 +104,15 @@ def test_router_keeps_execution_on_broker_and_reads_data_from_alpaca():
     assert status["broker"] == "ibkr" and status["market_data"]["source"] == "alpaca"
     router.configured = False
     assert broker.configured is False
-    assert market_data_info(router)["source"] == "alpaca" and market_data_info(broker)["source"] == "ibkr"
+    assert (
+        market_data_info(router)["source"] == "alpaca"
+        and market_data_info(broker)["source"] == "ibkr"
+    )
 
 
 def test_ibkr_without_alpaca_keys_keeps_broker_data(monkeypatch):
     from app.services import runtime as runtime_module
+
     unconfigured = type("Alpaca", (), {"configured": False})()
     monkeypatch.setattr(runtime_module, "build_alpaca", lambda settings, user_id: unconfigured)
     broker = Broker()
@@ -113,7 +120,9 @@ def test_ibkr_without_alpaca_keys_keeps_broker_data(monkeypatch):
     assert runtime_module.with_market_data(None, 1, settings_row, broker) is broker
     configured = type("Alpaca", (), {"configured": True})()
     monkeypatch.setattr(runtime_module, "build_alpaca", lambda settings, user_id: configured)
-    assert isinstance(runtime_module.with_market_data(None, 1, settings_row, broker), MarketDataRouter)
+    assert isinstance(
+        runtime_module.with_market_data(None, 1, settings_row, broker), MarketDataRouter
+    )
     settings_row.market_data_source = "ibkr"
     assert runtime_module.with_market_data(None, 1, settings_row, broker) is broker
 
@@ -128,7 +137,9 @@ def test_too_recent_sip_window_falls_back_once_without_disabling_sip(tmp_path: P
                 self.requests.append(request)
                 response = requests.Response()
                 response.status_code = 403
-                response._content = b'{"message":"subscription does not permit querying recent SIP data"}'
+                response._content = (
+                    b'{"message":"subscription does not permit querying recent SIP data"}'
+                )
                 raise APIError(response.text, requests.HTTPError(response=response))
             return super().get_stock_bars(request)
 

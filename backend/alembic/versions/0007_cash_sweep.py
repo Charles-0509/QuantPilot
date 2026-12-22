@@ -4,9 +4,8 @@ Revision ID: 0007_cash_sweep
 Revises: 0006_execution_incidents
 """
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 revision = "0007_cash_sweep"
 down_revision = "0006_execution_incidents"

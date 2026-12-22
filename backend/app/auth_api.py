@@ -12,9 +12,9 @@ from .config import get_settings
 from .dependencies import (
     AuthSession,
     DbSession,
-    get_db as get_db,
-    require_session as require_session,
 )
+from .dependencies import get_db as get_db
+from .dependencies import require_session as require_session
 from .models import AuthUser, ConnectionConfig, EngineState
 from .schemas import (
     AuthPasswordChange,
@@ -39,7 +39,6 @@ from .services.auth import (
 )
 from .templates import seed_user_defaults
 
-
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
 settings = get_settings()
 
@@ -57,17 +56,13 @@ def user_read(user: AuthUser, db: Session | None = None) -> AuthUserRead:
         is_active=user.is_active,
         alpaca_configured=(
             (
-                db.scalar(
-                    select(ConnectionConfig.id).where(ConnectionConfig.user_id == user.id)
-                )
+                db.scalar(select(ConnectionConfig.id).where(ConnectionConfig.user_id == user.id))
                 is not None
             )
             if db is not None
             else False
         )
-        or (
-            user.id == 1 and settings.alpaca_configured
-        ),
+        or (user.id == 1 and settings.alpaca_configured),
         created_at=user.created_at,
         last_login_at=user.last_login_at,
     )

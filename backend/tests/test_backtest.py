@@ -4,7 +4,6 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-
 from app.schemas import RuleDefinition
 from app.services import backtest as backtest_module
 from app.services import entry_decision
@@ -45,13 +44,20 @@ def definition(stop: float | None = None, take: float | None = None) -> RuleDefi
                     }
                 ],
             },
-            "position": {"mode": "percent_equity", "value": 10, "allow_pyramiding": False, "max_additions": 1},
+            "position": {
+                "mode": "percent_equity",
+                "value": 10,
+                "allow_pyramiding": False,
+                "max_additions": 1,
+            },
             "order": {
                 "type": "market",
                 "limit_offset_bps": 10,
                 "time_in_force": "day",
                 "stop_loss": {"mode": "percent", "value": stop, "atr_period": 14} if stop else None,
-                "take_profit": {"mode": "percent", "value": take, "atr_period": 14} if take else None,
+                "take_profit": {"mode": "percent", "value": take, "atr_period": 14}
+                if take
+                else None,
                 "trailing_stop": None,
             },
             "risk": {"max_symbol_pct": 20, "max_positions": 8, "cooldown_bars": 1},
@@ -60,18 +66,32 @@ def definition(stop: float | None = None, take: float | None = None) -> RuleDefi
 
 
 def with_warmup(frame):
-    history = pd.DataFrame([frame.iloc[0].to_dict()] * 30,
-        index=pd.date_range(end=frame.index[0] - pd.Timedelta(days=1), periods=30, freq='D'))
+    history = pd.DataFrame(
+        [frame.iloc[0].to_dict()] * 30,
+        index=pd.date_range(end=frame.index[0] - pd.Timedelta(days=1), periods=30, freq="D"),
+    )
     return pd.concat([history, frame])
 
 
 def test_signal_executes_on_next_bar_open() -> None:
     index = pd.date_range("2025-01-01", periods=4, freq="D", tz="UTC")
     bars = pd.DataFrame(
-        {"open": [100, 101, 102, 103], "high": [101, 102, 103, 104], "low": [99, 100, 101, 102], "close": [100, 101, 102, 103], "volume": 1000},
+        {
+            "open": [100, 101, 102, 103],
+            "high": [101, 102, 103, 104],
+            "low": [99, 100, 101, 102],
+            "close": [100, 101, 102, 103],
+            "volume": 1000,
+        },
         index=index,
     )
-    result = run_backtest(definition(), {"SPY": with_warmup(bars)}, initial_cash=10_000, slippage_bps=0, start=index[0])
+    result = run_backtest(
+        definition(),
+        {"SPY": with_warmup(bars)},
+        initial_cash=10_000,
+        slippage_bps=0,
+        start=index[0],
+    )
     assert result.trades[0]["entry_time"] == index[1].isoformat()
     assert result.trades[0]["entry_price"] == 101
 
@@ -79,10 +99,22 @@ def test_signal_executes_on_next_bar_open() -> None:
 def test_stop_is_conservative_when_stop_and_target_hit_same_bar() -> None:
     index = pd.date_range("2025-01-01", periods=3, freq="D", tz="UTC")
     bars = pd.DataFrame(
-        {"open": [100, 100, 100], "high": [101, 110, 101], "low": [99, 90, 99], "close": [100, 100, 100], "volume": 1000},
+        {
+            "open": [100, 100, 100],
+            "high": [101, 110, 101],
+            "low": [99, 90, 99],
+            "close": [100, 100, 100],
+            "volume": 1000,
+        },
         index=index,
     )
-    result = run_backtest(definition(stop=2, take=4), {"SPY": with_warmup(bars)}, initial_cash=10_000, slippage_bps=0, start=index[0])
+    result = run_backtest(
+        definition(stop=2, take=4),
+        {"SPY": with_warmup(bars)},
+        initial_cash=10_000,
+        slippage_bps=0,
+        start=index[0],
+    )
     assert result.trades[0]["reason"] == "止损/移动止损"
     assert result.trades[0]["exit_price"] == 98
 
@@ -164,7 +196,11 @@ def _multi_feature_definitions() -> tuple[RuleDefinition, RuleDefinition]:
                         "type": "condition",
                         "left": {"kind": "price", "field": "close"},
                         "operator": "<",
-                        "right": {"kind": "indicator", "indicator": "SMA", "params": {"period": 10}},
+                        "right": {
+                            "kind": "indicator",
+                            "indicator": "SMA",
+                            "params": {"period": 10},
+                        },
                     }
                 ]
             },
@@ -209,7 +245,11 @@ def _multi_feature_definitions() -> tuple[RuleDefinition, RuleDefinition]:
                         "type": "condition",
                         "left": {"kind": "price", "field": "close"},
                         "operator": ">",
-                        "right": {"kind": "indicator", "indicator": "SMA", "params": {"period": 10}},
+                        "right": {
+                            "kind": "indicator",
+                            "indicator": "SMA",
+                            "params": {"period": 10},
+                        },
                     }
                 ]
             },
@@ -266,8 +306,12 @@ def test_prealigned_backtest_parity_and_no_per_bar_pandas_overhead() -> None:
             side_effect=AssertionError("bars_since_fill should not be called inside run_backtest"),
         ),
     ):
-        long_res = run_backtest(long_def, bars, initial_cash=100_000, slippage_bps=5, commission=1.0)
-        short_res = run_backtest(short_def, bars, initial_cash=100_000, slippage_bps=5, commission=1.0)
+        long_res = run_backtest(
+            long_def, bars, initial_cash=100_000, slippage_bps=5, commission=1.0
+        )
+        short_res = run_backtest(
+            short_def, bars, initial_cash=100_000, slippage_bps=5, commission=1.0
+        )
 
     # Guard against regressions that re-introduce per-bar pandas lookups in the bar loop.
     assert get_loc_calls == 0
@@ -369,4 +413,3 @@ def test_prealigned_backtest_parity_and_no_per_bar_pandas_overhead() -> None:
         "reason": "回测结束",
         "bars_held": 4,
     }
-

@@ -136,13 +136,28 @@ QuantPilot 会持续核对 Alpaca 实际持仓、开放卖单与本地策略持�
 
 为了避免把旧账户的订单和持仓误归到新账户，只要存在策略归属持仓、未结 QuantPilot 订单、待对账订单意图或活动隔离，设置页就会拒绝更换 Alpaca API Key/Secret 并返回409。应先在原 Paper 账户完成订单和持仓处置，再切换凭据；当前版本不支持带仓更换同一 Paper 账户的新 Key。
 
-公开镜像支持 AMD64 与 ARM64：
+公开镜像由 GitHub Actions 在推送 `vX.Y.Z` 语义化版本标签后自动构建并发布到 GHCR，支持 AMD64 与 ARM64，并同步更新 `X.Y.Z`、`X.Y` 和 `latest` 标签（镜像发布完成后才会创建对应的 GitHub Release）：
 
 ```bash
-docker pull ghcr.io/charles-0509/quantpilot:1.5.0
+docker pull ghcr.io/charles-0509/quantpilot:1.7.1
 ```
 
-使用仓库中的 `docker-compose.yml` 时，执行 `docker compose pull && docker compose up -d` 即可拉取并运行 `latest`。需要从源码构建时执行 `docker build -t quantpilot:local .`。
+使用仓库中的 `docker-compose.yml` 时，执行 `docker compose pull && docker compose up -d` 即可拉取并运行 `latest`（已安装管理命令时也可直接执行 `quan upgrade`）。需要从源码构建时执行 `docker build -t quantpilot:local .`。
+
+### 校验发布文件与镜像构建来源
+
+每个 GitHub Release 会附带 `install.sh`、`quan`、`docker-compose.yml` 与 `SHA256SUMS`。下载对应版本资产后，可在同一目录中校验文件哈希：
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+如需验证 GHCR 容器镜像或发布脚本的 SLSA 构建来源证明（Build Provenance Attestation），可使用 GitHub CLI：
+
+```bash
+gh attestation verify oci://ghcr.io/charles-0509/quantpilot:latest --owner Charles-0509
+gh attestation verify install.sh --owner Charles-0509
+```
 
 ## FRP 示例
 

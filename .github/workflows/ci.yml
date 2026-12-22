@@ -44,3 +44,21 @@ jobs:
       - run: npm ci
       - run: npm test -- --run
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          tags: quantpilot:ci
+          load: true
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Container startup smoke test and pytest parity
+        run: ./scripts/docker_smoke_test.sh quantpilot:ci
+

@@ -31,7 +31,7 @@ export default function StrategyAssistant({ current, disabled, onDraft }: {
         <textarea rows={4} value={text} disabled={disabled || draft.isPending} onChange={(event) => setText(event.target.value)}
           placeholder={EXAMPLES[0]} style={{ width: '100%' }} />
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
-          {EXAMPLES.map((example) => <button key={example} className="badge badge-neutral" style={{ cursor: 'pointer', border: 'none' }} onClick={() => setText(example)}>示例：{example.slice(0, 18)}…</button>)}
+          {EXAMPLES.map((example) => <button key={example} type="button" disabled={disabled || draft.isPending} className="badge badge-neutral" style={{ cursor: disabled || draft.isPending ? 'not-allowed' : 'pointer', border: 'none', opacity: disabled || draft.isPending ? 0.5 : 1 }} onClick={() => setText(example)}>示例：{example.slice(0, 18)}…</button>)}
           <Button style={{ marginLeft: 'auto' }} disabled={disabled || draft.isPending || text.trim().length < 4} onClick={() => draft.mutate()}>
             <Sparkles size={14} />{draft.isPending ? '正在生成（约 10–60 秒）' : current ? '按描述修改策略' : '生成策略草稿'}</Button>
         </div>

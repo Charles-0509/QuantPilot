@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import socket
 import subprocess
@@ -9,6 +10,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 QUAN = ROOT / "scripts" / "quan"
 INSTALLER = ROOT / "scripts" / "install.sh"
+RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+README_FILE = ROOT / "README.md"
+DEPLOYMENT_DOC = ROOT / "docs" / "DEPLOYMENT.md"
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_checksums(path: Path, quan_source: Path = QUAN, installer_source: Path = INSTALLER) -> Path:
+    path.write_text(
+        f"{sha256_file(installer_source)}  install.sh\n"
+        f"{sha256_file(quan_source)}  quan\n"
+    )
+    return path
 
 
 def executable(path: Path, content: str) -> Path:
@@ -55,6 +71,7 @@ exit 0
         bin_dir / "sudo",
         "#!/usr/bin/env bash\nexec \"$@\"\n",
     )
+    checksums_file = write_checksums(tmp_path / "SHA256SUMS")
     executable(
         bin_dir / "curl",
         """#!/usr/bin/env bash
@@ -67,11 +84,20 @@ for argument in "$@"; do
   previous="$argument"
 done
 if [[ "$url" == *"/api/health" ]]; then
+  if [[ -n "${FAKE_HEALTH_SCRIPT:-}" ]]; then
+    exec bash "$FAKE_HEALTH_SCRIPT"
+  fi
   printf '%s\n' "${FAKE_HEALTH_JSON:-{\"status\":\"ok\",\"paper\":true,\"version\":\"1.3.4\"}}"
+elif [[ "$url" == *"api.github.com"*"/releases/latest"* ]]; then
+  printf '%s\n' "${FAKE_LATEST_RELEASE_JSON:-{\"tag_name\":\"v1.3.4\"}}"
 elif [[ "$url" == *"api.github.com"* ]]; then
   printf '%s\n' "$FAKE_TAGS_JSON"
-elif [[ "$url" == *"raw.githubusercontent.com"* && -n "$output" ]]; then
+elif [[ "$url" == *"github.com/"*"/releases/download/"*"/quan" && -n "$output" ]]; then
+  [[ "${FAKE_QUAN_DOWNLOAD_FAIL:-0}" == "1" ]] && exit 22
   cp "$FAKE_QUAN_SOURCE" "$output"
+elif [[ "$url" == *"github.com/"*"/releases/download/"*"/SHA256SUMS" && -n "$output" ]]; then
+  [[ "${FAKE_SHA256SUMS_MISSING:-0}" == "1" ]] && exit 22
+  cp "$FAKE_SHA256SUMS_SOURCE" "$output"
 else
   exit 22
 fi
@@ -85,14 +111,20 @@ fi
             "LANG": "C",
             "FAKE_DOCKER_LOG": str(docker_log),
             "FAKE_TAGS_JSON": '[{"name":"v1.3.4"},{"name":"v1.3.3"}]',
+            "FAKE_LATEST_RELEASE_JSON": '{"tag_name":"v1.3.4"}',
             "FAKE_QUAN_SOURCE": str(QUAN),
+            "FAKE_SHA256SUMS_SOURCE": str(checksums_file),
         }
     )
     return environment, docker_log
 
 
 def write_quan_config(
-    path: Path, install_dir: Path, port: int = 10000, quan_bin: Path | None = None
+    path: Path,
+    install_dir: Path,
+    port: int = 10000,
+    quan_bin: Path | None = None,
+    image: str = "ghcr.io/charles-0509/quantpilot:1.3.3",
 ) -> None:
     path.write_text(
         "\n".join(
@@ -101,7 +133,7 @@ def write_quan_config(
                 f"COMPOSE_FILE={install_dir / 'docker-compose.yml'}",
                 f"QUANTPILOT_PORT={port}",
                 "REPO_SLUG=Charles-0509/QuantPilot",
-                "IMAGE=ghcr.io/charles-0509/quantpilot:latest",
+                f"IMAGE={image}",
                 f"QUAN_BIN_PATH={quan_bin or install_dir / 'quan'}",
                 "",
             ]
@@ -223,11 +255,30 @@ def test_quan_management_commands_use_configured_compose_file(tmp_path: Path) ->
     assert "logs --tail=25 -f" in calls
 
 
+def write_compose_file(path: Path, image: str = "ghcr.io/charles-0509/quantpilot:1.3.3") -> None:
+    path.write_text(
+        "\n".join(
+            [
+                "name: quantpilot",
+                "",
+                "services:",
+                "  quantpilot:",
+                f"    image: {image}",
+                "    container_name: quantpilot",
+                "    ports:",
+                '      - "0.0.0.0:10000:10000"',
+                "",
+            ]
+        )
+    )
+
+
 def test_quan_upgrade_pulls_image_checks_version_and_updates_itself(tmp_path: Path) -> None:
     environment, docker_log = fake_environment(tmp_path)
     install_dir = tmp_path / "quantpilot"
     install_dir.mkdir()
-    (install_dir / "docker-compose.yml").write_text("services: {}\n")
+    compose_file = install_dir / "docker-compose.yml"
+    write_compose_file(compose_file, "ghcr.io/charles-0509/quantpilot:1.3.3")
     config = tmp_path / "quan.conf"
     installed_quan = tmp_path / "installed" / "quan"
     installed_quan.parent.mkdir()
@@ -242,6 +293,9 @@ def test_quan_upgrade_pulls_image_checks_version_and_updates_itself(tmp_path: Pa
 
     assert result.returncode == 0, result.stderr
     assert "Upgrading QuantPilot to 1.3.4" in result.stdout
+    assert "image: ghcr.io/charles-0509/quantpilot:1.3.4" in compose_file.read_text()
+    assert ":latest" not in compose_file.read_text()
+    assert "IMAGE=ghcr.io/charles-0509/quantpilot:1.3.4" in config.read_text()
     assert installed_quan.read_text() == QUAN.read_text()
     assert installed_quan.stat().st_mode & 0o777 == 0o755
     calls = docker_log.read_text()
@@ -249,6 +303,91 @@ def test_quan_upgrade_pulls_image_checks_version_and_updates_itself(tmp_path: Pa
     assert "up -d --remove-orphans" in calls
     assert "image rm sha256:old" in calls
     assert "image rm ghcr.io/charles-0509/quantpilot:1.3.3" in calls
+
+
+def test_quan_upgrade_rejects_tampered_script_and_missing_checksums(tmp_path: Path) -> None:
+    for case in ("tampered", "missing"):
+        case_dir = tmp_path / case
+        case_dir.mkdir()
+        environment, docker_log = fake_environment(case_dir)
+        install_dir = case_dir / "quantpilot"
+        install_dir.mkdir()
+        write_compose_file(install_dir / "docker-compose.yml", "ghcr.io/charles-0509/quantpilot:1.3.3")
+        config = case_dir / "quan.conf"
+        installed_quan = case_dir / "installed" / "quan"
+        installed_quan.parent.mkdir()
+        original_content = "#!/usr/bin/env bash\n# original-quan\n"
+        installed_quan.write_text(original_content)
+        installed_quan.chmod(0o755)
+        write_quan_config(config, install_dir, quan_bin=installed_quan)
+        environment["QUAN_CONFIG_FILE"] = str(config)
+        environment["FAKE_HEALTH_JSON"] = '{"status":"ok","paper":true,"version":"1.3.4"}'
+        environment["FAKE_OLD_IMAGE"] = "sha256:old"
+        environment["FAKE_NEW_IMAGE"] = "sha256:new"
+        environment["FAKE_OLD_IMAGE_REF"] = "ghcr.io/charles-0509/quantpilot:1.3.3"
+
+        if case == "tampered":
+            tampered_quan = case_dir / "tampered-quan"
+            tampered_quan.write_text(QUAN.read_text() + "\n# tampered\n")
+            environment["FAKE_QUAN_SOURCE"] = str(tampered_quan)
+        else:
+            environment["FAKE_SHA256SUMS_MISSING"] = "1"
+
+        result = run_script(QUAN, "upgrade", env=environment)
+
+        assert result.returncode != 0
+        assert installed_quan.read_text() == original_content
+        assert "image rm" not in docker_log.read_text()
+        if case == "tampered":
+            assert "SHA-256" in result.stderr
+        else:
+            assert "SHA256SUMS" in result.stderr
+
+
+def test_quan_upgrade_rolls_back_on_health_timeout(tmp_path: Path) -> None:
+    environment, docker_log = fake_environment(tmp_path)
+    install_dir = tmp_path / "quantpilot"
+    install_dir.mkdir()
+    compose_file = install_dir / "docker-compose.yml"
+    write_compose_file(compose_file, "ghcr.io/charles-0509/quantpilot:1.3.3")
+    original_compose = compose_file.read_text()
+    config = tmp_path / "quan.conf"
+    installed_quan = tmp_path / "installed" / "quan"
+    installed_quan.parent.mkdir()
+    original_quan = "#!/usr/bin/env bash\n# original-quan\n"
+    installed_quan.write_text(original_quan)
+    installed_quan.chmod(0o755)
+    write_quan_config(config, install_dir, quan_bin=installed_quan)
+    original_config = config.read_text()
+
+    health_script = executable(
+        tmp_path / "fake-health.sh",
+        f"""#!/usr/bin/env bash
+if grep -q 'ghcr.io/charles-0509/quantpilot:1.3.4' "{compose_file}"; then
+  exit 7
+fi
+printf '{{"status":"ok","paper":true,"version":"1.3.3"}}\\n'
+""",
+    )
+    environment["QUAN_CONFIG_FILE"] = str(config)
+    environment["FAKE_HEALTH_SCRIPT"] = str(health_script)
+    environment["QUAN_HEALTH_CHECK_INTERVAL"] = "0"
+    environment["FAKE_OLD_IMAGE"] = "sha256:old"
+    environment["FAKE_NEW_IMAGE"] = "sha256:new"
+    environment["FAKE_OLD_IMAGE_REF"] = "ghcr.io/charles-0509/quantpilot:1.3.3"
+
+    result = run_script(QUAN, "upgrade", env=environment)
+
+    assert result.returncode != 0
+    assert "Rolling back to the previous release" in result.stderr
+    assert "Successfully rolled back" in result.stderr
+    assert compose_file.read_text() == original_compose
+    assert config.read_text() == original_config
+    assert installed_quan.read_text() == original_quan
+    calls = docker_log.read_text().splitlines()
+    assert sum(" pull" in line for line in calls) == 1
+    assert sum(" up -d --remove-orphans" in line for line in calls) == 2
+    assert "image rm" not in docker_log.read_text()
 
 
 def installer_environment(tmp_path: Path, tty_text: str) -> tuple[dict[str, str], Path, Path, Path]:
@@ -368,3 +507,69 @@ def test_installer_rejects_unsupported_system_and_missing_tty(tmp_path: Path) ->
     result = run_script(INSTALLER, env=environment)
     assert result.returncode != 0
     assert "interactive terminal" in result.stderr
+
+
+def test_installer_resolves_latest_release_verifies_checksum_and_pins_image(tmp_path: Path) -> None:
+    install_dir = tmp_path / "verified-install"
+    environment, _, config, quan_bin = installer_environment(
+        tmp_path, f"{install_dir}\n19324\n"
+    )
+    environment.pop("QUANTPILOT_QUAN_SOURCE", None)
+    environment.pop("QUANTPILOT_INSTALL_REF", None)
+    environment["FAKE_LATEST_RELEASE_JSON"] = '{"tag_name":"v1.7.2"}'
+
+    result = run_script(INSTALLER, env=environment)
+
+    assert result.returncode == 0, result.stderr
+    compose_text = (install_dir / "docker-compose.yml").read_text()
+    config_text = config.read_text()
+    assert "image: ghcr.io/charles-0509/quantpilot:1.7.2" in compose_text
+    assert ":latest" not in compose_text
+    assert "IMAGE=ghcr.io/charles-0509/quantpilot:1.7.2" in config_text
+    assert ":latest" not in config_text
+    assert quan_bin.read_text() == QUAN.read_text()
+    assert quan_bin.stat().st_mode & 0o777 == 0o755
+
+
+def test_installer_rejects_tampered_quan_and_missing_checksums(tmp_path: Path) -> None:
+    for case in ("tampered", "missing"):
+        case_dir = tmp_path / case
+        case_dir.mkdir()
+        install_dir = case_dir / "quantpilot"
+        environment, _, _, quan_bin = installer_environment(
+            case_dir, f"{install_dir}\n19325\n"
+        )
+        environment.pop("QUANTPILOT_QUAN_SOURCE", None)
+        environment.pop("QUANTPILOT_INSTALL_REF", None)
+        if case == "tampered":
+            tampered_quan = case_dir / "tampered-quan"
+            tampered_quan.write_text(QUAN.read_text() + "\n# tampered\n")
+            environment["FAKE_QUAN_SOURCE"] = str(tampered_quan)
+        else:
+            environment["FAKE_SHA256SUMS_MISSING"] = "1"
+
+        result = run_script(INSTALLER, env=environment)
+
+        assert result.returncode != 0
+        assert not quan_bin.exists()
+        if case == "tampered":
+            assert "SHA-256 verification failed" in result.stderr
+        else:
+            assert "SHA256SUMS" in result.stderr
+
+
+def test_release_workflow_and_docs_enforce_checksum_verification() -> None:
+    workflow_text = RELEASE_WORKFLOW.read_text()
+    assert 'tags:\n      - "v*.*.*"' in workflow_text
+    assert "contents: read" in workflow_text
+    assert "contents: write" in workflow_text
+    assert "SHA256SUMS" in workflow_text
+    assert "install.sh" in workflow_text
+    assert "quan" in workflow_text
+
+    for doc in (README_FILE, DEPLOYMENT_DOC):
+        text = doc.read_text()
+        assert "raw.githubusercontent.com/Charles-0509/QuantPilot/main/scripts/install.sh" not in text
+        assert "| sudo bash" not in text
+        assert "SHA256SUMS" in text
+        assert "sha256sum -c" in text

@@ -1,0 +1,52 @@
+name: Release Assets
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Prepare scripts and SHA256SUMS
+        run: |
+          set -Eeuo pipefail
+          mkdir -p dist/release
+          cp scripts/install.sh dist/release/install.sh
+          cp scripts/quan dist/release/quan
+          bash -n dist/release/install.sh
+          bash -n dist/release/quan
+          (
+            cd dist/release
+            sha256sum install.sh quan > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" \
+              dist/release/install.sh \
+              dist/release/quan \
+              dist/release/SHA256SUMS \
+              --clobber
+          else
+            gh release create "$tag" \
+              dist/release/install.sh \
+              dist/release/quan \
+              dist/release/SHA256SUMS \
+              --title "$tag" \
+              --generate-notes
+          fi

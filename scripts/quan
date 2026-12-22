@@ -41,6 +41,8 @@ IMAGE="${IMAGE:-ghcr.io/charles-0509/quantpilot:latest}"
 QUAN_BIN_PATH="${QUAN_BIN_PATH:-/usr/local/bin/quan}"
 HEALTH_URL="http://127.0.0.1:${QUANTPILOT_PORT}/api/health"
 GITHUB_API="https://api.github.com/repos/${REPO_SLUG}/tags?per_page=100"
+HEALTH_CHECK_ATTEMPTS="${QUAN_HEALTH_CHECK_ATTEMPTS:-30}"
+HEALTH_CHECK_INTERVAL="${QUAN_HEALTH_CHECK_INTERVAL:-2}"
 
 if [[ $EUID -eq 0 ]]; then
     SUDO=()
@@ -108,9 +110,9 @@ version_is_newer() {
 }
 
 wait_for_health() {
-    local expected="${1:-}" response version
+    local expected="${1:-}" response version attempt
     echo "$(message "正在等待 QuantPilot 启动……" "Waiting for QuantPilot...")"
-    for _ in {1..30}; do
+    for (( attempt = 1; attempt <= HEALTH_CHECK_ATTEMPTS; attempt++ )); do
         if response="$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null)"; then
             version="$(printf '%s\n' "$response" | extract_json_version)"
             if [[ -z "$expected" || "$version" == "$expected" ]]; then
@@ -119,27 +121,50 @@ wait_for_health() {
                 return 0
             fi
         fi
-        sleep 2
+        if [[ "$HEALTH_CHECK_INTERVAL" != "0" ]]; then
+            sleep "$HEALTH_CHECK_INTERVAL"
+        fi
     done
     echo "$(message "错误：QuantPilot 未能在60秒内通过健康检查。" "Error: QuantPilot did not pass its health check within 60 seconds.")" >&2
     compose logs --tail=100 >&2 || true
     return 1
 }
 
+verify_downloaded_quan() {
+    local workdir="$1" checksum_line
+    [[ -s "$workdir/SHA256SUMS" ]] || return 1
+    checksum_line="$(tr -d '\r' < "$workdir/SHA256SUMS" \
+        | awk '$2 == "quan" || $2 == "*quan" || $2 == "./quan" { print $1 "  quan"; exit }')"
+    [[ "$checksum_line" =~ ^[0-9a-fA-F]{64}[[:space:]]+quan$ ]] || return 1
+    (cd "$workdir" && printf '%s\n' "$checksum_line" | sha256sum -c - >/dev/null 2>&1)
+}
+
 update_self() {
-    local version="$1" url temporary
-    url="https://raw.githubusercontent.com/${REPO_SLUG}/v${version}/scripts/quan"
-    temporary="$(mktemp)"
-    if ! curl -fsSL --max-time 20 "$url" -o "$temporary"; then
-        rm -f "$temporary"
+    local version="$1" release_base workdir
+    release_base="https://github.com/${REPO_SLUG}/releases/download/v${version}"
+    workdir="$(mktemp -d)"
+    if ! curl -fsSL --max-time 20 "${release_base}/quan" -o "$workdir/quan"; then
+        echo "$(message "错误：无法下载 v${version} 的 quan 脚本。" "Error: Failed to download quan for v${version}.")" >&2
+        rm -rf "$workdir"
         return 1
     fi
-    if ! bash -n "$temporary"; then
-        rm -f "$temporary"
+    if ! curl -fsSL --max-time 20 "${release_base}/SHA256SUMS" -o "$workdir/SHA256SUMS"; then
+        echo "$(message "错误：无法下载 v${version} 的 SHA256SUMS 校验文件。" "Error: Failed to download SHA256SUMS for v${version}.")" >&2
+        rm -rf "$workdir"
         return 1
     fi
-    "${SUDO[@]}" install -m 0755 "$temporary" "$QUAN_BIN_PATH"
-    rm -f "$temporary"
+    if ! verify_downloaded_quan "$workdir"; then
+        echo "$(message "错误：v${version} 的 quan SHA-256 校验失败，已中止更新。" "Error: SHA-256 checksum verification failed for quan v${version}; aborting update.")" >&2
+        rm -rf "$workdir"
+        return 1
+    fi
+    if ! bash -n "$workdir/quan"; then
+        echo "$(message "错误：下载的 quan 脚本语法校验失败。" "Error: Downloaded quan script failed syntax check.")" >&2
+        rm -rf "$workdir"
+        return 1
+    fi
+    "${SUDO[@]}" install -m 0755 "$workdir/quan" "$QUAN_BIN_PATH"
+    rm -rf "$workdir"
 }
 
 cleanup_old_images() {
@@ -182,22 +207,135 @@ do_update() {
     fi
 }
 
+extract_compose_image() {
+    sed -nE 's/^[[:space:]]*image:[[:space:]]*([^[:space:]#]+).*/\1/p' "$COMPOSE_FILE" | head -n 1
+}
+
+image_repository() {
+    local image_ref="$1"
+    if [[ "${image_ref##*/}" == *:* ]]; then
+        printf '%s\n' "${image_ref%:*}"
+    elif [[ -n "$image_ref" ]]; then
+        printf '%s\n' "$image_ref"
+    else
+        printf '%s\n' "ghcr.io/charles-0509/quantpilot"
+    fi
+}
+
+set_compose_image() {
+    local target_image="$1" temporary
+    temporary="$(mktemp)"
+    awk -v target="$target_image" '
+        !replaced && /^[[:space:]]*image:[[:space:]]*/ {
+            match($0, /^[[:space:]]*/)
+            print substr($0, RSTART, RLENGTH) "image: " target
+            replaced = 1
+            next
+        }
+        { print }
+    ' "$COMPOSE_FILE" > "$temporary"
+    "${SUDO[@]}" cp "$temporary" "$COMPOSE_FILE"
+    rm -f "$temporary"
+}
+
+set_config_image() {
+    local target_image="$1" image_line temporary
+    image_line="$(printf 'IMAGE=%q' "$target_image")"
+    temporary="$(mktemp)"
+    awk -v line="$image_line" '
+        BEGIN { replaced = 0 }
+        /^IMAGE=/ {
+            print line
+            replaced = 1
+            next
+        }
+        { print }
+        END {
+            if (!replaced) {
+                print line
+            }
+        }
+    ' "$CONFIG_FILE" > "$temporary"
+    "${SUDO[@]}" cp "$temporary" "$CONFIG_FILE"
+    "${SUDO[@]}" chmod 0644 "$CONFIG_FILE"
+    rm -f "$temporary"
+    IMAGE="$target_image"
+}
+
+restore_upgrade_snapshot() {
+    local backup_dir="$1"
+    "${SUDO[@]}" cp "$backup_dir/docker-compose.yml" "$COMPOSE_FILE"
+    "${SUDO[@]}" cp "$backup_dir/quan.conf" "$CONFIG_FILE"
+    "${SUDO[@]}" chmod 0644 "$CONFIG_FILE"
+}
+
+rollback_upgrade() {
+    local backup_dir="$1" previous_version="$2" previous_image_ref="$3"
+    echo "$(message "正在回滚到升级前的版本（${previous_image_ref}）……" "Rolling back to the previous release (${previous_image_ref})...")" >&2
+    restore_upgrade_snapshot "$backup_dir"
+    if compose up -d --remove-orphans && wait_for_health "$previous_version"; then
+        echo "$(message "已成功回滚到升级前的 QuantPilot 版本。" "Successfully rolled back to the previous QuantPilot release.")" >&2
+    else
+        echo "$(message "错误：自动回滚后健康检查仍未通过，请立即检查 'quan logs' 和 ${COMPOSE_FILE}。" "Error: Automatic rollback failed health verification. Inspect 'quan logs' and ${COMPOSE_FILE} immediately.")" >&2
+    fi
+}
+
 do_upgrade() {
-    local latest previous_image_id
+    local latest previous_image_id previous_image_ref previous_version
+    local image_repo target_image backup_dir health_response
     check_installation
     latest="$(latest_version)"
     previous_image_id="$("${SUDO[@]}" docker inspect -f '{{.Image}}' quantpilot 2>/dev/null || true)"
-    echo "$(message "正在将 QuantPilot 升级到 ${latest}……" "Upgrading QuantPilot to ${latest}...")"
-    compose pull
-    compose up -d --remove-orphans
-    wait_for_health "$latest"
+    previous_image_ref="$(extract_compose_image)"
+    if [[ -z "$previous_image_ref" ]]; then
+        previous_image_ref="$IMAGE"
+    fi
+    previous_version=""
+    if health_response="$(curl -fsS --max-time 3 "$HEALTH_URL" 2>/dev/null)"; then
+        previous_version="$(printf '%s\n' "$health_response" | extract_json_version)"
+    fi
+    if [[ ! "$previous_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$previous_image_ref" =~ :([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+        previous_version="${BASH_REMATCH[1]}"
+    fi
+
+    image_repo="$(image_repository "$previous_image_ref")"
+    target_image="${image_repo}:${latest}"
+
+    backup_dir="$(mktemp -d)"
+    cp -p "$COMPOSE_FILE" "$backup_dir/docker-compose.yml"
+    cp -p "$CONFIG_FILE" "$backup_dir/quan.conf"
+
+    echo "$(message "正在将 QuantPilot 升级到 ${latest}（${target_image}）……" "Upgrading QuantPilot to ${latest} (${target_image})...")"
+    set_compose_image "$target_image"
+    set_config_image "$target_image"
+
+    if ! compose pull; then
+        echo "$(message "错误：拉取镜像 ${target_image} 失败，已恢复原配置。" "Error: Failed to pull ${target_image}; restored previous configuration.")" >&2
+        restore_upgrade_snapshot "$backup_dir"
+        rm -rf "$backup_dir"
+        return 1
+    fi
+    if ! compose up -d --remove-orphans; then
+        echo "$(message "错误：启动 ${target_image} 失败。" "Error: Failed to start ${target_image}.")" >&2
+        rollback_upgrade "$backup_dir" "$previous_version" "$previous_image_ref"
+        rm -rf "$backup_dir"
+        return 1
+    fi
+    if ! wait_for_health "$latest"; then
+        echo "$(message "错误：升级到 ${latest} 后健康检查失败，将自动回滚。" "Error: Health check failed after upgrading to ${latest}; initiating automatic rollback.")" >&2
+        rollback_upgrade "$backup_dir" "$previous_version" "$previous_image_ref"
+        rm -rf "$backup_dir"
+        return 1
+    fi
     if update_self "$latest"; then
         echo "$(message "已更新 $QUAN_BIN_PATH。" "Updated $QUAN_BIN_PATH.")"
     else
-        echo "$(message "警告：QuantPilot 已升级，但 quan 命令未能更新自身。" "Warning: QuantPilot was upgraded, but the quan command could not update itself.")" >&2
+        echo "$(message "警告：QuantPilot 已升级，但 quan 命令未能更新自身；已保留旧镜像以便排查。" "Warning: QuantPilot was upgraded, but the quan command could not update itself; keeping previous images.")" >&2
+        rm -rf "$backup_dir"
         return 1
     fi
     cleanup_old_images "$previous_image_id"
+    rm -rf "$backup_dir"
     echo
     compose ps
     echo "$(message "QuantPilot 升级完成。" "QuantPilot upgrade completed.")"

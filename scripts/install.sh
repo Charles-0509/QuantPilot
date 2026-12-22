@@ -7,8 +7,11 @@ QUAN_BIN="${QUANTPILOT_QUAN_BIN:-/usr/local/bin/quan}"
 TTY_PATH="${QUANTPILOT_TTY:-/dev/tty}"
 OS_RELEASE_FILE="${QUANTPILOT_OS_RELEASE:-/etc/os-release}"
 REPO_SLUG="Charles-0509/QuantPilot"
-IMAGE="ghcr.io/charles-0509/quantpilot:latest"
-INSTALL_REF="${QUANTPILOT_INSTALL_REF:-v1.5.0}"
+IMAGE_REPO="ghcr.io/charles-0509/quantpilot"
+IMAGE=""
+INSTALL_REF="${QUANTPILOT_INSTALL_REF:-}"
+TARGET_VERSION=""
+TARGET_TAG=""
 MARKER_FILE=".quantpilot-install"
 
 die() {
@@ -17,7 +20,7 @@ die() {
 }
 
 if [[ $EUID -ne 0 && "${QUANTPILOT_ALLOW_NON_ROOT:-0}" != "1" ]]; then
-    die "Run this installer as root, for example: curl ... | sudo bash"
+    die "Run this installer as root, for example: sudo bash install.sh"
 fi
 
 if [[ ! -r "$TTY_PATH" ]]; then
@@ -236,20 +239,79 @@ EOF
     chmod 0600 "$directory/.env"
 }
 
-install_quan() {
-    local source_file="${QUANTPILOT_QUAN_SOURCE:-}" temporary
-    temporary="$(mktemp)"
-    if [[ -n "$source_file" ]]; then
-        cp "$source_file" "$temporary"
+resolve_release_version() {
+    local response version
+    if [[ -n "$INSTALL_REF" ]]; then
+        if [[ "$INSTALL_REF" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            version="${BASH_REMATCH[1]}"
+        else
+            die "Invalid QUANTPILOT_INSTALL_REF: '$INSTALL_REF' (expected vX.Y.Z or X.Y.Z)."
+        fi
     else
-        curl -fsSL --max-time 20 \
-            "https://raw.githubusercontent.com/${REPO_SLUG}/${INSTALL_REF}/scripts/quan" \
-            -o "$temporary"
+        if ! response="$(curl -fsSL --max-time 15 \
+            -H 'Accept: application/vnd.github+json' \
+            -H 'User-Agent: QuantPilot-installer' \
+            "https://api.github.com/repos/${REPO_SLUG}/releases/latest" 2>/dev/null)"; then
+            die "Unable to query the latest QuantPilot release from GitHub."
+        fi
+        version="$(printf '%s\n' "$response" \
+            | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' \
+            | head -n 1)"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            die "GitHub did not return a valid QuantPilot release tag."
+        fi
     fi
-    bash -n "$temporary"
+    TARGET_VERSION="$version"
+    TARGET_TAG="v${version}"
+    INSTALL_REF="$TARGET_TAG"
+    IMAGE="${IMAGE_REPO}:${TARGET_VERSION}"
+}
+
+verify_downloaded_quan() {
+    local workdir="$1" checksum_line
+    [[ -s "$workdir/SHA256SUMS" ]] || return 1
+    checksum_line="$(tr -d '\r' < "$workdir/SHA256SUMS" \
+        | awk '$2 == "quan" || $2 == "*quan" || $2 == "./quan" { print $1 "  quan"; exit }')"
+    [[ "$checksum_line" =~ ^[0-9a-fA-F]{64}[[:space:]]+quan$ ]] || return 1
+    (cd "$workdir" && printf '%s\n' "$checksum_line" | sha256sum -c - >/dev/null 2>&1)
+}
+
+install_quan() {
+    local source_file="${QUANTPILOT_QUAN_SOURCE:-}"
+    local checksums_file="${QUANTPILOT_SHA256SUMS_SOURCE:-}"
+    local release_base="https://github.com/${REPO_SLUG}/releases/download/${TARGET_TAG}"
+    local workdir
+    workdir="$(mktemp -d)"
+    if [[ -n "$source_file" ]]; then
+        cp "$source_file" "$workdir/quan"
+        if [[ -n "$checksums_file" ]]; then
+            cp "$checksums_file" "$workdir/SHA256SUMS"
+            if ! verify_downloaded_quan "$workdir"; then
+                rm -rf "$workdir"
+                die "SHA-256 verification failed for quan (${TARGET_TAG})."
+            fi
+        fi
+    else
+        if ! curl -fsSL --max-time 20 "${release_base}/quan" -o "$workdir/quan"; then
+            rm -rf "$workdir"
+            die "Failed to download quan from ${release_base}/quan"
+        fi
+        if ! curl -fsSL --max-time 20 "${release_base}/SHA256SUMS" -o "$workdir/SHA256SUMS"; then
+            rm -rf "$workdir"
+            die "Failed to download SHA256SUMS from ${release_base}/SHA256SUMS"
+        fi
+        if ! verify_downloaded_quan "$workdir"; then
+            rm -rf "$workdir"
+            die "SHA-256 verification failed for quan (${TARGET_TAG})."
+        fi
+    fi
+    if ! bash -n "$workdir/quan"; then
+        rm -rf "$workdir"
+        die "Downloaded quan failed syntax verification."
+    fi
     mkdir -p "$(dirname "$QUAN_BIN")"
-    install -m 0755 "$temporary" "$QUAN_BIN"
-    rm -f "$temporary"
+    install -m 0755 "$workdir/quan" "$QUAN_BIN"
+    rm -rf "$workdir"
 }
 
 write_management_config() {
@@ -286,6 +348,7 @@ server_ip() {
 
 install_or_repair() {
     local mode="$1" directory port ip
+    resolve_release_version
     if [[ "$mode" == "repair" ]]; then
         directory="${EXISTING_DIR:-$DEFAULT_DIR}"
         port="${EXISTING_PORT:-10000}"

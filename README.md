@@ -31,11 +31,17 @@ QuantPilot 是一个完全本地运行的美股/ETF量化交易程序。它提�
 
 ## 一键部署（Debian/Ubuntu）
 
+从 GitHub Releases 下载指定版本的安装脚本与 `SHA256SUMS`，先通过 `sha256sum -c` 校验完整性再以 `sudo` 执行（默认获取最新稳定版，也可将 `VERSION` 改为指定标签如 `v1.7.1`）：
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Charles-0509/QuantPilot/main/scripts/install.sh | sudo bash
+VERSION="$(curl -fsSL https://api.github.com/repos/Charles-0509/QuantPilot/releases/latest | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"(v[0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' | head -n 1)"
+curl -fsSLO "https://github.com/Charles-0509/QuantPilot/releases/download/${VERSION}/install.sh"
+curl -fsSLO "https://github.com/Charles-0509/QuantPilot/releases/download/${VERSION}/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
+sudo QUANTPILOT_INSTALL_REF="${VERSION}" bash install.sh
 ```
 
-安装器会自动安装或检查 Docker，询问安装目录（默认 `/opt/quantpilot`）和访问端口（默认 `10000`），随后部署公开的 AMD64/ARM64 镜像。完成后通过 `http://服务器IP:端口` 打开首次初始化页面并创建管理员。已有安装可使用同一命令修复，或在二次确认后删除。
+安装器会自动安装或检查 Docker，询问安装目录（默认 `/opt/quantpilot`）和访问端口（默认 `10000`），校验 `quan` 的 SHA-256 哈希并在 `docker-compose.yml` 中固定对应版本号的 AMD64/ARM64 镜像。完成后通过 `http://服务器IP:端口` 打开首次初始化页面并创建管理员。已有安装可使用同一脚本修复，或在二次确认后删除。
 
 安装后可使用：
 
@@ -87,7 +93,7 @@ quan update
 quan upgrade
 ```
 
-`quan upgrade` 会拉取最新稳定镜像、等待 `/api/health` 验证成功、更新 `quan` 命令并清理旧的 QuantPilot 镜像；不会删除数据库、用户配置、策略或交易记录。升级到 1.5.0 时 Alembic 自动迁移到 `0006_execution_incidents`。Alpaca 短时 TLS 断流、连接超时、HTTP 429 与 5xx 会自动重试，连续失败时进入断路保护并在冷却后自动恢复。
+`quan upgrade` 会将 `docker-compose.yml` 与 `/etc/quantpilot/quan.conf` 切换到目标稳定版本标签、拉取镜像并等待 `/api/health` 验证；若健康检查超时会自动回滚到升级前的固定版本镜像。健康检查通过后，`quan` 会从 GitHub Releases 下载并校验 `SHA256SUMS` 再更新自身，最后才清理旧的 QuantPilot 镜像；不会删除数据库、用户配置、策略或交易记录。升级到 1.5.0 时 Alembic 自动迁移到 `0006_execution_incidents`。Alpaca 短时 TLS 断流、连接超时、HTTP 429 与 5xx 会自动重试，连续失败时进入断路保护并在冷却后自动恢复。
 
 ## Alpaca 连接状态
 

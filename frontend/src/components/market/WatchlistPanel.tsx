@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type SubmitEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, FolderPlus, MoreHorizontal, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { api } from '../../api'
@@ -55,7 +55,7 @@ export default function WatchlistPanel({ groups, quotes, selected, onSelect, err
   })
   const run = (path: string, method: string, body?: unknown) => mutate.mutate({ path, method, body })
 
-  const submitSymbol = (event: FormEvent) => {
+  const submitSymbol = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     const symbol = newSymbol.trim().toUpperCase()
     const group = addGroup ?? groups[0]?.id
@@ -64,14 +64,14 @@ export default function WatchlistPanel({ groups, quotes, selected, onSelect, err
       onSuccess: () => { setNewSymbol(''); setAdding(false); onSelect(symbol) },
     })
   }
-  const submitGroup = (event: FormEvent) => {
+  const submitGroup = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!groupName.trim()) return
     mutate.mutate({ path: '/api/watchlist/groups', method: 'POST', body: { name: groupName.trim() } }, {
       onSuccess: () => { setGroupName(''); setCreating(false) },
     })
   }
-  const submitRename = (event: FormEvent, id: number) => {
+  const submitRename = (event: SubmitEvent<HTMLFormElement>, id: number) => {
     event.preventDefault()
     if (!renameValue.trim()) return
     mutate.mutate({ path: `/api/watchlist/groups/${id}`, method: 'PATCH', body: { name: renameValue.trim() } }, {

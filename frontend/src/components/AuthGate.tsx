@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type PropsWithChildren } from 'react'
+import { useEffect, useState, type PropsWithChildren, type SubmitEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Eye, EyeOff, LockKeyhole, Orbit, ShieldCheck } from 'lucide-react'
 import { api, apiForm, ApiError } from '../api'
@@ -43,7 +43,7 @@ function AuthPage({ setup, onSuccess }: { setup: boolean; onSuccess: () => void 
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
     if (!username.trim() || !password) {

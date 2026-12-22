@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Search } from 'lucide-react'
 import { api, formatTime } from '../api'
@@ -60,7 +60,7 @@ export default function Market() {
   const last = bars.data?.[bars.data.length - 1]
   const selectedDetail = detail.data?.symbol === symbol ? detail.data : undefined
   const current = quoteMap[symbol] || selectedDetail
-  const showSymbol = (event: FormEvent) => {
+  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     const next = search.trim().toUpperCase()
     if (/^[A-Z][A-Z0-9.-]{0,14}$/.test(next)) { setSymbol(next); setSearch('') }

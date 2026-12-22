@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type SubmitEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, Database, Eye, EyeOff, KeyRound, LockKeyhole, LogOut, Save, Server, ShieldCheck, Trash2, UserRound, WifiOff } from 'lucide-react'
 import { api, ApiError, formatTime } from '../api'
@@ -62,7 +62,7 @@ export default function SettingsPage() {
   const connectionView = connectionPresentation(status, Boolean(connection.error))
   const statusIconColor = connectionView.tone === 'success' ? '#42e6a4' : connectionView.tone === 'danger' ? '#ff647c' : '#f2bd5c'
   const sourceLabel = status?.broker === 'ibkr' ? 'IBKR 本机网关' : saved?.source === 'web' ? '网页加密配置' : saved?.source === 'env' ? '.env 后备配置' : '尚未配置'
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setNotice('')
     if (!apiKeyId.trim() || !apiSecretKey.trim()) {
@@ -166,7 +166,7 @@ function AccountSecurity() {
     onSuccess: () => window.location.reload(),
     onError: () => setError('注销会话失败，请稍后重试'),
   })
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault()
     setError('')
     if (newPassword.length < 12) {

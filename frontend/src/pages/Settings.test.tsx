@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SettingsPage from './Settings'
 
@@ -10,9 +11,21 @@ vi.mock('../api', () => ({
   formatTime: (value?: string | null) => value ? `UTC+8 ${value}` : '—',
 }))
 
-function renderPage() {
+function LocationSpy() {
+  const location = useLocation()
+  return <div data-testid="location-search">{location.search}</div>
+}
+
+function renderPage(url = '/settings') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<QueryClientProvider client={client}><SettingsPage /></QueryClientProvider>)
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <QueryClientProvider client={client}>
+        <SettingsPage />
+        <LocationSpy />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
 }
 
 describe('SettingsPage', () => {
@@ -23,14 +36,22 @@ describe('SettingsPage', () => {
     api.mockImplementation((path: string) => {
       if (path === '/api/connection') return Promise.resolve({ configured: false, connected: false, state: 'unconfigured', paper: true, feed: 'iex', source: 'none', message: '请配置密钥' })
       if (path === '/api/connection/config') return Promise.resolve({ configured: false, paper: true, source: 'none', api_key_hint: null, feed: 'iex', updated_at: null })
+      if (path === '/api/brokers/config') return Promise.resolve({ broker: 'alpaca', trading_mode: 'paper', ibkr_gateway_url: 'https://127.0.0.1:5000/v1/api', ibkr_account_id: '', ibkr_verify_tls: true, revision: 0, market_data_source: 'alpaca' })
+      if (path === '/api/brokers/market-data') return Promise.resolve({ source: 'alpaca', label: 'Alpaca 免费行情', live: 'IEX', history: 'SIP' })
+      if (path === '/api/ai/config') return Promise.resolve({ provider: 'openai', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', configured: false, api_key_hint: null })
+      if (path === '/api/auth/me') return Promise.resolve({ id: 1, username: 'admin', role: 'admin' })
       return Promise.resolve({ configured: true, paper: true, source: 'web', api_key_hint: '...ABCD', feed: 'iex', updated_at: null })
     })
   })
 
-  it('submits Paper credentials from the settings form without showing the saved secret', async () => {
+  it('submits Paper credentials from the broker tab without showing AI or full market data cards in between', async () => {
     renderPage()
     const secret = await screen.findByLabelText('API Secret Key')
     expect(secret).toHaveAttribute('type', 'password')
+    expect(screen.queryByRole('heading', { name: 'AI 策略助手' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: /行情来源/ })).not.toBeInTheDocument()
+    expect(await screen.findByText(/当前券商为 Alpaca/)).toBeInTheDocument()
+
     fireEvent.change(screen.getByLabelText('API Key ID'), { target: { value: 'PK-ABCD' } })
     fireEvent.change(secret, { target: { value: 'paper-secret' } })
     fireEvent.click(screen.getByRole('button', { name: '验证并保存连接' }))
@@ -41,7 +62,7 @@ describe('SettingsPage', () => {
     expect(screen.queryByText('paper-secret')).not.toBeInTheDocument()
   })
 
-  it('shows circuit breaker diagnostics and recovery timing', async () => {
+  it('shows circuit breaker diagnostics and system boundaries on the diagnostics tab', async () => {
     api.mockImplementation((path: string) => {
       if (path === '/api/connection') return Promise.resolve({
         configured: true,
@@ -58,10 +79,11 @@ describe('SettingsPage', () => {
         last_error_category: 'tls',
       })
       if (path === '/api/connection/config') return Promise.resolve({ configured: true, paper: true, source: 'web', api_key_hint: '...ABCD', feed: 'iex', updated_at: '2026-07-15T00:00:00Z' })
+      if (path === '/api/brokers/market-data') return Promise.resolve({ source: 'alpaca', label: 'Alpaca 免费行情', live: 'IEX', history: 'SIP' })
       return Promise.resolve({})
     })
 
-    renderPage()
+    renderPage('/settings?tab=diagnostics')
 
     expect((await screen.findAllByText('Alpaca 连接保护中')).length).toBeGreaterThan(0)
     expect(screen.getByText('最近连接成功')).toBeInTheDocument()
@@ -72,5 +94,14 @@ describe('SettingsPage', () => {
     expect(screen.getByText('UTC+8 2026-07-15T01:06:00Z')).toBeInTheDocument()
     expect(screen.getByText('5 次')).toBeInTheDocument()
     expect(screen.getByText('TLS 安全连接')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '服务器存储与系统边界' })).toBeInTheDocument()
+  })
+
+  it('switches to security tab and syncs URL query param', async () => {
+    renderPage('/settings?tab=security')
+    expect(await screen.findByRole('heading', { name: '账户与会话安全' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: '券商与行情' }))
+    expect(screen.getByTestId('location-search').textContent).toBe('?tab=broker')
+    expect(await screen.findByLabelText('API Key ID')).toBeInTheDocument()
   })
 })

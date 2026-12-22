@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Backtests from './Backtests'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
@@ -12,6 +12,7 @@ vi.mock('../api', () => ({
   money: (value: unknown) => `$${value}`,
   number: (value: unknown) => String(value ?? 0),
 }))
+vi.mock('../components/EquityChart', () => ({ default: () => <div>equity-chart</div> }))
 
 const strategy = {
   id: 'strategy-1',
@@ -39,9 +40,36 @@ const strategy = {
   },
 }
 
+function LocationSpy() {
+  const location = useLocation()
+  return <div data-testid="location-search">{location.search}</div>
+}
+
 function renderPage(url = '/backtests') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[url]}><QueryClientProvider client={client}><Backtests /></QueryClientProvider></MemoryRouter>)
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <QueryClientProvider client={client}>
+        <Backtests />
+        <LocationSpy />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+}
+
+const completedRun = {
+  id: 'run-done',
+  strategy_id: 'strategy-1',
+  status: 'completed',
+  parameters: { symbols: ['SPY'], benchmark: 'SPY', data_feed: 'sip', strategy_version: 1, dataset_sha256: 'abc123' },
+  metrics: { total_return_pct: 18.42, max_drawdown_pct: -6.15, sharpe: 1.64, win_rate_pct: 62.5, cagr_pct: 18.42 },
+  equity_curve: [{ timestamp: '2026-01-01T00:00:00Z', equity: 100000 }],
+  benchmark_curve: [{ timestamp: '2026-01-01T00:00:00Z', equity: 100000 }],
+  trades: [{ symbol: 'SPY', entry_time: '2026-01-02T00:00:00Z', exit_time: '2026-01-05T00:00:00Z', qty: 10, entry_price: 500, exit_price: 510, pnl: 100, reason: 'signal' }],
+  decisions: [],
+  error: null,
+  created_at: '2026-07-10T00:00:00Z',
+  completed_at: '2026-07-10T00:01:00Z',
 }
 
 describe('Backtests', () => {
@@ -50,6 +78,7 @@ describe('Backtests', () => {
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/strategies') return Promise.resolve([strategy])
       if (path === '/api/backtests' && !init) return Promise.resolve([])
+      if (path === '/api/research/studies') return Promise.resolve([])
       if (path === '/api/backtests' && init?.method === 'POST') {
         return Promise.resolve({
           id: 'run-1', strategy_id: 'strategy-1', status: 'queued', parameters: JSON.parse(String(init.body)), metrics: {}, error: null,
@@ -58,6 +87,9 @@ describe('Backtests', () => {
       }
       if (path === '/api/backtests/run-1') {
         return Promise.resolve({ id: 'run-1', strategy_id: 'strategy-1', status: 'queued', parameters: { symbols: ['GOOGL'], benchmark: 'QQQ' }, metrics: {}, equity_curve: [], benchmark_curve: [], trades: [], error: null, created_at: '2026-07-10T00:00:00Z', completed_at: null })
+      }
+      if (path === '/api/backtests/run-done') {
+        return Promise.resolve(completedRun)
       }
       return Promise.reject(new Error(`unexpected request ${path}`))
     })
@@ -96,5 +128,53 @@ describe('Backtests', () => {
   it('accepts an explicit quick-backtest symbol override', async () => {
     renderPage('/backtests?strategy=strategy-1&symbol=QQQ')
     await waitFor(() => expect(screen.getByLabelText('回测标的')).toHaveValue('QQQ'))
+  })
+
+  it('mounts only single backtest by default, collapses advanced params, and preserves query params across tab switches', async () => {
+    renderPage('/backtests?strategy=strategy-1&symbol=QQQ')
+    expect(await screen.findByRole('tab', { name: '单次回测' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('heading', { name: '样本外检验' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '最近回测' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('行情数据')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /高级参数/ }))
+    expect(screen.getByLabelText('行情数据')).toBeInTheDocument()
+    expect(screen.getByLabelText('初始资金')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: '样本外研究' }))
+    expect(await screen.findByRole('heading', { name: '样本外检验' })).toBeInTheDocument()
+    expect(screen.getByTestId('location-search').textContent).toContain('strategy=strategy-1')
+    expect(screen.getByTestId('location-search').textContent).toContain('symbol=QQQ')
+    expect(screen.getByTestId('location-search').textContent).toContain('tab=research')
+  })
+
+  it('selects a run from history tab, switches to run tab, and switches inner result tabs', async () => {
+    const original = api.getMockImplementation()!
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/backtests' && !init) return Promise.resolve([completedRun])
+      return original(path, init)
+    })
+
+    renderPage('/backtests?tab=history')
+    expect(await screen.findByRole('heading', { name: '最近回测' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '配置回测任务' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /双均线趋势/ }))
+    expect(await screen.findByRole('heading', { name: '配置回测任务' })).toBeInTheDocument()
+    expect(screen.getByTestId('location-search').textContent).toBe('?tab=run')
+    expect(await screen.findByText('equity-chart')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: '绩效与情景' }))
+    expect(await screen.findByRole('heading', { name: '完整绩效指标' })).toBeInTheDocument()
+    expect(screen.queryByText('equity-chart')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: /交易与决策/ }))
+    expect(await screen.findByRole('heading', { name: '交易明细' })).toBeInTheDocument()
+  })
+
+  it('falls back cleanly to run tab on unknown tab query value', async () => {
+    renderPage('/backtests?tab=unknown-tab')
+    expect(await screen.findByRole('tab', { name: '单次回测' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('heading', { name: '配置回测任务' })).toBeInTheDocument()
   })
 })

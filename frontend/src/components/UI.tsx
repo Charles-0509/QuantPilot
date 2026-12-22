@@ -1,5 +1,151 @@
 import type { ButtonHTMLAttributes, HTMLAttributes, PropsWithChildren, ReactNode } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { AlertTriangle, LoaderCircle, TrendingDown, TrendingUp } from 'lucide-react'
+
+export type SubTabItem<T extends string = string> = {
+  id: T
+  label: string
+  badge?: ReactNode
+  hidden?: boolean
+}
+
+export function useUrlTab<T extends string>(
+  validTabs: readonly T[],
+  defaultTab: T,
+  paramName = 'tab',
+): [T, (next: T) => void] {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const raw = searchParams.get(paramName)
+  const activeTab = raw && (validTabs as readonly string[]).includes(raw) ? (raw as T) : defaultTab
+
+  const setTab = (next: T) => {
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.set(paramName, next)
+    setSearchParams(nextParams)
+  }
+
+  return [activeTab, setTab]
+}
+
+export function SubTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+  defaultTab,
+  paramName = 'tab',
+  ariaLabel,
+  variant = 'primary',
+  right,
+}: {
+  tabs: ReadonlyArray<SubTabItem<T>>
+  value?: T
+  onChange?: (id: T) => void
+  defaultTab?: T
+  paramName?: string
+  ariaLabel?: string
+  variant?: 'primary' | 'inner'
+  right?: ReactNode
+}) {
+  const visibleTabs = tabs.filter((tab) => !tab.hidden)
+  const validIds = visibleTabs.map((tab) => tab.id)
+  const fallbackTab = defaultTab && validIds.includes(defaultTab) ? defaultTab : (validIds[0] as T)
+  const isControlled = value !== undefined && onChange !== undefined
+
+  if (isControlled) {
+    return (
+      <SubTabsView
+        tabs={visibleTabs}
+        activeTab={value}
+        onSelect={onChange}
+        ariaLabel={ariaLabel}
+        variant={variant}
+        right={right}
+      />
+    )
+  }
+
+  return (
+    <UrlSyncedSubTabs
+      tabs={visibleTabs}
+      validIds={validIds}
+      defaultTab={fallbackTab}
+      paramName={paramName}
+      ariaLabel={ariaLabel}
+      variant={variant}
+      right={right}
+    />
+  )
+}
+
+function UrlSyncedSubTabs<T extends string>({
+  tabs,
+  validIds,
+  defaultTab,
+  paramName,
+  ariaLabel,
+  variant,
+  right,
+}: {
+  tabs: ReadonlyArray<SubTabItem<T>>
+  validIds: readonly T[]
+  defaultTab: T
+  paramName: string
+  ariaLabel?: string
+  variant: 'primary' | 'inner'
+  right?: ReactNode
+}) {
+  const [activeTab, setActiveTab] = useUrlTab(validIds, defaultTab, paramName)
+  return (
+    <SubTabsView
+      tabs={tabs}
+      activeTab={activeTab}
+      onSelect={setActiveTab}
+      ariaLabel={ariaLabel}
+      variant={variant}
+      right={right}
+    />
+  )
+}
+
+function SubTabsView<T extends string>({
+  tabs,
+  activeTab,
+  onSelect,
+  ariaLabel,
+  variant,
+  right,
+}: {
+  tabs: ReadonlyArray<SubTabItem<T>>
+  activeTab: T
+  onSelect: (id: T) => void
+  ariaLabel?: string
+  variant: 'primary' | 'inner'
+  right?: ReactNode
+}) {
+  return (
+    <div className={`sub-tabs-bar sub-tabs-${variant}`}>
+      <div className="sub-tabs" role="tablist" aria-label={ariaLabel}>
+        {tabs.map((tab) => {
+          const active = tab.id === activeTab
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`sub-tab ${active ? 'active' : ''}`}
+              onClick={() => onSelect(tab.id)}
+            >
+              <span>{tab.label}</span>
+              {tab.badge}
+            </button>
+          )
+        })}
+      </div>
+      {right && <div className="sub-tabs-right">{right}</div>}
+    </div>
+  )
+}
 
 export function Card({ children, className = '', ...props }: PropsWithChildren<HTMLAttributes<HTMLElement>>) {
   return <section className={`glass-card ${className}`} {...props}>{children}</section>

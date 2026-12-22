@@ -50,7 +50,7 @@ export default function ResearchPanel({ strategies }: { strategies: Strategy[] }
   const error = create.error || neighbors.error || freeze.error || evaluate.error || list.error || study.error
   const names = new Map(strategies.map((item) => [item.id, item.name]))
 
-  return <Card style={{ marginTop: 16 } as any}>
+  return <Card>
     <div className="card-header"><div><h2>样本外检验</h2><p>先只在训练期调参（所有试验都保留），冻结参数后才能对样本外区间运行一次</p></div><Microscope size={18} color="#a775ff" /></div>
     <div className="form-section">
       <div className="backtest-form-grid">

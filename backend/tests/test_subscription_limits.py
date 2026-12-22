@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+import app.api as api_module
 from app.api import (
     MAX_SUBSCRIBED_SYMBOLS,
     SUBSCRIPTION_LIMIT_DETAIL,
@@ -124,8 +125,9 @@ def test_enabled_strategy_cannot_be_edited_or_restored_past_subscription_limit(
     engine.dispose()
 
 
-def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path) -> None:
+def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path, monkeypatch) -> None:
     engine, sessions = _database(tmp_path)
+    monkeypatch.setattr(api_module, "SessionLocal", sessions)
     with sessions() as db:
         group = WatchlistGroup(user_id=7, name="自选", position=0)
         db.add(group)
@@ -146,7 +148,6 @@ def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path) ->
             asyncio.run(
                 add_watchlist_item(
                     WatchlistItemCreate(symbol="C00", group_id=group.id),
-                    db,
                     ConfiguredAlpaca(),
                     user_id=7,
                 )
@@ -158,11 +159,11 @@ def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path) ->
         groups = asyncio.run(
             add_watchlist_item(
                 WatchlistItemCreate(symbol="A00", group_id=group.id),
-                db,
                 ConfiguredAlpaca(),
                 user_id=7,
             )
         )
+        db.expire_all()
         assert "A00" in groups[0]["symbols"]
         assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
     engine.dispose()

@@ -1,3 +1,4 @@
+import asyncio
 from copy import deepcopy
 
 import pytest
@@ -5,15 +6,27 @@ from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.api import enable_strategy, restore_strategy, update_strategy, update_watchlist
+from app.api import (
+    MAX_SUBSCRIBED_SYMBOLS,
+    SUBSCRIPTION_LIMIT_DETAIL,
+    add_watchlist_item,
+    enable_strategy,
+    restore_strategy,
+    subscribed_symbol_count,
+    update_strategy,
+    update_watchlist,
+)
 from app.database import Base
-from app.models import Strategy, StrategyVersion, WatchlistItem
-from app.schemas import RuleDefinition, StrategyCreate, WatchlistUpdate
+from app.models import Strategy, StrategyVersion, WatchlistGroup, WatchlistItem
+from app.schemas import RuleDefinition, StrategyCreate, WatchlistItemCreate, WatchlistUpdate
 from app.templates import TEMPLATES
 
 
 class ConfiguredAlpaca:
     configured = True
+
+    def get_asset(self, symbol: str) -> dict[str, object]:
+        return {"symbol": symbol, "tradable": True}
 
 
 def _database(tmp_path):
@@ -53,6 +66,7 @@ def test_watchlist_rejects_union_over_free_iex_limit(tmp_path) -> None:
             )
 
         assert captured.value.status_code == 409
+        assert captured.value.detail == SUBSCRIPTION_LIMIT_DETAIL
         assert db.query(WatchlistItem).count() == 0
     engine.dispose()
 
@@ -70,6 +84,7 @@ def test_enabling_strategy_rejects_watchlist_union_over_limit(tmp_path) -> None:
             enable_strategy(candidate.id, db, ConfiguredAlpaca(), user_id=7)
 
         assert captured.value.status_code == 409
+        assert captured.value.detail == SUBSCRIPTION_LIMIT_DETAIL
         assert candidate.enabled is False
     engine.dispose()
 
@@ -102,6 +117,108 @@ def test_enabled_strategy_cannot_be_edited_or_restored_past_subscription_limit(
             restore_strategy(strategy.id, 99, db, user_id=7)
 
         assert edit_error.value.status_code == 409
+        assert edit_error.value.detail == SUBSCRIPTION_LIMIT_DETAIL
         assert restore_error.value.status_code == 409
+        assert restore_error.value.detail == SUBSCRIPTION_LIMIT_DETAIL
         assert strategy.definition["symbols"] == _symbols("A", 16)
+    engine.dispose()
+
+
+def test_add_watchlist_item_enforces_limit_and_allows_overlap_at_30(tmp_path) -> None:
+    engine, sessions = _database(tmp_path)
+    with sessions() as db:
+        group = WatchlistGroup(user_id=7, name="自选", position=0)
+        db.add(group)
+        db.flush()
+        db.add(_strategy("enabled-strategy", _symbols("A", 20), enabled=True))
+        for position, symbol in enumerate(_symbols("B", 10)):
+            db.add(
+                WatchlistItem(
+                    user_id=7, symbol=symbol, group_id=group.id, position=position
+                )
+            )
+        db.commit()
+
+        assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
+        assert subscribed_symbol_count(db, 7, "C00") == MAX_SUBSCRIBED_SYMBOLS + 1
+
+        with pytest.raises(HTTPException) as captured:
+            asyncio.run(
+                add_watchlist_item(
+                    WatchlistItemCreate(symbol="C00", group_id=group.id),
+                    db,
+                    ConfiguredAlpaca(),
+                    user_id=7,
+                )
+            )
+        assert captured.value.status_code == 409
+        assert captured.value.detail == SUBSCRIPTION_LIMIT_DETAIL
+        assert db.query(WatchlistItem).count() == 10
+
+        groups = asyncio.run(
+            add_watchlist_item(
+                WatchlistItemCreate(symbol="A00", group_id=group.id),
+                db,
+                ConfiguredAlpaca(),
+                user_id=7,
+            )
+        )
+        assert "A00" in groups[0]["symbols"]
+        assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
+    engine.dispose()
+
+
+def test_watchlist_replacement_and_strategy_updates_allow_exact_30_unique_symbols(
+    tmp_path,
+) -> None:
+    engine, sessions = _database(tmp_path)
+    with sessions() as db:
+        enabled = _strategy("enabled-strategy", _symbols("A", 15), enabled=True)
+        candidate = _strategy(
+            "candidate-strategy",
+            _symbols("A", 5) + _symbols("C", 5),
+            enabled=False,
+        )
+        db.add_all([enabled, candidate])
+        for symbol in _symbols("Z", 15):
+            db.add(WatchlistItem(user_id=7, symbol=symbol))
+        db.commit()
+
+        # Replacing 15 old watchlist symbols with 15 new ones (5 overlapping + 10 new)
+        # must ignore the old watchlist rows and stay within the 30-symbol limit.
+        replacement = _symbols("A", 5) + _symbols("B", 10)
+        assert update_watchlist(WatchlistUpdate(symbols=replacement), db, user_id=7) == replacement
+        assert subscribed_symbol_count(db, 7) == 25
+
+        # Enabling a strategy with 5 overlapping and 5 new symbols hits exactly 30.
+        enabled_candidate = enable_strategy(candidate.id, db, ConfiguredAlpaca(), user_id=7)
+        assert enabled_candidate.enabled is True
+        assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
+
+        # Editing and restoring an enabled strategy excludes its own old symbols,
+        # allowing a swap of 5 symbols at exactly 30 total unique symbols.
+        swapped = deepcopy(TEMPLATES["sma_cross"])
+        swapped["name"] = "swapped"
+        swapped["symbols"] = _symbols("A", 5) + _symbols("D", 5)
+        db.add(
+            StrategyVersion(
+                strategy_id=candidate.id,
+                version=99,
+                definition=deepcopy(swapped),
+            )
+        )
+        db.commit()
+
+        updated = update_strategy(
+            candidate.id,
+            StrategyCreate(definition=RuleDefinition.model_validate(swapped)),
+            db,
+            user_id=7,
+        )
+        assert updated.definition["symbols"] == swapped["symbols"]
+        assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
+
+        restored = restore_strategy(candidate.id, 99, db, user_id=7)
+        assert restored.definition["symbols"] == swapped["symbols"]
+        assert subscribed_symbol_count(db, 7) == MAX_SUBSCRIBED_SYMBOLS
     engine.dispose()

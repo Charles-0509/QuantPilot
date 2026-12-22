@@ -162,9 +162,7 @@ class CountingAlpaca:
             },
         }
 
-    def recent_bars(
-        self, symbols: list[str], timeframe: str, bars: int
-    ) -> dict[str, pd.DataFrame]:
+    def recent_bars(self, symbols: list[str], timeframe: str, bars: int) -> dict[str, pd.DataFrame]:
         self.calls["bars"] += 1
         self.recent_calls.append((list(symbols), timeframe, bars))
         if self.bars_failures:
@@ -222,9 +220,7 @@ def _add_strategies(sessions, count: int = 9) -> None:
                     description="",
                     is_template=False,
                     enabled=True,
-                    definition=_definition(
-                        f"Shared strategy {index}", warmup_bars=30 + index
-                    ),
+                    definition=_definition(f"Shared strategy {index}", warmup_bars=30 + index),
                 )
             )
         db.commit()
@@ -296,9 +292,7 @@ async def test_connection_failure_is_rate_limited_and_recovery_logged_once(
 
 
 @pytest.mark.asyncio
-async def test_first_trading_snapshot_failure_stops_later_calls(
-    tmp_path, monkeypatch
-) -> None:
+async def test_first_trading_snapshot_failure_stops_later_calls(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
@@ -328,9 +322,7 @@ async def test_auxiliary_degradation_does_not_block_engine_but_critical_failure_
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
     alpaca.connection_state = "degraded"
-    alpaca.failed_operations = [
-        {"channel": "data", "operation": "latest_quotes"}
-    ]
+    alpaca.failed_operations = [{"channel": "data", "operation": "latest_quotes"}]
     engine = TradingEngine(
         Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")),
         alpaca,
@@ -364,9 +356,7 @@ async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_fail
 
     alpaca.market_open = False
     alpaca.connection_state = "degraded"
-    alpaca.failed_operations = [
-        {"channel": "trading", "operation": "orders:open"}
-    ]
+    alpaca.failed_operations = [{"channel": "trading", "operation": "orders:open"}]
     await engine.evaluate_active_strategies(force=True)
 
     with sessions() as db:
@@ -381,9 +371,7 @@ async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_fail
 
 
 @pytest.mark.asyncio
-async def test_failed_bar_snapshot_does_not_consume_latest_bar(
-    tmp_path, monkeypatch
-) -> None:
+async def test_failed_bar_snapshot_does_not_consume_latest_bar(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
     alpaca = CountingAlpaca()
@@ -462,9 +450,7 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     )
 
     await engine.evaluate_active_strategies(force=True)
-    assert engine._last_evaluated[("boundary-strategy", "SPY")] == (
-        "2026-07-15T13:45:00+00:00"
-    )
+    assert engine._last_evaluated[("boundary-strategy", "SPY")] == ("2026-07-15T13:45:00+00:00")
     assert evaluations == [
         pd.Timestamp("2026-07-15T13:45:00Z"),
         pd.Timestamp("2026-07-15T13:45:00Z"),
@@ -473,9 +459,7 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     now_ref["value"] = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
     await engine.evaluate_active_strategies(force=True)
     await engine.evaluate_active_strategies(force=True)
-    assert engine._last_evaluated[("boundary-strategy", "SPY")] == (
-        "2026-07-15T14:00:00+00:00"
-    )
+    assert engine._last_evaluated[("boundary-strategy", "SPY")] == ("2026-07-15T14:00:00+00:00")
     assert evaluations == [
         pd.Timestamp("2026-07-15T13:45:00Z"),
         pd.Timestamp("2026-07-15T13:45:00Z"),
@@ -548,9 +532,7 @@ async def test_indicator_period_can_require_more_history_than_configured_warmup(
     tmp_path, monkeypatch
 ) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
-    definition = _definition(
-        "Long indicator strategy", symbols=["SPY"], warmup_bars=30
-    )
+    definition = _definition("Long indicator strategy", symbols=["SPY"], warmup_bars=30)
     definition["entry"]["children"][0]["left"] = {
         "kind": "indicator",
         "indicator": "SMA",
@@ -844,9 +826,7 @@ async def test_legacy_database_over_stream_limit_never_starts_partial_subscripti
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     symbols = ["SPY", "QQQ"] + [f"S{index:02d}" for index in range(29)]
     with sessions() as db:
-        db.add_all(
-            [WatchlistItem(user_id=7, symbol=symbol) for symbol in symbols]
-        )
+        db.add_all([WatchlistItem(user_id=7, symbol=symbol) for symbol in symbols])
         db.commit()
     alpaca = CountingAlpaca()
     engine = TradingEngine(

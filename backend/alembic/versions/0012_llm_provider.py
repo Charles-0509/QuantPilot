@@ -16,7 +16,10 @@ depends_on = None
 def upgrade() -> None:
     columns = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("llm_settings")}
     if "provider" not in columns:
-        op.add_column("llm_settings", sa.Column("provider", sa.String(16), nullable=False, server_default="openai"))
+        op.add_column(
+            "llm_settings",
+            sa.Column("provider", sa.String(16), nullable=False, server_default="openai"),
+        )
 
 
 def downgrade() -> None:

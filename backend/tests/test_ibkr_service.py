@@ -100,8 +100,11 @@ def test_gateway_contract_info_schema_selects_unique_usd_stock(client, monkeypat
         if path.startswith("/iserver/contract/"):
             cid = int(path.split("/")[-2])
             return {
-                "con_id": cid, "symbol": "AAPL", "currency": currencies[cid],
-                "instrument_type": "STK", "exchange": "SMART",
+                "con_id": cid,
+                "symbol": "AAPL",
+                "currency": currencies[cid],
+                "instrument_type": "STK",
+                "exchange": "SMART",
             }
         return original(method, path, **kwargs)
 
@@ -279,69 +282,101 @@ def test_history_uses_backward_chunks_and_completed_session_boundaries(client, m
     service, state = client
     original = service._request
     responses = [
-        {'volumeFactor': 100, 'data': [
-            {'t': int(pd.Timestamp(t).timestamp() * 1000), 'o': 100, 'h': 102, 'l': 99, 'c': 101, 'v': 123}
-            for t in ['2026-11-27T17:30Z', '2026-11-27T17:35Z']
-        ]},
-        {'data': []},
+        {
+            "volumeFactor": 100,
+            "data": [
+                {
+                    "t": int(pd.Timestamp(t).timestamp() * 1000),
+                    "o": 100,
+                    "h": 102,
+                    "l": 99,
+                    "c": 101,
+                    "v": 123,
+                }
+                for t in ["2026-11-27T17:30Z", "2026-11-27T17:35Z"]
+            ],
+        },
+        {"data": []},
     ]
+
     def request(method, path, **kwargs):
-        if path == '/iserver/marketdata/history':
-            state['calls'].append((method, path, kwargs))
+        if path == "/iserver/marketdata/history":
+            state["calls"].append((method, path, kwargs))
             return responses.pop(0)
         return original(method, path, **kwargs)
-    monkeypatch.setattr(service, '_request', request)
-    frame = service.get_bars(['AAPL'], '5Min', datetime(2026, 11, 27, 15, tzinfo=UTC), datetime(2026, 11, 27, 17, 37, tzinfo=UTC))['AAPL']
-    assert len(frame) == 1 and frame.iloc[0]['close'] == 101 and frame.iloc[0]['volume'] == 123
-    assert frame.attrs['session_closes']['2026-11-27'].startswith('2026-11-27T18:00')
-    assert all(k['params']['direction'] == '-1' for m, p, k in state['calls'] if p.endswith('/history'))
+
+    monkeypatch.setattr(service, "_request", request)
+    frame = service.get_bars(
+        ["AAPL"],
+        "5Min",
+        datetime(2026, 11, 27, 15, tzinfo=UTC),
+        datetime(2026, 11, 27, 17, 37, tzinfo=UTC),
+    )["AAPL"]
+    assert len(frame) == 1 and frame.iloc[0]["close"] == 101 and frame.iloc[0]["volume"] == 123
+    assert frame.attrs["session_closes"]["2026-11-27"].startswith("2026-11-27T18:00")
+    assert all(
+        k["params"]["direction"] == "-1" for m, p, k in state["calls"] if p.endswith("/history")
+    )
 
 
 def test_daily_and_short_final_hour_are_complete_only_at_early_close():
     import pandas as pd
-    daily = pd.DataFrame({'close': [100]}, index=pd.to_datetime(['2026-11-27T00:00Z']))
-    before = pd.Timestamp('2026-11-27T17:59Z')
-    close = pd.Timestamp('2026-11-27T18:00Z')
-    assert IBKRService._completed_regular_bars(daily, '1Day', before).empty
-    ready = IBKRService._completed_regular_bars(daily, '1Day', close)
-    assert len(ready) == 1 and ready.index[0] == pd.Timestamp('2026-11-27T14:30Z')
-    hour = pd.DataFrame({'close': [100]}, index=pd.to_datetime(['2026-11-27T17:30Z']))
-    assert IBKRService._completed_regular_bars(hour, '1Hour', before).empty
-    assert len(IBKRService._completed_regular_bars(hour, '1Hour', close)) == 1
+
+    daily = pd.DataFrame({"close": [100]}, index=pd.to_datetime(["2026-11-27T00:00Z"]))
+    before = pd.Timestamp("2026-11-27T17:59Z")
+    close = pd.Timestamp("2026-11-27T18:00Z")
+    assert IBKRService._completed_regular_bars(daily, "1Day", before).empty
+    ready = IBKRService._completed_regular_bars(daily, "1Day", close)
+    assert len(ready) == 1 and ready.index[0] == pd.Timestamp("2026-11-27T14:30Z")
+    hour = pd.DataFrame({"close": [100]}, index=pd.to_datetime(["2026-11-27T17:30Z"]))
+    assert IBKRService._completed_regular_bars(hour, "1Hour", before).empty
+    assert len(IBKRService._completed_regular_bars(hour, "1Hour", close)) == 1
 
 
 def test_null_summary_and_invalid_order_snapshot_are_not_zero_or_empty(client, monkeypatch):
     service, _ = client
     original = service._request
+
     def request(method, path, **kwargs):
-        if path.endswith('/summary'):
-            return {'netliquidation': {'amount': 0, 'currency': 'USD', 'isNull': True}, 'buyingpower': {'amount': 100}, 'totalcashvalue': {'amount': 50}}
-        if path.endswith('/account/orders'):
-            return {'message': 'unavailable'}
+        if path.endswith("/summary"):
+            return {
+                "netliquidation": {"amount": 0, "currency": "USD", "isNull": True},
+                "buyingpower": {"amount": 100},
+                "totalcashvalue": {"amount": 50},
+            }
+        if path.endswith("/account/orders"):
+            return {"message": "unavailable"}
         return original(method, path, **kwargs)
-    monkeypatch.setattr(service, '_request', request)
-    with pytest.raises(IBKRError, match='缺失'):
+
+    monkeypatch.setattr(service, "_request", request)
+    with pytest.raises(IBKRError, match="缺失"):
         service.get_account()
-    with pytest.raises(IBKRError, match='快照无效'):
+    with pytest.raises(IBKRError, match="快照无效"):
         service.get_open_orders_fresh()
 
 
 def test_partial_bracket_acknowledgement_is_ambiguous_not_rejected(client):
     service, state = client
-    state['post_reply'] = [{'order_id': '101', 'order_status': 'Submitted'}, {'error': 'child refused'}]
+    state["post_reply"] = [
+        {"order_id": "101", "order_status": "Submitted"},
+        {"error": "child refused"},
+    ]
     with pytest.raises(AlpacaAmbiguousOrderError):
         submit(service, stop_price=98, take_price=104)
 
 
 def test_unfilled_ibkr_bracket_legs_do_not_reserve_nonexistent_position(client):
     from app.services.engine import TradingEngine
+
     service, state = client
-    state['post_reply'] = [{'order_id': str(i), 'order_status': 'PreSubmitted'} for i in [101, 102, 103]]
+    state["post_reply"] = [
+        {"order_id": str(i), "order_status": "PreSubmitted"} for i in [101, 102, 103]
+    ]
     result = submit(service, stop_price=98, take_price=104)
-    assert all(o['status'] == 'held' for o in result['legs'])
-    assert TradingEngine._reserved_sell_qty([result], 'AAPL') == 0
-    result['status'] = 'filled'
-    result['filled_qty'] = 1
-    for leg in result['legs']:
-        leg['status'] = 'new'
-    assert TradingEngine._reserved_sell_qty([result], 'AAPL') == 1
+    assert all(o["status"] == "held" for o in result["legs"])
+    assert TradingEngine._reserved_sell_qty([result], "AAPL") == 0
+    result["status"] = "filled"
+    result["filled_qty"] = 1
+    for leg in result["legs"]:
+        leg["status"] = "new"
+    assert TradingEngine._reserved_sell_qty([result], "AAPL") == 1

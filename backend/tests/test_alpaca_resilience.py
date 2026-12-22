@@ -102,23 +102,60 @@ def test_sdk_parent_details_request_nested_preserves_held_sibling_without_parent
     from alpaca.trading.models import Order
     from app.services.engine import TradingEngine
     from app.services.execution_scope import protection_coverage
+
     parent_id, stop_id, take_id = [str(uuid4()) for _ in range(3)]
     stamp = "2025-04-01T15:30:00Z"
-    base = dict(created_at=stamp, updated_at=stamp, submitted_at=stamp, symbol="AAA", qty="1",
-                time_in_force="gtc", order_class="bracket", extended_hours=False)
-    take = dict(**base, id=take_id, client_order_id="tp", type="limit", side="sell", status="new", filled_qty="0")
-    stop = dict(**base, id=stop_id, client_order_id="sl", type="stop", side="sell", status="held", filled_qty="0")
+    base = dict(
+        created_at=stamp,
+        updated_at=stamp,
+        submitted_at=stamp,
+        symbol="AAA",
+        qty="1",
+        time_in_force="gtc",
+        order_class="bracket",
+        extended_hours=False,
+    )
+    take = dict(
+        **base,
+        id=take_id,
+        client_order_id="tp",
+        type="limit",
+        side="sell",
+        status="new",
+        filled_qty="0",
+    )
+    stop = dict(
+        **base,
+        id=stop_id,
+        client_order_id="sl",
+        type="stop",
+        side="sell",
+        status="held",
+        filled_qty="0",
+    )
+
     class Trading:
         def get_order_by_id(self, order_id, filter):
             assert order_id == parent_id and filter.nested
-            return Order(**base, id=parent_id, client_order_id="qp-b-entry", side="buy", type="market",
-                         status="filled", filled_qty="1", legs=[take, stop])
+            return Order(
+                **base,
+                id=parent_id,
+                client_order_id="qp-b-entry",
+                side="buy",
+                type="market",
+                status="filled",
+                filled_qty="1",
+                legs=[take, stop],
+            )
+
     snapshot = attached_service(tmp_path, Trading()).get_order_by_id(parent_id)
     assert not snapshot["legs"][1].get("parent_order_id")
     flat = TradingEngine._flatten_orders([snapshot])
     assert len(flat) == 3 and flat[2]["parent_order_id"] == parent_id
     assert TradingEngine._reserved_sell_qty(flat, "AAA") == 1
-    rows = protection_coverage({("s", "AAA"): 1}, flat, {parent_id: "entry"}, {parent_id: "s"}, {"s": True})
+    rows = protection_coverage(
+        {("s", "AAA"): 1}, flat, {parent_id: "entry"}, {parent_id: "s"}, {"s": True}
+    )
     assert rows[0]["protected_qty"] == 1 and rows[0]["status"] == "protected"
 
 
@@ -216,9 +253,7 @@ def test_read_retries_are_bounded_and_short_cache_is_single_flight(tmp_path: Pat
         api_error(503),
     ],
 )
-def test_timeout_rate_limit_and_5xx_are_retried(
-    failure: Exception, tmp_path: Path
-) -> None:
+def test_timeout_rate_limit_and_5xx_are_retried(failure: Exception, tmp_path: Path) -> None:
     class FakeTrading:
         def __init__(self) -> None:
             self.calls = 0
@@ -969,7 +1004,10 @@ def test_duplicate_order_lookup_transport_failure_stays_ambiguous(tmp_path: Path
 @pytest.mark.parametrize(
     ("response", "expected"),
     [
-        ({"id": "order-1", "client_order_id": "qp-id"}, {"id": "order-1", "client_order_id": "qp-id"}),
+        (
+            {"id": "order-1", "client_order_id": "qp-id"},
+            {"id": "order-1", "client_order_id": "qp-id"},
+        ),
         (api_error(404), None),
     ],
 )

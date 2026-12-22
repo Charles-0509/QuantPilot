@@ -27,26 +27,34 @@ async def test_queued_backtest_releases_request_connection_before_background_wor
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
     with sessions() as seed:
-        seed.add(Strategy(id='strategy', owner_user_id=1, name='strategy',
-                          definition=TEMPLATES['sma_cross'], is_template=False))
+        seed.add(
+            Strategy(
+                id="strategy",
+                owner_user_id=1,
+                name="strategy",
+                definition=TEMPLATES["sma_cross"],
+                is_template=False,
+            )
+        )
         seed.commit()
 
     db = sessions()
     try:
         tasks = BackgroundTasks()
         request = BacktestRequest(
-            strategy_id='strategy', start=datetime(2025, 1, 1, tzinfo=UTC),
+            strategy_id="strategy",
+            start=datetime(2025, 1, 1, tzinfo=UTC),
             end=datetime(2025, 2, 1, tzinfo=UTC),
         )
-        broker = type('ConfiguredBroker', (), {'configured': True})()
+        broker = type("ConfiguredBroker", (), {"configured": True})()
         queued = await api.create_backtest(request, tasks, db=db, alpaca=broker, user_id=1)
         assert len(tasks.tasks) == 1
         assert database_engine.pool.checkedout() == 0
         # A worker must be able to use the only connection while request cleanup
         # is deferred until all background tasks finish.
         with sessions() as worker:
-            assert worker.get(BacktestRun, queued.id).status == 'queued'
-        assert BacktestSummaryRead.model_validate(queued).status == 'queued'
+            assert worker.get(BacktestRun, queued.id).status == "queued"
+        assert BacktestSummaryRead.model_validate(queued).status == "queued"
     finally:
         db.close()
         database_engine.dispose()
@@ -66,7 +74,9 @@ def test_backtest_request_normalizes_override_symbols_and_benchmark() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compare", [False, True])
-async def test_background_job_batches_symbols_and_persists_result(monkeypatch, tmp_path, compare) -> None:
+async def test_background_job_batches_symbols_and_persists_result(
+    monkeypatch, tmp_path, compare
+) -> None:
     database_engine = create_engine(f"sqlite:///{tmp_path / 'backtest-job.db'}")
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
@@ -139,12 +149,13 @@ async def test_background_job_batches_symbols_and_persists_result(monkeypatch, t
         assert saved.metrics["trade_count"] >= 0
         assert saved.equity_curve
         assert saved.benchmark_curve
-        assert saved.parameters['strategy_definition'] == definition
-        assert saved.parameters['dataset_sha256']
-        assert saved.parameters['engine']['source_sha256']
+        assert saved.parameters["strategy_definition"] == definition
+        assert saved.parameters["dataset_sha256"]
+        assert saved.parameters["engine"]["source_sha256"]
         if compare:
             from app.models import BacktestArtifact
             from app.services.backtest_artifacts import replay_experiment
+
             assert saved.metrics["feed_comparison"]["valid"]
             replayed = replay_experiment(db.get(BacktestArtifact, "run-id").content)
             assert replayed.metrics == saved.metrics
@@ -159,21 +170,33 @@ def test_frozen_bundle_replays_without_network_and_detects_tampering():
     from app.services.backtest import run_backtest
     from app.services.backtest_artifacts import pack_experiment, replay_experiment
     from test_backtest_correctness import bars, rule
+
     definition = rule()
     frame = bars()
-    frames = {'AAA': frame, 'SPY': frame}
-    payload = BacktestRequest(strategy_id='s', start=frame.index[30].to_pydatetime(),
-                              end=frame.index[-1].to_pydatetime(), slippage_bps=0)
-    expected = run_backtest(definition, {'AAA': frame}, slippage_bps=0, start=payload.start,
-                            benchmark=frame.loc[frame.index >= payload.start])
-    content, _ = pack_experiment(definition.model_dump(mode='json'), payload.model_dump(mode='json'), frames, {})
+    frames = {"AAA": frame, "SPY": frame}
+    payload = BacktestRequest(
+        strategy_id="s",
+        start=frame.index[30].to_pydatetime(),
+        end=frame.index[-1].to_pydatetime(),
+        slippage_bps=0,
+    )
+    expected = run_backtest(
+        definition,
+        {"AAA": frame},
+        slippage_bps=0,
+        start=payload.start,
+        benchmark=frame.loc[frame.index >= payload.start],
+    )
+    content, _ = pack_experiment(
+        definition.model_dump(mode="json"), payload.model_dump(mode="json"), frames, {}
+    )
     replay = replay_experiment(content)
     assert replay.metrics == expected.metrics
     assert replay.trades == expected.trades
     assert replay.equity_curve == expected.equity_curve
     bundle = json.loads(gzip.decompress(content))
-    bundle['data']['AAA']['frame']['data'][0][0] += 1
-    with pytest.raises(ValueError, match='数据校验失败'):
+    bundle["data"]["AAA"]["frame"]["data"][0][0] += 1
+    with pytest.raises(ValueError, match="数据校验失败"):
         replay_experiment(gzip.compress(json.dumps(bundle).encode()))
 
 
@@ -181,15 +204,16 @@ def test_artifact_export_is_scoped_to_run_owner(tmp_path):
     from app.api import export_backtest_artifact
     from app.models import BacktestArtifact
     from fastapi import HTTPException
+
     database_engine = create_engine(f"sqlite:///{tmp_path / 'artifact.db'}")
     Base.metadata.create_all(database_engine)
     sessions = sessionmaker(bind=database_engine)
     with sessions() as db:
-        db.add(BacktestRun(id='run', user_id=1, strategy_id='s', status='completed'))
-        db.add(BacktestArtifact(run_id='run', content=b'private experiment'))
+        db.add(BacktestRun(id="run", user_id=1, strategy_id="s", status="completed"))
+        db.add(BacktestArtifact(run_id="run", content=b"private experiment"))
         db.commit()
-        assert export_backtest_artifact('run', db=db, user_id=1).body == b'private experiment'
+        assert export_backtest_artifact("run", db=db, user_id=1).body == b"private experiment"
         with pytest.raises(HTTPException) as error:
-            export_backtest_artifact('run', db=db, user_id=2)
+            export_backtest_artifact("run", db=db, user_id=2)
         assert error.value.status_code == 404
     database_engine.dispose()

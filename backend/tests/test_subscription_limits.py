@@ -47,9 +47,7 @@ def test_watchlist_rejects_union_over_free_iex_limit(tmp_path) -> None:
         db.commit()
 
         with pytest.raises(HTTPException) as captured:
-            update_watchlist(
-                WatchlistUpdate(symbols=_symbols("B", 16)), db, user_id=7
-            )
+            update_watchlist(WatchlistUpdate(symbols=_symbols("B", 16)), db, user_id=7)
 
         assert captured.value.status_code == 409
         assert db.query(WatchlistItem).count() == 0

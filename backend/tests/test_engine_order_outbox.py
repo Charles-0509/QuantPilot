@@ -126,9 +126,7 @@ class OutboxAlpaca:
         if order_id in self.cancel_failures:
             raise ConnectionError("simulated cancellation transport failure")
 
-    def submit_exit_order(
-        self, symbol: str, qty: float, client_order_id: str
-    ) -> dict:
+    def submit_exit_order(self, symbol: str, qty: float, client_order_id: str) -> dict:
         self.exit_submit_calls += 1
         order = self.remote_orders.get(client_order_id)
         if order is None:
@@ -236,12 +234,12 @@ def _sessions(tmp_path, monkeypatch):
         db.add_all(
             [
                 Strategy(
-                id="strategy-1",
-                owner_user_id=7,
-                name="Crash-safe strategy",
-                description="",
-                is_template=False,
-                enabled=True,
+                    id="strategy-1",
+                    owner_user_id=7,
+                    name="Crash-safe strategy",
+                    description="",
+                    is_template=False,
+                    enabled=True,
                     definition=_definition(),
                 ),
                 EngineState(user_id=7, status="running", reason="test"),
@@ -299,9 +297,7 @@ async def _entry_intent(
     with sessions() as db:
         strategy = db.get(Strategy, "strategy-1")
     timestamp = timestamp or datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
-    client_order_id = engine._client_order_id(
-        strategy.id, "SPY", timestamp, "buy"
-    )
+    client_order_id = engine._client_order_id(strategy.id, "SPY", timestamp, "buy")
     signal = await engine._persist_order_intent(
         strategy,
         "SPY",
@@ -331,9 +327,7 @@ async def _entry_intent(
 
 
 @pytest.mark.asyncio
-async def test_restart_drains_intent_persisted_before_submit_once(
-    tmp_path, monkeypatch
-) -> None:
+async def test_restart_drains_intent_persisted_before_submit_once(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     first_engine = _engine(tmp_path, alpaca)
@@ -363,9 +357,7 @@ async def test_restart_drains_intent_persisted_before_submit_once(
 
 
 @pytest.mark.asyncio
-async def test_pause_during_entry_revalidation_blocks_the_final_post(
-    tmp_path, monkeypatch
-) -> None:
+async def test_pause_during_entry_revalidation_blocks_the_final_post(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
@@ -515,16 +507,12 @@ async def test_risk_change_after_revalidation_blocks_post_and_rechecks_next_cycl
         )
     )
     await revalidation_started.wait()
-    await engine.update_risk_settings(
-        {**old_risk_snapshot, "max_symbol_pct": 0.05}
-    )
+    await engine.update_risk_settings({**old_risk_snapshot, "max_symbol_pct": 0.05})
     allow_revalidation_to_finish.set()
     assert await submit_task is False
     assert alpaca.submit_calls == 0
 
-    monkeypatch.setattr(
-        engine, "_revalidate_pending_entry", original_revalidation
-    )
+    monkeypatch.setattr(engine, "_revalidate_pending_entry", original_revalidation)
     await engine._resume_pending_submissions(
         [],
         account={"equity": "100000", "buying_power": "200000"},
@@ -579,9 +567,7 @@ async def test_final_sell_capacity_gate_blocks_oversell_with_manual_open_order(
         {
             "intent_version": 1,
             "strategy_version": strategy.version,
-            "client_order_id": engine._client_order_id(
-                strategy.id, "SPY", timestamp, "sell"
-            ),
+            "client_order_id": engine._client_order_id(strategy.id, "SPY", timestamp, "sell"),
             "side": "sell",
             "qty": 5,
             "notional": None,
@@ -593,12 +579,15 @@ async def test_final_sell_capacity_gate_blocks_oversell_with_manual_open_order(
     )
     assert signal is not None
 
-    assert await engine._submit_pending_signal(
-        signal.id,
-        [],
-        positions=[{"symbol": "SPY", "qty": "10"}],
-        recover_existing=False,
-    ) is False
+    assert (
+        await engine._submit_pending_signal(
+            signal.id,
+            [],
+            positions=[{"symbol": "SPY", "qty": "10"}],
+            recover_existing=False,
+        )
+        is False
+    )
 
     with sessions() as db:
         saved = db.get(Signal, signal.id)
@@ -668,9 +657,7 @@ async def test_restart_after_remote_accept_reuses_client_id_without_duplicate(
 
 
 @pytest.mark.asyncio
-async def test_exit_waits_until_every_strategy_order_is_cancelled(
-    tmp_path, monkeypatch
-) -> None:
+async def test_exit_waits_until_every_strategy_order_is_cancelled(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
@@ -715,9 +702,7 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
         db.commit()
 
     timestamp = datetime(2026, 7, 15, 14, 15, tzinfo=UTC)
-    client_order_id = engine._client_order_id(
-        strategy.id, "SPY", timestamp, "sell"
-    )
+    client_order_id = engine._client_order_id(strategy.id, "SPY", timestamp, "sell")
     signal = await engine._persist_order_intent(
         strategy,
         "SPY",
@@ -740,19 +725,35 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
     assert signal is not None
     alpaca.cancel_failures = {"open-b"}
     open_orders = [
-        {"id": "open-a", "symbol": "SPY", "side": "sell", "status": "new", "qty": 1, "filled_qty": 0},
-        {"id": "open-b", "symbol": "SPY", "side": "sell", "status": "new", "qty": 1, "filled_qty": 0},
+        {
+            "id": "open-a",
+            "symbol": "SPY",
+            "side": "sell",
+            "status": "new",
+            "qty": 1,
+            "filled_qty": 0,
+        },
+        {
+            "id": "open-b",
+            "symbol": "SPY",
+            "side": "sell",
+            "status": "new",
+            "qty": 1,
+            "filled_qty": 0,
+        },
     ]
     broker_open_orders = list(open_orders)
     original_cancel = alpaca.cancel_order
 
     def cancel(order_id):
         original_cancel(order_id)
-        broker_open_orders[:] = [order for order in broker_open_orders if order['id'] != order_id]
+        broker_open_orders[:] = [order for order in broker_open_orders if order["id"] != order_id]
 
     alpaca.cancel_order = cancel
     alpaca.get_open_orders_fresh = lambda: list(broker_open_orders)
-    alpaca.get_order_by_id = lambda key: dict(id=key, symbol="SPY", side="sell", qty=1, status="canceled", filled_qty=0)
+    alpaca.get_order_by_id = lambda key: dict(
+        id=key, symbol="SPY", side="sell", qty=1, status="canceled", filled_qty=0
+    )
 
     await engine._submit_pending_signal(
         signal.id,
@@ -777,9 +778,7 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(
 
     with sessions() as db:
         submitted = db.get(Signal, signal.id)
-        records = db.scalars(
-            select(OrderRecord).where(OrderRecord.signal_id == signal.id)
-        ).all()
+        records = db.scalars(select(OrderRecord).where(OrderRecord.signal_id == signal.id)).all()
     assert submitted is not None and submitted.status == "submitted"
     assert alpaca.exit_submit_calls == 1
     assert len(records) == 1
@@ -859,9 +858,7 @@ async def test_paused_engine_does_not_issue_new_post(tmp_path, monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_disabled_strategy_without_remote_order_cancels_intent(
-    tmp_path, monkeypatch
-) -> None:
+async def test_disabled_strategy_without_remote_order_cancels_intent(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
@@ -887,9 +884,7 @@ async def test_disabled_strategy_without_remote_order_cancels_intent(
 
 
 @pytest.mark.asyncio
-async def test_risk_limit_change_and_price_jump_block_replayed_entry(
-    tmp_path, monkeypatch
-) -> None:
+async def test_risk_limit_change_and_price_jump_block_replayed_entry(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     alpaca.quote_price = 200.0
@@ -902,9 +897,7 @@ async def test_risk_limit_change_and_price_jump_block_replayed_entry(
         db.commit()
     signal = await _entry_intent(engine, sessions, qty=60)
     with sessions() as db:
-        db.scalar(
-            select(RiskSettings).where(RiskSettings.user_id == 7)
-        ).max_symbol_pct = 5
+        db.scalar(select(RiskSettings).where(RiskSettings.user_id == 7)).max_symbol_pct = 5
         db.commit()
 
     await engine._resume_pending_submissions(
@@ -924,9 +917,7 @@ async def test_risk_limit_change_and_price_jump_block_replayed_entry(
 
 
 @pytest.mark.asyncio
-async def test_non_closing_intraday_signal_expires_overnight(
-    tmp_path, monkeypatch
-) -> None:
+async def test_non_closing_intraday_signal_expires_overnight(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
@@ -976,9 +967,7 @@ async def test_closing_and_daily_signals_carry_to_next_regular_session(
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
     now_ref["value"] = timestamp + timedelta(minutes=10)
-    signal = await _entry_intent(
-        engine, sessions, timestamp=timestamp, timeframe=timeframe
-    )
+    signal = await _entry_intent(engine, sessions, timestamp=timestamp, timeframe=timeframe)
     now_ref["value"] = next_open
     alpaca.quote_timestamp = next_open.isoformat()
 
@@ -1029,9 +1018,7 @@ async def test_nine_pending_intents_do_not_touch_sdk_while_circuit_is_open(
 
 
 @pytest.mark.asyncio
-async def test_first_ambiguous_submit_stops_remaining_pending_orders(
-    tmp_path, monkeypatch
-) -> None:
+async def test_first_ambiguous_submit_stops_remaining_pending_orders(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
     with sessions() as db:
@@ -1049,18 +1036,14 @@ async def test_first_ambiguous_submit_stops_remaining_pending_orders(
                 )
             )
         db.commit()
-        strategies = db.scalars(
-            select(Strategy).where(Strategy.owner_user_id == 7)
-        ).all()
+        strategies = db.scalars(select(Strategy).where(Strategy.owner_user_id == 7)).all()
 
     alpaca = OutboxAlpaca()
     alpaca.ambiguous_entry_submit = True
     engine = _engine(tmp_path, alpaca)
     signals: list[Signal] = []
     for strategy in strategies:
-        client_order_id = engine._client_order_id(
-            strategy.id, "SPY", timestamp, "buy"
-        )
+        client_order_id = engine._client_order_id(strategy.id, "SPY", timestamp, "buy")
         signal = await engine._persist_order_intent(
             strategy,
             "SPY",
@@ -1219,18 +1202,14 @@ async def test_gap_open_fixed_notional_shrinks_quantity_and_reprices_bracket(
 
 
 @pytest.mark.asyncio
-async def test_newer_completed_bar_expires_carried_closing_signal(
-    tmp_path, monkeypatch
-) -> None:
+async def test_newer_completed_bar_expires_carried_closing_signal(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     timestamp = datetime(2026, 7, 14, 19, 55, tzinfo=UTC)
     next_bar = datetime(2026, 7, 15, 13, 30, tzinfo=UTC)
     alpaca = OutboxAlpaca()
     alpaca.quote_timestamp = "2026-07-15T13:35:00+00:00"
     engine = _engine(tmp_path, alpaca)
-    signal = await _entry_intent(
-        engine, sessions, timestamp=timestamp, timeframe="5Min"
-    )
+    signal = await _entry_intent(engine, sessions, timestamp=timestamp, timeframe="5Min")
     now_ref["value"] = datetime(2026, 7, 15, 13, 35, tzinfo=UTC)
 
     await engine._resume_pending_submissions(
@@ -1268,22 +1247,19 @@ async def test_trailing_stop_intent_recovers_after_remote_accept_crash(
             )
         )
         db.commit()
-    engine._persist_trailing_intent(
-        signal.id, "strategy-1", "SPY", 2, "percent", 5
-    )
+    engine._persist_trailing_intent(signal.id, "strategy-1", "SPY", 2, "percent", 5)
     alpaca.trailing_crash_after_accept = True
 
     with pytest.raises(SimulatedProcessCrash):
-        await engine._submit_pending_trailing_intent(
-            signal.id, recover_existing=False
-        )
+        await engine._submit_pending_trailing_intent(signal.id, recover_existing=False)
 
     with sessions() as db:
         crashed = db.get(Signal, signal.id)
         assert crashed.payload["trailing_stop_intent"]["status"] == "pending_submission"
-        assert db.scalars(
-            select(OrderRecord).where(OrderRecord.order_type == "trailing_stop")
-        ).all() == []
+        assert (
+            db.scalars(select(OrderRecord).where(OrderRecord.order_type == "trailing_stop")).all()
+            == []
+        )
 
     alpaca.trailing_crash_after_accept = False
     await _engine(tmp_path, alpaca)._resume_pending_trailing_intents()
@@ -1302,9 +1278,7 @@ async def test_trailing_stop_intent_recovers_after_remote_accept_crash(
 
 
 @pytest.mark.asyncio
-async def test_rest_reconciliation_backfills_missing_trailing_stop(
-    tmp_path, monkeypatch
-) -> None:
+async def test_rest_reconciliation_backfills_missing_trailing_stop(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
@@ -1377,23 +1351,30 @@ async def test_rest_reconciliation_backfills_missing_trailing_stop(
 async def test_bracket_revalidation_keeps_whole_shares_after_quote_rises(tmp_path, monkeypatch):
     db_engine, sessions, _ = _sessions(tmp_path, monkeypatch)
     with sessions() as db:
-        strategy = db.get(Strategy, 'strategy-1')
+        strategy = db.get(Strategy, "strategy-1")
         definition = dict(strategy.definition)
-        definition['position'] = {**definition['position'], 'mode': 'fixed_qty', 'value': 20}
-        definition['order'] = {**definition['order'],
-            'stop_loss': {'mode': 'percent', 'value': 2},
-            'take_profit': {'mode': 'percent', 'value': 4}}
+        definition["position"] = {**definition["position"], "mode": "fixed_qty", "value": 20}
+        definition["order"] = {
+            **definition["order"],
+            "stop_loss": {"mode": "percent", "value": 2},
+            "take_profit": {"mode": "percent", "value": 4},
+        }
         strategy.definition = definition
         db.commit()
     alpaca = OutboxAlpaca()
     alpaca.quote_price = 100.025
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(engine, sessions, qty=20)
-    await engine._resume_pending_submissions([], account={'equity': '100000', 'buying_power': '200000'},
-        positions=[], clock={'is_open': True}, reference_bars=_reference_bars(signal))
+    await engine._resume_pending_submissions(
+        [],
+        account={"equity": "100000", "buying_power": "200000"},
+        positions=[],
+        clock={"is_open": True},
+        reference_bars=_reference_bars(signal),
+    )
     assert alpaca.last_entry_kwargs is not None
-    assert alpaca.last_entry_kwargs['qty'] == 20
-    assert alpaca.last_entry_kwargs['qty'] * alpaca.quote_price < 10000
+    assert alpaca.last_entry_kwargs["qty"] == 20
+    assert alpaca.last_entry_kwargs["qty"] * alpaca.quote_price < 10000
     db_engine.dispose()
 
 
@@ -1401,42 +1382,72 @@ async def test_bracket_revalidation_keeps_whole_shares_after_quote_rises(tmp_pat
 async def test_quote_created_during_http_request_is_not_rejected_as_future(tmp_path, monkeypatch):
     db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
-    started = now_ref['value']
+    started = now_ref["value"]
+
     def get_quotes(symbols):
-        now_ref['value'] = started + timedelta(seconds=2)
-        return {s: {'ask_price': '100', 'timestamp': (started + timedelta(seconds=1)).isoformat()} for s in symbols}
+        now_ref["value"] = started + timedelta(seconds=2)
+        return {
+            s: {"ask_price": "100", "timestamp": (started + timedelta(seconds=1)).isoformat()}
+            for s in symbols
+        }
+
     alpaca.get_latest_quotes = get_quotes
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(engine, sessions)
-    await engine._resume_pending_submissions([], account={'equity': '100000', 'buying_power': '200000'},
-        positions=[], clock={'is_open': True}, reference_bars=_reference_bars(signal))
+    await engine._resume_pending_submissions(
+        [],
+        account={"equity": "100000", "buying_power": "200000"},
+        positions=[],
+        clock={"is_open": True},
+        reference_bars=_reference_bars(signal),
+    )
     assert alpaca.submit_calls == 1
     db_engine.dispose()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['expired','quantity','notional','max_entries'])
+@pytest.mark.parametrize("case", ["expired", "quantity", "notional", "max_entries"])
 async def test_validation_limits_block_submission(tmp_path, monkeypatch, case):
     db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     with sessions() as db:
-        strategy = db.get(Strategy, 'strategy-1')
+        strategy = db.get(Strategy, "strategy-1")
         data = dict(strategy.definition)
-        data['paper_validation'] = {'expires_at': (now_ref['value'] + timedelta(minutes=-1 if case=='expired' else 30)).isoformat(),
-            'max_entries': 1, 'max_quantity': 0.5 if case=='quantity' else 1,
-            'max_notional': 50 if case=='notional' else 1000}
+        data["paper_validation"] = {
+            "expires_at": (
+                now_ref["value"] + timedelta(minutes=-1 if case == "expired" else 30)
+            ).isoformat(),
+            "max_entries": 1,
+            "max_quantity": 0.5 if case == "quantity" else 1,
+            "max_notional": 50 if case == "notional" else 1000,
+        }
         strategy.definition = data
-        if case == 'max_entries':
-            db.add(Signal(user_id=7, strategy_id='strategy-1', unique_key='previous', symbol='SPY',
-                action='buy', price=100, bar_timestamp=now_ref['value']-timedelta(minutes=20), status='submitted'))
+        if case == "max_entries":
+            db.add(
+                Signal(
+                    user_id=7,
+                    strategy_id="strategy-1",
+                    unique_key="previous",
+                    symbol="SPY",
+                    action="buy",
+                    price=100,
+                    bar_timestamp=now_ref["value"] - timedelta(minutes=20),
+                    status="submitted",
+                )
+            )
         db.commit()
     alpaca = OutboxAlpaca()
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(engine, sessions)
-    await engine._resume_pending_submissions([],account={'equity':'100000','buying_power':'200000'},positions=[],
-        clock={'is_open':True},reference_bars=_reference_bars(signal))
+    await engine._resume_pending_submissions(
+        [],
+        account={"equity": "100000", "buying_power": "200000"},
+        positions=[],
+        clock={"is_open": True},
+        reference_bars=_reference_bars(signal),
+    )
     assert alpaca.submit_calls == 0
     with sessions() as db:
-        assert db.get(Signal, signal.id).status == 'rejected'
+        assert db.get(Signal, signal.id).status == "rejected"
     db_engine.dispose()
 
 
@@ -1444,17 +1455,22 @@ async def test_validation_limits_block_submission(tmp_path, monkeypatch, case):
 async def test_ibkr_attempt_marker_survives_crash_before_local_order_save(tmp_path, monkeypatch):
     db_engine, sessions, _ = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
-    alpaca.broker_name = 'ibkr'
+    alpaca.broker_name = "ibkr"
     alpaca.crash_after_accept = True
     engine = _engine(tmp_path, alpaca)
     signal = await _entry_intent(engine, sessions)
     with pytest.raises(SimulatedProcessCrash):
-        await engine._resume_pending_submissions([], account={'equity':'100000','buying_power':'200000'},
-            positions=[], clock={'is_open':True}, reference_bars=_reference_bars(signal))
+        await engine._resume_pending_submissions(
+            [],
+            account={"equity": "100000", "buying_power": "200000"},
+            positions=[],
+            clock={"is_open": True},
+            reference_bars=_reference_bars(signal),
+        )
     with sessions() as db:
         saved = db.get(Signal, signal.id)
-        assert saved.status == 'pending_reconciliation'
-        assert saved.payload['ibkr_submission_started_at']
-        assert saved.payload['broker'] == 'ibkr'
+        assert saved.status == "pending_reconciliation"
+        assert saved.payload["ibkr_submission_started_at"]
+        assert saved.payload["broker"] == "ibkr"
     assert alpaca.submit_calls == 1
     db_engine.dispose()

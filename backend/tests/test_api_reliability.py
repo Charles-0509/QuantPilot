@@ -63,11 +63,7 @@ def test_operational_engine_status_never_accepts_orders_while_degraded() -> None
 def test_engine_gate_ignores_research_failures_but_blocks_execution_dependencies() -> None:
     auxiliary = {
         "state": "degraded",
-        "health": {
-            "failed_operations": [
-                {"channel": "data", "operation": "historical_research"}
-            ]
-        },
+        "health": {"failed_operations": [{"channel": "data", "operation": "historical_research"}]},
     }
 
     assert engine_connection_state(auxiliary) == "connected"
@@ -79,11 +75,7 @@ def test_engine_gate_ignores_research_failures_but_blocks_execution_dependencies
     ]:
         critical = {
             "state": "degraded",
-            "health": {
-                "failed_operations": [
-                    {"channel": channel, "operation": operation}
-                ]
-            },
+            "health": {"failed_operations": [{"channel": channel, "operation": operation}]},
         }
         assert engine_connection_state(critical) == "degraded"
         assert operational_engine_status("running", critical)[:2] == (

@@ -210,7 +210,9 @@ def test_default_is_alpaca_paper(context):
 
 
 @pytest.mark.parametrize("saved_url", [None, "https://localhost:5001/v1/api"])
-def test_gateway_default_uses_server_config_without_overwriting_saved_url(context, monkeypatch, saved_url):
+def test_gateway_default_uses_server_config_without_overwriting_saved_url(
+    context, monkeypatch, saved_url
+):
     db, _ = context
     monkeypatch.setenv("IBKR_GATEWAY_URL", "https://localhost:5050/v1/api")
     get_settings.cache_clear()

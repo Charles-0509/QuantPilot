@@ -123,7 +123,9 @@ def request_token(request: Request) -> tuple[str | None, bool]:
     return request.cookies.get(SESSION_COOKIE), True
 
 
-def authenticate_raw_token(db: Session, raw_token: str | None, *, via_cookie: bool) -> AuthenticatedSession | None:
+def authenticate_raw_token(
+    db: Session, raw_token: str | None, *, via_cookie: bool
+) -> AuthenticatedSession | None:
     if not raw_token:
         return None
     record = db.scalar(

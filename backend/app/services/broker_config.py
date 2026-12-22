@@ -59,7 +59,10 @@ def context_hash(values):
         "revision",
     ]
     return hashlib.sha256(
-        json.dumps({**{key: values[key] for key in fields}, "disclaimer_version": DISCLAIMER_VERSION}, sort_keys=True).encode()
+        json.dumps(
+            {**{key: values[key] for key in fields}, "disclaimer_version": DISCLAIMER_VERSION},
+            sort_keys=True,
+        ).encode()
     ).hexdigest()
 
 

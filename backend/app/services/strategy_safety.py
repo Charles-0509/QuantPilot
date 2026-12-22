@@ -16,13 +16,14 @@ TERMINAL_ORDER_STATUSES = {
 }
 
 
-def strategy_has_unresolved_execution(
-    db: Session, user_id: int, strategy_id: str
-) -> bool:
-    if db.scalar(select(AuxiliaryIntent.client_order_id).where(
-        AuxiliaryIntent.user_id == user_id, AuxiliaryIntent.strategy_id == strategy_id,
-        AuxiliaryIntent.status == "pending_reconciliation",
-    )):
+def strategy_has_unresolved_execution(db: Session, user_id: int, strategy_id: str) -> bool:
+    if db.scalar(
+        select(AuxiliaryIntent.client_order_id).where(
+            AuxiliaryIntent.user_id == user_id,
+            AuxiliaryIntent.strategy_id == strategy_id,
+            AuxiliaryIntent.status == "pending_reconciliation",
+        )
+    ):
         return True
     signals = db.scalars(
         select(Signal).where(
@@ -42,7 +43,10 @@ def strategy_has_unresolved_execution(
             OrderRecord.strategy_id == strategy_id,
         )
     ).all()
-    active_order = any(str(status).lower().split('.')[-1] not in TERMINAL_ORDER_STATUSES for status in order_statuses)
+    active_order = any(
+        str(status).lower().split(".")[-1] not in TERMINAL_ORDER_STATUSES
+        for status in order_statuses
+    )
     owned_position = db.scalar(
         select(StrategyPosition.id).where(
             StrategyPosition.user_id == user_id,
@@ -54,19 +58,22 @@ def strategy_has_unresolved_execution(
 
 
 def user_has_unresolved_execution(db: Session, user_id: int) -> bool:
-    if db.scalar(select(AuxiliaryIntent.client_order_id).where(
-        AuxiliaryIntent.user_id == user_id, AuxiliaryIntent.status == "pending_reconciliation",
-    )):
+    if db.scalar(
+        select(AuxiliaryIntent.client_order_id).where(
+            AuxiliaryIntent.user_id == user_id,
+            AuxiliaryIntent.status == "pending_reconciliation",
+        )
+    ):
         return True
-    if db.scalar(select(OrderRecord.id).where(
-        OrderRecord.user_id == user_id, OrderRecord.purpose.in_(["cash_entry", "cash_exit"]),
-        OrderRecord.status.not_in(TERMINAL_ORDER_STATUSES),
-    )):
+    if db.scalar(
+        select(OrderRecord.id).where(
+            OrderRecord.user_id == user_id,
+            OrderRecord.purpose.in_(["cash_entry", "cash_exit"]),
+            OrderRecord.status.not_in(TERMINAL_ORDER_STATUSES),
+        )
+    ):
         return True
-    strategy_ids = db.scalars(
-        select(Strategy.id).where(Strategy.owner_user_id == user_id)
-    ).all()
+    strategy_ids = db.scalars(select(Strategy.id).where(Strategy.owner_user_id == user_id)).all()
     return any(
-        strategy_has_unresolved_execution(db, user_id, strategy_id)
-        for strategy_id in strategy_ids
+        strategy_has_unresolved_execution(db, user_id, strategy_id) for strategy_id in strategy_ids
     )

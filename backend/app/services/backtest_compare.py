@@ -19,11 +19,30 @@ from typing import Any
 import pandas as pd
 
 STAGES = ("signal", "version", "risk", "quantity", "fill", "fees", "pending")
-STAGE_LABELS = {"signal": "信号", "version": "策略版本", "risk": "风控", "quantity": "数量", "fill": "成交",
-                "fees": "费用", "pending": "待核实", "match": "一致"}
+STAGE_LABELS = {
+    "signal": "信号",
+    "version": "策略版本",
+    "risk": "风控",
+    "quantity": "数量",
+    "fill": "成交",
+    "fees": "费用",
+    "pending": "待核实",
+    "match": "一致",
+}
 FILLED = {"filled", "partially_filled", "partially_filled_canceled"}
-APPROVED = FILLED | {"submitted", "new", "accepted", "pending_new", "unfilled", "expired", "cancelled", "canceled",
-                     "pending_submission", "pending_reconciliation", "pending"}
+APPROVED = FILLED | {
+    "submitted",
+    "new",
+    "accepted",
+    "pending_new",
+    "unfilled",
+    "expired",
+    "cancelled",
+    "canceled",
+    "pending_submission",
+    "pending_reconciliation",
+    "pending",
+}
 
 
 def _key_time(value: Any) -> str:
@@ -33,35 +52,56 @@ def _key_time(value: Any) -> str:
 
 
 def _signal_keys(decisions: list[dict[str, Any]]) -> dict[tuple[str, str, str], dict[str, Any]]:
-    return {(item["symbol"], _key_time(item["signal_time"]), item["action"]): item
-            for item in decisions if item.get("signal_time")}
+    return {
+        (item["symbol"], _key_time(item["signal_time"]), item["action"]): item
+        for item in decisions
+        if item.get("signal_time")
+    }
 
 
-def compare_feeds(primary_feed: str, primary_actual: dict[str, str], primary,
-                  other_feed: str, other_actual: dict[str, str], other) -> dict[str, Any]:
+def compare_feeds(
+    primary_feed: str,
+    primary_actual: dict[str, str],
+    primary,
+    other_feed: str,
+    other_actual: dict[str, str],
+    other,
+) -> dict[str, Any]:
     first, second = _signal_keys(primary.decisions), _signal_keys(other.decisions)
     common = sorted(set(first) & set(second))
     only_first = sorted(set(first) - set(second))
     only_second = sorted(set(second) - set(first))
-    valid = (bool(primary_actual) and set(primary_actual) == set(other_actual)
-             and primary_feed != other_feed and all(
-                 primary_actual[symbol] == primary_feed and other_actual[symbol] == other_feed
-                 for symbol in primary_actual))
+    valid = (
+        bool(primary_actual)
+        and set(primary_actual) == set(other_actual)
+        and primary_feed != other_feed
+        and all(
+            primary_actual[symbol] == primary_feed and other_actual[symbol] == other_feed
+            for symbol in primary_actual
+        )
+    )
     return {
-        "primary_feed": primary_feed, "other_feed": other_feed,
-        "primary_actual": primary_actual, "other_actual": other_actual,
+        "primary_feed": primary_feed,
+        "other_feed": other_feed,
+        "primary_actual": primary_actual,
+        "other_actual": other_actual,
         "valid": valid,
         "note": "" if valid else "部分标的行情回退、来源不明或缺失，不是有效的 SIP/IEX 对照",
         "common_signals": len(common),
-        "primary_only": len(only_first), "other_only": len(only_second),
+        "primary_only": len(only_first),
+        "other_only": len(only_second),
         "primary_only_samples": [list(key) for key in only_first[:20]],
         "other_only_samples": [list(key) for key in only_second[:20]],
-        "primary_trades": len(primary.trades), "other_trades": len(other.trades),
+        "primary_trades": len(primary.trades),
+        "other_trades": len(other.trades),
         "primary_return_pct": primary.metrics.get("total_return_pct"),
         "other_return_pct": other.metrics.get("total_return_pct"),
-        "return_diff_pct": (None if primary.metrics.get("total_return_pct") is None
-                            or other.metrics.get("total_return_pct") is None else round(
-            primary.metrics["total_return_pct"] - other.metrics["total_return_pct"], 3)),
+        "return_diff_pct": (
+            None
+            if primary.metrics.get("total_return_pct") is None
+            or other.metrics.get("total_return_pct") is None
+            else round(primary.metrics["total_return_pct"] - other.metrics["total_return_pct"], 3)
+        ),
     }
 
 
@@ -70,7 +110,11 @@ def _share(notional: Any, equity: Any) -> float | None:
         notional, equity = float(notional), float(equity)
     except (TypeError, ValueError):
         return None
-    return notional / equity if math.isfinite(notional) and math.isfinite(equity) and equity > 0 else None
+    return (
+        notional / equity
+        if math.isfinite(notional) and math.isfinite(equity) and equity > 0
+        else None
+    )
 
 
 def compare_with_paper(
@@ -92,7 +136,10 @@ def compare_with_paper(
     backtest = _signal_keys(decisions)
     paper: dict[tuple[str, str, str], dict[str, Any]] = {}
     for item in paper_signals:
-        paper[(item["symbol"], _key_time(item["bar_timestamp"]), item["action"])] = {**item, "source": "signal"}
+        paper[(item["symbol"], _key_time(item["bar_timestamp"]), item["action"])] = {
+            **item,
+            "source": "signal",
+        }
     for item in paper_rejections:
         key = (item["symbol"], _key_time(item["bar_timestamp"]), item["action"])
         paper.setdefault(key, {**item, "status": "rejected", "source": "risk_log"})
@@ -101,24 +148,57 @@ def compare_with_paper(
         bt, live = backtest.get(key), paper.get(key)
         row: dict[str, Any] = {"symbol": key[0], "signal_time": key[1], "action": key[2]}
         if bt is not None:
-            row["backtest"] = {k: bt.get(k) for k in ("status", "reason", "requested_qty", "approved_qty",
-                                                      "approved_notional", "fill_time", "fill_price", "qty",
-                                                      "fees", "equity", "data_feed", "signal_price")}
+            row["backtest"] = {
+                k: bt.get(k)
+                for k in (
+                    "status",
+                    "reason",
+                    "requested_qty",
+                    "approved_qty",
+                    "approved_notional",
+                    "fill_time",
+                    "fill_price",
+                    "qty",
+                    "fees",
+                    "equity",
+                    "data_feed",
+                    "signal_price",
+                )
+            }
         if live is not None:
             decision = (live.get("payload") or {}).get("decision") or live.get("decision") or {}
             row["paper"] = {
-                "status": live.get("status"), "reason": live.get("reason") or decision.get("reason"),
+                "status": live.get("status"),
+                "reason": live.get("reason") or decision.get("reason"),
                 "requested_qty": decision.get("requested_qty"),
                 "approved_qty": live.get("approved_qty", decision.get("approved_qty")),
-                "approved_notional": live.get("approved_notional", decision.get("approved_notional")),
-                "equity": decision.get("equity"), "fees": live.get("fees"),
-                **{key: live.get(key) for key in ("signal_id", "order_id", "decision_time", "submitted_at",
-                                                  "data_feed", "reference_price", "signal_price")},
-                "filled_qty": live.get("filled_qty"), "fill_price": live.get("fill_price"),
-                "fill_time": live.get("fill_time"), "source": live.get("source"),
+                "approved_notional": live.get(
+                    "approved_notional", decision.get("approved_notional")
+                ),
+                "equity": decision.get("equity"),
+                "fees": live.get("fees"),
+                **{
+                    key: live.get(key)
+                    for key in (
+                        "signal_id",
+                        "order_id",
+                        "decision_time",
+                        "submitted_at",
+                        "data_feed",
+                        "reference_price",
+                        "signal_price",
+                    )
+                },
+                "filled_qty": live.get("filled_qty"),
+                "fill_price": live.get("fill_price"),
+                "fill_time": live.get("fill_time"),
+                "source": live.get("source"),
                 "strategy_version": (live.get("payload") or {}).get("strategy_version"),
             }
-            if strategy_version is not None and row["paper"]["strategy_version"] not in (None, strategy_version):
+            if strategy_version is not None and row["paper"]["strategy_version"] not in (
+                None,
+                strategy_version,
+            ):
                 row["version_mismatch"] = True
         row["stage"] = _first_divergence(row, initial_cash, price_tolerance_bps, quantity_tolerance)
         if bt and live and row["stage"] in {"match", "pending"}:
@@ -126,9 +206,14 @@ def compare_with_paper(
             if strategy_version is not None and row["paper"]["strategy_version"] is None:
                 missing.append("策略版本")
             if row["paper"]["status"] == "filled":
-                for source, field, label in (("backtest", "qty", "回测成交量"), ("paper", "filled_qty", "模拟成交量"),
-                        ("backtest", "approved_qty", "回测批准量"), ("paper", "approved_qty", "模拟批准量"),
-                        ("backtest", "fees", "回测费用"), ("paper", "fees", "模拟费用")):
+                for source, field, label in (
+                    ("backtest", "qty", "回测成交量"),
+                    ("paper", "filled_qty", "模拟成交量"),
+                    ("backtest", "approved_qty", "回测批准量"),
+                    ("paper", "approved_qty", "模拟批准量"),
+                    ("backtest", "fees", "回测费用"),
+                    ("paper", "fees", "模拟费用"),
+                ):
                     if row[source].get(field) is None:
                         missing.append(label)
             if missing:
@@ -145,16 +230,25 @@ def compare_with_paper(
     }
     return {
         "summary": summary,
-        "first_divergence": ({"signal_time": divergent[0]["signal_time"], "symbol": divergent[0]["symbol"],
-                              "stage": divergent[0]["stage"], "stage_label": divergent[0]["stage_label"]}
-                             if divergent else None),
+        "first_divergence": (
+            {
+                "signal_time": divergent[0]["signal_time"],
+                "symbol": divergent[0]["symbol"],
+                "stage": divergent[0]["stage"],
+                "stage_label": divergent[0]["stage_label"],
+            }
+            if divergent
+            else None
+        ),
         "rows": rows,
         "generated_at": datetime.now(UTC).isoformat(),
         "tolerances": {"price_bps": price_tolerance_bps, "quantity_share": quantity_tolerance},
     }
 
 
-def _first_divergence(row: dict[str, Any], initial_cash: float, price_bps: float, qty_tol: float) -> str:
+def _first_divergence(
+    row: dict[str, Any], initial_cash: float, price_bps: float, qty_tol: float
+) -> str:
     bt, live = row.get("backtest"), row.get("paper")
     if bt is None or live is None:
         return "signal"
@@ -168,8 +262,21 @@ def _first_divergence(row: dict[str, Any], initial_cash: float, price_bps: float
         return "risk"
     if not bt_approved:
         return "risk" if bt.get("reason") != live.get("reason") else "match"
-    if live_status in {"pending_submission", "pending_reconciliation", "new", "accepted", "submitted", "pending",
-                       "pending_new", "pending_cancel", "partially_filled", "held", "pending_replace", "unknown", ""}:
+    if live_status in {
+        "pending_submission",
+        "pending_reconciliation",
+        "new",
+        "accepted",
+        "submitted",
+        "pending",
+        "pending_new",
+        "pending_cancel",
+        "partially_filled",
+        "held",
+        "pending_replace",
+        "unknown",
+        "",
+    }:
         return "pending"
     if row["action"] in ("buy", "short"):
         bt_share = _share(bt.get("approved_notional"), bt.get("equity") or initial_cash)
@@ -190,10 +297,15 @@ def _first_divergence(row: dict[str, Any], initial_cash: float, price_bps: float
         if live.get("approved_qty") and live.get("filled_qty") is not None:
             expected = _share(bt.get("qty"), bt.get("approved_qty"))
             actual = _share(live.get("filled_qty"), live.get("approved_qty"))
-            if actual is not None and abs(actual - (expected if expected is not None else 1)) > 1e-6:
+            if (
+                actual is not None
+                and abs(actual - (expected if expected is not None else 1)) > 1e-6
+            ):
                 return "fill"
-        if not all(value and math.isfinite(float(value)) and float(value) > 0
-                   for value in (bt.get("fill_price"), live.get("fill_price"))):
+        if not all(
+            value and math.isfinite(float(value)) and float(value) > 0
+            for value in (bt.get("fill_price"), live.get("fill_price"))
+        ):
             return "pending"
     elif bt_status.replace("cancelled", "canceled") != live_status.replace("cancelled", "canceled"):
         return "fill"

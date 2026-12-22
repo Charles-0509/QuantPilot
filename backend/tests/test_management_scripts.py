@@ -52,7 +52,7 @@ exit 0
     )
     executable(
         bin_dir / "sudo",
-        "#!/usr/bin/env bash\nexec \"$@\"\n",
+        '#!/usr/bin/env bash\nexec "$@"\n',
     )
     executable(
         bin_dir / "curl",
@@ -253,7 +253,7 @@ def test_quan_upgrade_pulls_image_checks_version_and_updates_itself(tmp_path: Pa
 def installer_environment(tmp_path: Path, tty_text: str) -> tuple[dict[str, str], Path, Path, Path]:
     environment, docker_log = fake_environment(tmp_path)
     os_release = tmp_path / "os-release"
-    os_release.write_text('ID=debian\nVERSION_CODENAME=bookworm\n')
+    os_release.write_text("ID=debian\nVERSION_CODENAME=bookworm\n")
     tty_file = tmp_path / "tty-input"
     tty_file.write_text(tty_text)
     config = tmp_path / "etc" / "quan.conf"
@@ -282,7 +282,7 @@ def test_installer_supports_custom_directory_port_and_repair(tmp_path: Path) -> 
 
     assert installed.returncode == 0, installed.stderr
     assert (install_dir / "docker-compose.yml").exists()
-    assert '0.0.0.0:19321:10000' in (install_dir / "docker-compose.yml").read_text()
+    assert "0.0.0.0:19321:10000" in (install_dir / "docker-compose.yml").read_text()
     assert "build:" not in (install_dir / "docker-compose.yml").read_text()
     assert (install_dir / ".env").stat().st_mode & 0o777 == 0o600
     assert "QUANTPILOT_COOKIE_SECURE=false" in (install_dir / ".env").read_text()
@@ -339,9 +339,7 @@ def test_uninstall_can_keep_or_delete_persistent_data(tmp_path: Path) -> None:
     delete_root = tmp_path / "delete-case"
     delete_root.mkdir()
     delete_dir = delete_root / "delete-install"
-    delete_env, _, delete_config, _ = installer_environment(
-        delete_root, f"{delete_dir}\n19323\n"
-    )
+    delete_env, _, delete_config, _ = installer_environment(delete_root, f"{delete_dir}\n19323\n")
     assert run_script(INSTALLER, env=delete_env).returncode == 0
     (delete_dir / "data" / "delete.db").write_text("remove")
     delete_tty = delete_root / "delete-input"

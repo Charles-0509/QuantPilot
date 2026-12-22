@@ -50,17 +50,13 @@ def user_read(user: AuthUser, db: Session | None = None) -> AuthUserRead:
         is_active=user.is_active,
         alpaca_configured=(
             (
-                db.scalar(
-                    select(ConnectionConfig.id).where(ConnectionConfig.user_id == user.id)
-                )
+                db.scalar(select(ConnectionConfig.id).where(ConnectionConfig.user_id == user.id))
                 is not None
             )
             if db is not None
             else False
         )
-        or (
-            user.id == 1 and settings.alpaca_configured
-        ),
+        or (user.id == 1 and settings.alpaca_configured),
         created_at=user.created_at,
         last_login_at=user.last_login_at,
     )

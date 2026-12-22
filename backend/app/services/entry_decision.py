@@ -166,7 +166,9 @@ def decide_entry(
         if definition.position.mode == "risk_based":
             return reject("无法计算风险仓位（需要有效止损价）")
         return reject("仓位数量无效")
-    qty = normalize_entry_qty(requested, definition, fractionable=fractionable and not definition.is_short)
+    qty = normalize_entry_qty(
+        requested, definition, fractionable=fractionable and not definition.is_short
+    )
     if qty <= 0:
         noun = "做空" if definition.is_short else "购买"
         return reject(f"预算不足以{noun}符合保护单要求的整股（申请 {requested:.4f} 股）")

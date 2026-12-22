@@ -10,7 +10,9 @@ from app.services import auxiliary, fill_audit, order_state
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
-spec = importlib.util.spec_from_file_location("paper_audit", Path(__file__).resolve().parents[2] / "scripts/audit-paper-fills.py")
+spec = importlib.util.spec_from_file_location(
+    "paper_audit", Path(__file__).resolve().parents[2] / "scripts/audit-paper-fills.py"
+)
 audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 START = datetime(2026, 12, 1, tzinfo=UTC)
@@ -23,14 +25,32 @@ def sample():
     for index in range(47):
         side = "buy" if index < 22 else "sell"
         qty = (109 if index == 0 else 110) if side == "buy" else (106 if index == 22 else 90)
-        order = {"id": f"ord-{index}", "symbol": "SGOV", "client_order_id": f"qp-sweep-{side}-{index:016x}",
-                 "side": side, "submitted_at": START.isoformat(), "qty": qty, "filled_qty": qty,
-                 "type": "market", "time_in_force": "day", "status": "filled", "filled_avg_price": "100",
-                 "filled_at": START.isoformat()}
+        order = {
+            "id": f"ord-{index}",
+            "symbol": "SGOV",
+            "client_order_id": f"qp-sweep-{side}-{index:016x}",
+            "side": side,
+            "submitted_at": START.isoformat(),
+            "qty": qty,
+            "filled_qty": qty,
+            "type": "market",
+            "time_in_force": "day",
+            "status": "filled",
+            "filled_avg_price": "100",
+            "filled_at": START.isoformat(),
+        }
         orders.append(order)
         for part in [1, 2, qty - 3]:
-            batches.append({"id": f"fill-{len(batches)}", "order_id": order["id"], "symbol": "SGOV",
-                            "side": side, "qty": str(part), "transaction_time": START.isoformat()})
+            batches.append(
+                {
+                    "id": f"fill-{len(batches)}",
+                    "order_id": order["id"],
+                    "symbol": "SGOV",
+                    "side": side,
+                    "qty": str(part),
+                    "transaction_time": START.isoformat(),
+                }
+            )
 
     def read(path, data):
         if path == "/orders":
@@ -38,9 +58,15 @@ def sample():
         assert path == "/account/activities/FILL"
         return batches[:100] if "page_token" not in data else batches[99:]
 
-    return SimpleNamespace(paper=True, broker_name="alpaca", configured=True, trading=SimpleNamespace(get=read),
-                           get_positions_fresh=lambda: [{"symbol": "SGOV", "qty": "153"}],
-                           get_clock=lambda: {"is_open": False}, get_open_orders_fresh=lambda: [])
+    return SimpleNamespace(
+        paper=True,
+        broker_name="alpaca",
+        configured=True,
+        trading=SimpleNamespace(get=read),
+        get_positions_fresh=lambda: [{"symbol": "SGOV", "qty": "153"}],
+        get_clock=lambda: {"is_open": False},
+        get_open_orders_fresh=lambda: [],
+    )
 
 
 def test_fill_pagination_and_cash_import_are_idempotent():

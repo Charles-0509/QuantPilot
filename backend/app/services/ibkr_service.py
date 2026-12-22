@@ -316,7 +316,7 @@ class IBKRService:
 
         def amount(key):
             value = summary.get(key, {})
-            if isinstance(value, dict) and value.get('isNull'):
+            if isinstance(value, dict) and value.get("isNull"):
                 return None
             return self._number(value.get("amount") if isinstance(value, dict) else value)
 
@@ -327,7 +327,7 @@ class IBKRService:
             raise IBKRError("无法确认账户基础币种为USD")
         equity = amount("netliquidation")
         buying = amount("buyingpower")
-        if equity is None or buying is None or amount('totalcashvalue') is None:
+        if equity is None or buying is None or amount("totalcashvalue") is None:
             raise IBKRError("IBKR 账户净值或购买力缺失，暂停下单")
         return {
             "id": self.account_id,
@@ -491,8 +491,8 @@ class IBKRService:
         result = {}
         start = pd.Timestamp(start)
         end = pd.Timestamp(end)
-        start = start.tz_localize('UTC') if start.tzinfo is None else start.tz_convert('UTC')
-        end = end.tz_localize('UTC') if end.tzinfo is None else end.tz_convert('UTC')
+        start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+        end = end.tz_localize("UTC") if end.tzinfo is None else end.tz_convert("UTC")
         for symbol in symbols:
             conid = self._contract(symbol)["conid"]
             parts = []
@@ -536,9 +536,9 @@ class IBKRService:
                 frame = frame.loc[~frame.index.duplicated(keep="last")]
                 frame = frame.loc[(frame.index >= start) & (frame.index <= end)]
                 frame = self._completed_regular_bars(frame, timeframe, end)
-                frame.attrs['provider'] = 'ibkr'
-                frame.attrs['adjustment'] = 'broker_default'
-                frame.attrs['volume_factor'] = payload.get('volumeFactor')
+                frame.attrs["provider"] = "ibkr"
+                frame.attrs["adjustment"] = "broker_default"
+                frame.attrs["volume_factor"] = payload.get("volumeFactor")
             else:
                 frame = pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
             result[symbol] = frame.tail(limit) if limit else frame
@@ -548,12 +548,16 @@ class IBKRService:
     def _completed_regular_bars(frame, timeframe, end):
         import exchange_calendars as xcals
 
-        calendar = xcals.get_calendar('XNYS')
+        calendar = xcals.get_calendar("XNYS")
         keep, indices, closes = [], [], {}
-        minutes = {'5Min': 5, '15Min': 15, '30Min': 30, '1Hour': 60}
+        minutes = {"5Min": 5, "15Min": 15, "30Min": 30, "1Hour": 60}
         for stamp in frame.index:
             # Some daily responses use UTC midnight as a date label, rather than a session time.
-            day = stamp.date() if timeframe == '1Day' and stamp == stamp.normalize() else stamp.tz_convert('America/New_York').date()
+            day = (
+                stamp.date()
+                if timeframe == "1Day" and stamp == stamp.normalize()
+                else stamp.tz_convert("America/New_York").date()
+            )
             if not calendar.is_session(str(day)):
                 keep.append(False)
                 indices.append(stamp)
@@ -561,13 +565,19 @@ class IBKRService:
             opening = calendar.session_open(str(day))
             closing = calendar.session_close(str(day))
             closes[day.isoformat()] = closing.isoformat()
-            bar_end = closing if timeframe == '1Day' else min(stamp + pd.Timedelta(minutes=minutes[timeframe]), closing)
-            keep.append(bool(bar_end <= end and (timeframe == '1Day' or opening <= stamp < closing)))
-            indices.append(opening if timeframe == '1Day' else stamp)
+            bar_end = (
+                closing
+                if timeframe == "1Day"
+                else min(stamp + pd.Timedelta(minutes=minutes[timeframe]), closing)
+            )
+            keep.append(
+                bool(bar_end <= end and (timeframe == "1Day" or opening <= stamp < closing))
+            )
+            indices.append(opening if timeframe == "1Day" else stamp)
         frame = frame.copy()
         frame.index = pd.DatetimeIndex(indices)
         frame = frame.loc[keep]
-        frame.attrs['session_closes'] = closes
+        frame.attrs["session_closes"] = closes
         return frame
 
     def recent_bars(self, symbols, timeframe, bars=300):
@@ -649,11 +659,11 @@ class IBKRService:
                     time.sleep(remaining)
                 payload = self._request("GET", "/iserver/account/orders", operation="orders:open")
                 self._last_orders_at = time.monotonic()
-                if not isinstance(payload, dict) or not isinstance(payload.get('orders'), list):
-                    raise IBKRError('IBKR订单快照无效，无法确认当前开放订单')
-                values = payload['orders']
+                if not isinstance(payload, dict) or not isinstance(payload.get("orders"), list):
+                    raise IBKRError("IBKR订单快照无效，无法确认当前开放订单")
+                values = payload["orders"]
                 if len(values) >= 1000:
-                    raise IBKRError('IBKR近期订单达到响应上限，无法确认完整订单快照')
+                    raise IBKRError("IBKR近期订单达到响应上限，无法确认完整订单快照")
                 orders = [
                     self._normalize_order(x)
                     for x in values
@@ -666,15 +676,20 @@ class IBKRService:
 
     @staticmethod
     def _link_bracket_orders(orders):
-        by_id = {o['id']: o for o in orders}
+        by_id = {o["id"]: o for o in orders}
         for child in orders:
-            parent = by_id.get(child.get('parent_order_id'))
-            if not parent or parent.get('side') != 'buy':
+            parent = by_id.get(child.get("parent_order_id"))
+            if not parent or parent.get("side") != "buy":
                 continue
-            parent['order_class'] = 'bracket'
-            child['order_class'] = 'bracket'
-            if parent.get('status') not in {'filled', 'canceled', 'rejected', 'expired'} and parent.get('filled_qty', 0) < parent.get('qty', 0):
-                child['status'] = 'held'
+            parent["order_class"] = "bracket"
+            child["order_class"] = "bracket"
+            if parent.get("status") not in {
+                "filled",
+                "canceled",
+                "rejected",
+                "expired",
+            } and parent.get("filled_qty", 0) < parent.get("qty", 0):
+                child["status"] = "held"
 
     def get_orders(self, status="all"):
         values = self._orders()
@@ -736,12 +751,12 @@ class IBKRService:
             ambiguous.args = ("IBKR 提交结果尚未确认，将按cOID对账，禁止盲目重发",)
             raise ambiguous from exc
         items = reply if isinstance(reply, list) else [reply]
-        if any(x.get('order_id') for x in items) and (
-            len(items) != len(tickets) or any(not x.get('order_id') for x in items)
+        if any(x.get("order_id") for x in items) and (
+            len(items) != len(tickets) or any(not x.get("order_id") for x in items)
         ):
             # At least one leg may be live. A partial acknowledgement cannot be
             # classified as a rejected/no-order result or replayed.
-            self._cache.pop('orders', None)
+            self._cache.pop("orders", None)
             raise AlpacaAmbiguousOrderError(client_order_id)
         if any(x.get("message") and x.get("id") and not x.get("order_id") for x in items):
             for x in items:
@@ -790,7 +805,7 @@ class IBKRService:
                 for child, response in zip(tickets[1:], items[1:], strict=False)
                 if response.get("order_id")
             ]
-            self._link_bracket_orders([normalized, *normalized['legs']])
+            self._link_bracket_orders([normalized, *normalized["legs"]])
         return normalized
 
     def submit_entry_order(
@@ -884,8 +899,8 @@ class IBKRService:
         if self.get_open_orders_fresh():
             raise IBKRError("撤单尚未确认，拒绝创建可能导致超卖的紧急平仓单")
         positions = self.get_positions_fresh()
-        if any(float(p['qty']) < 0 for p in positions):
-            raise IBKRError('当前接入仅支持多头平仓，账户存在空头，请在IBKR处理')
+        if any(float(p["qty"]) < 0 for p in positions):
+            raise IBKRError("当前接入仅支持多头平仓，账户存在空头，请在IBKR处理")
         return [
             self.submit_exit_order(
                 p["symbol"],

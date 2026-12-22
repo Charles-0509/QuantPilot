@@ -41,9 +41,7 @@ def upgrade() -> None:
             sa.UniqueConstraint("user_id", "strategy_id", "symbol", name="uq_strategy_position"),
         )
         op.create_index("ix_strategy_positions_user_id", "strategy_positions", ["user_id"])
-        op.create_index(
-            "ix_strategy_positions_strategy_id", "strategy_positions", ["strategy_id"]
-        )
+        op.create_index("ix_strategy_positions_strategy_id", "strategy_positions", ["strategy_id"])
         op.create_index("ix_strategy_positions_symbol", "strategy_positions", ["symbol"])
 
 

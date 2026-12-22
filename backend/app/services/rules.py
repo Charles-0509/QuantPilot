@@ -123,6 +123,7 @@ def required_history(definition: RuleDefinition) -> int:
             required = max(required, guard.atr_period)
     return required
 
+
 def operand_required_history(operand: Any) -> int:
     offset = max(0, int(operand.offset or 0))
     if operand.kind != "indicator":

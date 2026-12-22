@@ -48,8 +48,12 @@ def _session(stamp: datetime) -> str:
     return "regular"
 
 
-def summarize(symbol: str, daily: pd.DataFrame | None, snapshot: dict[str, Any] | None,
-              now: datetime | None = None) -> dict[str, Any]:
+def summarize(
+    symbol: str,
+    daily: pd.DataFrame | None,
+    snapshot: dict[str, Any] | None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
     snapshot = snapshot or {}
     trade = snapshot.get("latest_trade") or {}
     minute = snapshot.get("minute_bar") or {}
@@ -63,15 +67,22 @@ def summarize(symbol: str, daily: pd.DataFrame | None, snapshot: dict[str, Any] 
     completed = daily
     if not daily.empty:
         completed = daily[daily.index.tz_convert(ET).date < reference_date]
-    prev_close = float(completed["close"].iloc[-1]) if not completed.empty else (
-        as_float((snapshot.get("previous_daily_bar") or {}).get("close")) or None)
+    prev_close = (
+        float(completed["close"].iloc[-1])
+        if not completed.empty
+        else (as_float((snapshot.get("previous_daily_bar") or {}).get("close")) or None)
+    )
     today_date = _parse(today.get("timestamp"))
     today_is_current = bool(today_date and today_date.astimezone(ET).date() == reference_date)
     year = completed.tail(252)
     highs = ([float(year["high"].max())] if not year.empty else []) + (
-        [as_float(today.get("high"))] if today_is_current and as_float(today.get("high")) > 0 else [])
+        [as_float(today.get("high"))]
+        if today_is_current and as_float(today.get("high")) > 0
+        else []
+    )
     lows = ([float(year["low"].min())] if not year.empty else []) + (
-        [as_float(today.get("low"))] if today_is_current and as_float(today.get("low")) > 0 else [])
+        [as_float(today.get("low"))] if today_is_current and as_float(today.get("low")) > 0 else []
+    )
     high_52, low_52 = (max(highs) if highs else None), (min(lows) if lows else None)
     change = price - prev_close if price is not None and prev_close else None
     return {
@@ -87,7 +98,9 @@ def summarize(symbol: str, daily: pd.DataFrame | None, snapshot: dict[str, Any] 
         "low": as_float(today.get("low")) or None if today_is_current else None,
         "volume_live": as_float(today.get("volume")) if today_is_current else None,
         "prev_volume": float(completed["volume"].iloc[-1]) if not completed.empty else None,
-        "avg_volume_30": float(completed["volume"].tail(30).mean()) if not completed.empty else None,
+        "avg_volume_30": float(completed["volume"].tail(30).mean())
+        if not completed.empty
+        else None,
         "high_52w": high_52,
         "low_52w": low_52,
         "history_feed": daily.attrs.get("data_feed") if not daily.empty else None,
@@ -116,11 +129,15 @@ def market_quotes(client: Any, symbols: list[str]) -> dict[str, Any]:
             snapshots = reader(symbols) or {}
         except Exception as exc:
             errors.append(f"实时报价暂不可用：{type(exc).__name__}")
-    result = {"as_of": datetime.now(UTC).isoformat(), "errors": errors,
-              "quotes": [summarize(symbol, daily.get(symbol), snapshots.get(symbol)) for symbol in symbols]}
+    result = {
+        "as_of": datetime.now(UTC).isoformat(),
+        "errors": errors,
+        "quotes": [
+            summarize(symbol, daily.get(symbol), snapshots.get(symbol)) for symbol in symbols
+        ],
+    }
     with _cache_lock:
         _cache[key] = (time.monotonic(), result)
         if len(_cache) > 64:
             _cache.pop(min(_cache, key=lambda item: _cache[item][0]))
     return result
-

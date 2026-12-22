@@ -33,9 +33,7 @@ def _strategy() -> Strategy:
     "kind",
     ["pending_signal", "pending_trailing", "active_order", "owned_position"],
 )
-def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(
-    tmp_path, kind: str
-) -> None:
+def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(tmp_path, kind: str) -> None:
     engine, sessions = _database(tmp_path)
     with sessions() as db:
         strategy = _strategy()
@@ -52,11 +50,7 @@ def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(
                     action="buy",
                     price=100,
                     reason="test",
-                    status=(
-                        "pending_reconciliation"
-                        if kind == "pending_signal"
-                        else "submitted"
-                    ),
+                    status=("pending_reconciliation" if kind == "pending_signal" else "submitted"),
                     payload=(
                         {"client_order_id": "qp-pending-delete"}
                         if kind == "pending_signal"
@@ -104,9 +98,7 @@ def test_strategy_with_unresolved_order_evidence_cannot_be_deleted(
         with pytest.raises(HTTPException) as update_error:
             update_strategy(
                 strategy.id,
-                StrategyCreate(
-                    definition=RuleDefinition.model_validate(definition)
-                ),
+                StrategyCreate(definition=RuleDefinition.model_validate(definition)),
                 db,
                 user_id=7,
             )

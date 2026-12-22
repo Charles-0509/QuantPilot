@@ -201,7 +201,9 @@ def test_cookie_csrf_bearer_expiry_and_logout(auth_app) -> None:
         response = setup(client)
         token = response.json()["access_token"]
         set_cookies = response.headers.get_list("set-cookie")
-        session_cookie = next(value for value in set_cookies if value.startswith(f"{SESSION_COOKIE}="))
+        session_cookie = next(
+            value for value in set_cookies if value.startswith(f"{SESSION_COOKIE}=")
+        )
         csrf_cookie = next(value for value in set_cookies if value.startswith(f"{CSRF_COOKIE}="))
         assert "HttpOnly" in session_cookie and "SameSite=strict" in session_cookie
         assert "HttpOnly" not in csrf_cookie and "SameSite=strict" in csrf_cookie
@@ -217,12 +219,16 @@ def test_cookie_csrf_bearer_expiry_and_logout(auth_app) -> None:
         )
         bearer = logged_in.json()["access_token"]
         client.cookies.clear()
-        assert client.get(
-            "/api/auth/me", headers={"Authorization": f"Bearer {bearer}"}
-        ).status_code == 200
-        assert client.post(
-            "/api/auth/logout", headers={"Authorization": f"Bearer {bearer}"}
-        ).status_code == 204
+        assert (
+            client.get("/api/auth/me", headers={"Authorization": f"Bearer {bearer}"}).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/auth/logout", headers={"Authorization": f"Bearer {bearer}"}
+            ).status_code
+            == 204
+        )
 
         with sessions() as db:
             record = db.scalar(
@@ -230,9 +236,10 @@ def test_cookie_csrf_bearer_expiry_and_logout(auth_app) -> None:
             )
             record.expires_at = utcnow() - timedelta(seconds=1)
             db.commit()
-        assert client.get(
-            "/api/auth/me", headers={"Authorization": f"Bearer {token}"}
-        ).status_code == 401
+        assert (
+            client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code
+            == 401
+        )
 
 
 def test_change_password_revokes_every_session(auth_app) -> None:
@@ -255,22 +262,27 @@ def test_change_password_revokes_every_session(auth_app) -> None:
         )
         assert changed.status_code == 204
         for token in (first_token, second_token):
-            assert client.get(
-                "/api/auth/me", headers={"Authorization": f"Bearer {token}"}
-            ).status_code == 401
+            assert (
+                client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code
+                == 401
+            )
         old_login = client.post(
             "/api/auth/token",
             data={"username": "charles", "password": "correct-horse-battery"},
         )
         assert old_login.status_code == 401
-        assert client.post(
-            "/api/auth/token",
-            data={"username": "charles", "password": "new-correct-horse-battery"},
-        ).status_code == 200
+        assert (
+            client.post(
+                "/api/auth/token",
+                data={"username": "charles", "password": "new-correct-horse-battery"},
+            ).status_code
+            == 200
+        )
     with sessions() as db:
-        assert db.scalar(
-            select(OAuthAccessToken).where(OAuthAccessToken.revoked_at.is_(None))
-        ) is not None
+        assert (
+            db.scalar(select(OAuthAccessToken).where(OAuthAccessToken.revoked_at.is_(None)))
+            is not None
+        )
 
 
 def test_protected_api_docs_openapi_and_websocket(auth_app) -> None:
@@ -281,9 +293,7 @@ def test_protected_api_docs_openapi_and_websocket(auth_app) -> None:
         assert client.get("/docs").status_code == 401
         assert client.get("/openapi.json").status_code == 401
         with pytest.raises(WebSocketDisconnect) as unauthenticated:
-            with client.websocket_connect(
-                "/ws/events", headers={"Origin": "http://testserver"}
-            ):
+            with client.websocket_connect("/ws/events", headers={"Origin": "http://testserver"}):
                 pass
         assert unauthenticated.value.code == 4401
 
@@ -291,7 +301,12 @@ def test_protected_api_docs_openapi_and_websocket(auth_app) -> None:
         schema = client.get("/openapi.json")
         assert schema.status_code == 200
         body = schema.json()
-        assert body["components"]["securitySchemes"]["OAuth2PasswordBearer"]["flows"]["password"]["tokenUrl"] == "/api/auth/token"
+        assert (
+            body["components"]["securitySchemes"]["OAuth2PasswordBearer"]["flows"]["password"][
+                "tokenUrl"
+            ]
+            == "/api/auth/token"
+        )
         assert body["paths"]["/api/metadata"]["get"]["security"] == [
             {"OAuth2PasswordBearer": ["user"]}
         ]
@@ -302,9 +317,7 @@ def test_protected_api_docs_openapi_and_websocket(auth_app) -> None:
         ) as websocket:
             assert websocket.receive_json() == {"event": "connected", "data": {"paper": True}}
         with pytest.raises(WebSocketDisconnect) as cross_origin:
-            with client.websocket_connect(
-                "/ws/events", headers={"Origin": "https://evil.example"}
-            ):
+            with client.websocket_connect("/ws/events", headers={"Origin": "https://evil.example"}):
                 pass
         assert cross_origin.value.code == 4403
 
@@ -326,11 +339,14 @@ def test_admin_creates_users_and_business_data_is_isolated(auth_app) -> None:
         user_id = created.json()["id"]
         assert created.json()["alpaca_configured"] is False
 
-        assert admin_client.put(
-            "/api/watchlist",
-            headers=csrf_header(admin_client),
-            json={"symbols": ["AAPL"]},
-        ).status_code == 200
+        assert (
+            admin_client.put(
+                "/api/watchlist",
+                headers=csrf_header(admin_client),
+                json={"symbols": ["AAPL"]},
+            ).status_code
+            == 200
+        )
         strategy_definition = dict(TEMPLATES["sma_cross"])
         strategy_definition["name"] = "管理员私有策略"
         admin_strategy = admin_client.post(

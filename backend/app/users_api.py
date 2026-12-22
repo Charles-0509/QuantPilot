@@ -47,7 +47,9 @@ def list_users(
     db: Session = Depends(get_db),
     _admin: AuthenticatedSession = Depends(require_admin),
 ) -> list[AuthUserRead]:
-    return [user_read(user, db) for user in db.scalars(select(AuthUser).order_by(AuthUser.id)).all()]
+    return [
+        user_read(user, db) for user in db.scalars(select(AuthUser).order_by(AuthUser.id)).all()
+    ]
 
 
 @router.post("", response_model=AuthUserRead, status_code=201)
@@ -93,8 +95,10 @@ async def update_user(
         payload.is_active is False or (payload.role is not None and payload.role != "admin")
     ):
         raise HTTPException(status_code=409, detail="不能停用或降级当前登录的管理员")
-    removes_active_admin = user.role == "admin" and user.is_active and (
-        payload.is_active is False or payload.role == "user"
+    removes_active_admin = (
+        user.role == "admin"
+        and user.is_active
+        and (payload.is_active is False or payload.role == "user")
     )
     if removes_active_admin and active_admin_count(db) <= 1:
         raise HTTPException(status_code=409, detail="系统必须保留至少一个启用的管理员")

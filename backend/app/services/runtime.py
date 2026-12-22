@@ -46,23 +46,51 @@ def build_ibkr(settings, saved):
     revision = saved.revision
     account_id = saved.ibkr_account_id
     expected_mode = saved.trading_mode
+
     def authorized():
         with SessionLocal() as db:
             current = db.get(BrokerSettings, user_id)
-            return bool(current and current.broker == 'ibkr' and current.revision == revision
-                and current.ibkr_account_id == account_id and current.trading_mode == expected_mode
-                and (expected_mode == 'paper' or (current.live_consent_at and current.live_consent_context == live_context(current))))
+            return bool(
+                current
+                and current.broker == "ibkr"
+                and current.revision == revision
+                and current.ibkr_account_id == account_id
+                and current.trading_mode == expected_mode
+                and (
+                    expected_mode == "paper"
+                    or (
+                        current.live_consent_at
+                        and current.live_consent_context == live_context(current)
+                    )
+                )
+            )
+
     def resolve(reference):
         with SessionLocal() as db:
             payloads = db.scalars(select(Signal.payload).where(Signal.user_id == user_id)).all()
-        return next((p['client_order_id'] for p in payloads if p and p.get('client_order_id') == reference), reference)
+        return next(
+            (p["client_order_id"] for p in payloads if p and p.get("client_order_id") == reference),
+            reference,
+        )
+
     def attempted(reference):
         with SessionLocal() as db:
             payloads = db.scalars(select(Signal.payload).where(Signal.user_id == user_id)).all()
-        return any(p and p.get('client_order_id') == reference and p.get('ibkr_submission_started_at') for p in payloads)
-    return IBKRService(settings, gateway_url=saved.ibkr_gateway_url, account_id=account_id,
-        trading_mode=expected_mode, verify_tls=saved.ibkr_verify_tls, authorization_guard=authorized,
-        client_id_resolver=resolve, submission_attempted=attempted)
+        return any(
+            p and p.get("client_order_id") == reference and p.get("ibkr_submission_started_at")
+            for p in payloads
+        )
+
+    return IBKRService(
+        settings,
+        gateway_url=saved.ibkr_gateway_url,
+        account_id=account_id,
+        trading_mode=expected_mode,
+        verify_tls=saved.ibkr_verify_tls,
+        authorization_guard=authorized,
+        client_id_resolver=resolve,
+        submission_attempted=attempted,
+    )
 
 
 def build_alpaca(settings, user_id: int) -> AlpacaService:
@@ -81,17 +109,21 @@ def build_alpaca(settings, user_id: int) -> AlpacaService:
                     updated_at=saved.updated_at,
                 )
             except (CredentialDecryptionError, ValueError):
-                logger.warning("Stored Alpaca credentials for user %s could not be decrypted", user_id)
+                logger.warning(
+                    "Stored Alpaca credentials for user %s could not be decrypted", user_id
+                )
     return alpaca
 
 
 def with_market_data(settings, user_id: int, broker_settings, client):
     """Use the user's Alpaca keys for bars and quotes when trading on IBKR."""
-    if getattr(broker_settings, 'market_data_source', 'alpaca') != 'alpaca':
+    if getattr(broker_settings, "market_data_source", "alpaca") != "alpaca":
         return client
     data = build_alpaca(settings, user_id)
     if not data.configured:
-        logger.warning("Alpaca market data selected but user %s has no Alpaca keys; using IBKR data", user_id)
+        logger.warning(
+            "Alpaca market data selected but user %s has no Alpaca keys; using IBKR data", user_id
+        )
         return client
     return MarketDataRouter(client, data)
 
@@ -107,11 +139,17 @@ class UserRuntimeManager:
     def _build(self, user_id: int) -> UserRuntime:
         with SessionLocal() as db:
             broker_settings = db.get(BrokerSettings, user_id)
-        if broker_settings is not None and broker_settings.broker == 'ibkr':
-            client = with_market_data(self.settings, user_id, broker_settings, build_ibkr(self.settings, broker_settings))
-            return UserRuntime(alpaca=client, engine=TradingEngine(self.settings, client, user_id=user_id))
+        if broker_settings is not None and broker_settings.broker == "ibkr":
+            client = with_market_data(
+                self.settings, user_id, broker_settings, build_ibkr(self.settings, broker_settings)
+            )
+            return UserRuntime(
+                alpaca=client, engine=TradingEngine(self.settings, client, user_id=user_id)
+            )
         alpaca = build_alpaca(self.settings, user_id)
-        return UserRuntime(alpaca=alpaca, engine=TradingEngine(self.settings, alpaca, user_id=user_id))
+        return UserRuntime(
+            alpaca=alpaca, engine=TradingEngine(self.settings, alpaca, user_id=user_id)
+        )
 
     async def ensure(self, user_id: int) -> UserRuntime:
         runtime = self._runtimes.get(user_id)

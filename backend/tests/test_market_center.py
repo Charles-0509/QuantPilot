@@ -10,17 +10,37 @@ from tests.test_auth import auth_app, csrf_header, setup  # noqa: F401
 
 
 def daily(dates, closes, volumes=None):
-    index = pd.DatetimeIndex([pd.Timestamp(day, tz="America/New_York").tz_convert("UTC") for day in dates])
-    frame = pd.DataFrame({"open": closes, "high": [c + 2 for c in closes], "low": [c - 2 for c in closes],
-                          "close": closes, "volume": volumes or [1_000_000.0] * len(closes)}, index=index)
+    index = pd.DatetimeIndex(
+        [pd.Timestamp(day, tz="America/New_York").tz_convert("UTC") for day in dates]
+    )
+    frame = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 2 for c in closes],
+            "low": [c - 2 for c in closes],
+            "close": closes,
+            "volume": volumes or [1_000_000.0] * len(closes),
+        },
+        index=index,
+    )
     frame.attrs["data_feed"] = "sip"
     return frame
 
 
 def test_quote_uses_previous_session_close_even_after_todays_bar_completes():
-    bars = daily(["2026-11-18", "2026-11-19", "2026-11-20"], [100.0, 102.0, 110.0], [10.0, 20.0, 30.0])
-    snapshot = {"latest_trade": {"price": 104.0, "timestamp": "2026-11-20T20:59:00Z"},
-                "daily_bar": {"timestamp": "2026-11-20T05:00:00Z", "open": 101, "high": 112, "low": 96, "volume": 5}}
+    bars = daily(
+        ["2026-11-18", "2026-11-19", "2026-11-20"], [100.0, 102.0, 110.0], [10.0, 20.0, 30.0]
+    )
+    snapshot = {
+        "latest_trade": {"price": 104.0, "timestamp": "2026-11-20T20:59:00Z"},
+        "daily_bar": {
+            "timestamp": "2026-11-20T05:00:00Z",
+            "open": 101,
+            "high": 112,
+            "low": 96,
+            "volume": 5,
+        },
+    }
     quote = summarize("SPY", bars, snapshot)
     assert quote["prev_close"] == 102.0 and quote["change"] == pytest.approx(2.0)
     assert quote["change_pct"] == pytest.approx(2 / 102 * 100)
@@ -31,7 +51,9 @@ def test_quote_uses_previous_session_close_even_after_todays_bar_completes():
 
 def test_premarket_trade_is_labelled_and_compared_with_last_close():
     bars = daily(["2026-11-19", "2026-11-20"], [100.0, 105.0])
-    quote = summarize("SPY", bars, {"latest_trade": {"price": 106.0, "timestamp": "2026-11-23T13:10:00Z"}})
+    quote = summarize(
+        "SPY", bars, {"latest_trade": {"price": 106.0, "timestamp": "2026-11-23T13:10:00Z"}}
+    )
     assert quote["session"] == "pre" and quote["prev_close"] == 105.0 and quote["open"] is None
 
 
@@ -44,7 +66,9 @@ class Broker:
     configured = True
 
     def __init__(self):
-        self.assets = {"AAPL": {"name": "Apple Inc.", "exchange": "AssetExchange.NASDAQ", "tradable": True}}
+        self.assets = {
+            "AAPL": {"name": "Apple Inc.", "exchange": "AssetExchange.NASDAQ", "tradable": True}
+        }
 
     def get_asset(self, symbol):
         if symbol not in self.assets:
@@ -55,7 +79,10 @@ class Broker:
         return {symbol: daily(["2026-11-19", "2026-11-20"], [100.0, 101.0]) for symbol in symbols}
 
     def get_snapshots(self, symbols):
-        return {symbol: {"latest_trade": {"price": 103.0, "timestamp": "2026-11-23T15:00:00Z"}} for symbol in symbols}
+        return {
+            symbol: {"latest_trade": {"price": 103.0, "timestamp": "2026-11-23T15:00:00Z"}}
+            for symbol in symbols
+        }
 
 
 @pytest.fixture
@@ -70,8 +97,12 @@ def market_client(auth_app):  # noqa: F811
             group = db.scalar(select(WatchlistGroup).where(WatchlistGroup.user_id == 1))
             for row in db.scalars(select(WatchlistItem)).all():
                 db.delete(row)
-            db.add_all([WatchlistItem(user_id=1, symbol="SPY", group_id=group.id, position=0),
-                        WatchlistItem(user_id=1, symbol="QQQ", group_id=group.id, position=1)])
+            db.add_all(
+                [
+                    WatchlistItem(user_id=1, symbol="SPY", group_id=group.id, position=0),
+                    WatchlistItem(user_id=1, symbol="QQQ", group_id=group.id, position=1),
+                ]
+            )
             db.commit()
         yield client, sessions, broker
 
@@ -84,16 +115,36 @@ def test_groups_can_be_created_renamed_reordered_and_deleted_without_losing_symb
     first = groups[0]["id"]
     groups = client.post("/api/watchlist/groups", json={"name": "ETF"}, headers=headers).json()
     etf = groups[1]["id"]
-    groups = client.post("/api/watchlist/items", json={"symbol": "aapl", "group_id": etf}, headers=headers).json()
+    groups = client.post(
+        "/api/watchlist/items", json={"symbol": "aapl", "group_id": etf}, headers=headers
+    ).json()
     assert groups[1]["symbols"] == ["AAPL"]
-    assert client.post("/api/watchlist/items", json={"symbol": "AAPL", "group_id": first}, headers=headers).status_code == 409
-    assert client.post("/api/watchlist/items", json={"symbol": "ZZZZ", "group_id": first}, headers=headers).status_code == 422
-    groups = client.patch(f"/api/watchlist/groups/{etf}", json={"name": "科技股", "position": 0}, headers=headers).json()
+    assert (
+        client.post(
+            "/api/watchlist/items", json={"symbol": "AAPL", "group_id": first}, headers=headers
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/watchlist/items", json={"symbol": "ZZZZ", "group_id": first}, headers=headers
+        ).status_code
+        == 422
+    )
+    groups = client.patch(
+        f"/api/watchlist/groups/{etf}", json={"name": "科技股", "position": 0}, headers=headers
+    ).json()
     assert [g["name"] for g in groups] == ["科技股", "自选"]
-    groups = client.patch("/api/watchlist/items/QQQ", json={"group_id": etf, "position": 0}, headers=headers).json()
+    groups = client.patch(
+        "/api/watchlist/items/QQQ", json={"group_id": etf, "position": 0}, headers=headers
+    ).json()
     assert groups[0]["symbols"] == ["QQQ", "AAPL"] and groups[1]["symbols"] == ["SPY"]
     groups = client.delete(f"/api/watchlist/groups/{etf}", headers=headers).json()
-    assert [g["name"] for g in groups] == ["自选"] and groups[0]["symbols"] == ["SPY", "QQQ", "AAPL"]
+    assert [g["name"] for g in groups] == ["自选"] and groups[0]["symbols"] == [
+        "SPY",
+        "QQQ",
+        "AAPL",
+    ]
     assert client.delete(f"/api/watchlist/groups/{first}", headers=headers).status_code == 409
     assert client.get("/api/watchlist").json() == ["AAPL", "QQQ", "SPY"]
 
@@ -103,7 +154,9 @@ def test_deleted_default_symbols_are_not_restored_on_restart(market_client):
     client.delete("/api/watchlist/items/SPY", headers=csrf_header(client))
     with sessions() as db:
         seed_user_defaults(db, 1)
-        assert db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.user_id == 1)).all() == ["QQQ"]
+        assert db.scalars(select(WatchlistItem.symbol).where(WatchlistItem.user_id == 1)).all() == [
+            "QQQ"
+        ]
         assert len(db.scalars(select(WatchlistGroup)).all()) == 1
 
 
@@ -111,11 +164,22 @@ def test_watchlist_and_enabled_strategies_share_the_30_symbol_stream_limit(marke
     client, sessions, broker = market_client
     group = client.get("/api/watchlist/groups").json()[0]["id"]
     with sessions() as db:
-        db.add(Strategy(id="s", owner_user_id=1, name="big", enabled=True,
-                        definition={"symbols": [f"S{index}" for index in range(28)]}))
+        db.add(
+            Strategy(
+                id="s",
+                owner_user_id=1,
+                name="big",
+                enabled=True,
+                definition={"symbols": [f"S{index}" for index in range(28)]},
+            )
+        )
         db.commit()
     broker.assets["MSFT"] = {"name": "Microsoft", "tradable": True}
-    response = client.post("/api/watchlist/items", json={"symbol": "MSFT", "group_id": group}, headers=csrf_header(client))
+    response = client.post(
+        "/api/watchlist/items",
+        json={"symbol": "MSFT", "group_id": group},
+        headers=csrf_header(client),
+    )
     assert response.status_code == 409 and "30" in response.json()["detail"]
 
 
@@ -125,8 +189,16 @@ def test_other_users_groups_are_not_reachable(market_client):
         db.add(WatchlistGroup(id=99, user_id=2, name="别人的", position=0))
         db.commit()
     headers = csrf_header(client)
-    assert client.patch("/api/watchlist/groups/99", json={"name": "x"}, headers=headers).status_code == 404
-    assert client.post("/api/watchlist/items", json={"symbol": "AAPL", "group_id": 99}, headers=headers).status_code == 404
+    assert (
+        client.patch("/api/watchlist/groups/99", json={"name": "x"}, headers=headers).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/watchlist/items", json={"symbol": "AAPL", "group_id": 99}, headers=headers
+        ).status_code
+        == 404
+    )
 
 
 def test_quotes_and_detail_endpoints(market_client):
@@ -134,7 +206,13 @@ def test_quotes_and_detail_endpoints(market_client):
     response = client.get("/api/market/watch-quotes?symbols=SPY,AAPL")
     assert response.status_code == 200, response.text
     quotes = response.json()["quotes"]
-    assert [q["symbol"] for q in quotes] == ["SPY", "AAPL"] and quotes[0]["change"] == pytest.approx(2.0)
+    assert [q["symbol"] for q in quotes] == ["SPY", "AAPL"] and quotes[0][
+        "change"
+    ] == pytest.approx(2.0)
     detail = client.get("/api/market/detail?symbol=AAPL").json()
-    assert detail["name"] == "Apple Inc." and detail["exchange"] == "NASDAQ" and detail["price"] == 103.0
+    assert (
+        detail["name"] == "Apple Inc."
+        and detail["exchange"] == "NASDAQ"
+        and detail["price"] == 103.0
+    )
     assert client.get("/api/market/watch-quotes?symbols=SPY;DROP").status_code == 422

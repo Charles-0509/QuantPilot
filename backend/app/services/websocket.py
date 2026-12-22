@@ -31,6 +31,7 @@ class WebSocketManager:
                 for websocket, connection_user_id in self.connections.items()
                 if connection_user_id == user_id
             ]
+
         async def send(websocket: WebSocket) -> WebSocket | None:
             try:
                 await asyncio.wait_for(

@@ -29,8 +29,9 @@ class RiskDecision:
 
 
 class RiskManager:
-    def check_session_limits(self, account: dict[str, Any], settings: RiskSettings,
-                             state: EngineState) -> RiskDecision:
+    def check_session_limits(
+        self, account: dict[str, Any], settings: RiskSettings, state: EngineState
+    ) -> RiskDecision:
         equity = as_float(account.get("equity"))
         if not math.isfinite(equity) or equity <= 0 or account.get("trading_blocked"):
             return RiskDecision(False, "账户净值无效或账户禁止交易")
@@ -67,7 +68,9 @@ class RiskManager:
         session_date = observed_at.astimezone(ET).date().isoformat()
         if state.session_date != session_date:
             previous_close = as_float(account.get("last_equity"))
-            day_start = previous_close if math.isfinite(previous_close) and previous_close > 0 else equity
+            day_start = (
+                previous_close if math.isfinite(previous_close) and previous_close > 0 else equity
+            )
             state.session_date = session_date
             state.day_start_equity = day_start
             state.daily_high_equity = max(day_start, equity)
@@ -108,7 +111,9 @@ class RiskManager:
         timestamp = bar_timestamp
         if timestamp.tzinfo is None:
             timestamp = timestamp.replace(tzinfo=UTC)
-        if data_fresh is False or (data_fresh is None and (now - timestamp).total_seconds() > max_data_age_seconds):
+        if data_fresh is False or (
+            data_fresh is None and (now - timestamp).total_seconds() > max_data_age_seconds
+        ):
             return RiskDecision(False, "行情数据已过期，拒绝下单")
 
         equity = as_float(account.get("equity"))
@@ -187,11 +192,21 @@ class RiskManager:
             client_order_id = str(order.get("client_order_id") or "")
             # Entries add exposure: long buys, plus QuantPilot short-sale entries.
             # Buys that cover a short (bracket legs, qp-c- exits) reduce it instead.
-            short_entry = "sell" in side and (bool(order.get("_entry")) or client_order_id.startswith("qp-x-"))
-            cover = "buy" in side and (client_order_id.startswith("qp-c-") or bool(order.get("parent_order_id")))
+            short_entry = "sell" in side and (
+                bool(order.get("_entry")) or client_order_id.startswith("qp-x-")
+            )
+            cover = "buy" in side and (
+                client_order_id.startswith("qp-c-") or bool(order.get("parent_order_id"))
+            )
             if ("buy" not in side and not short_entry) or cover:
                 continue
-            if not order.get("_cycle_entry") and status in {"filled", "canceled", "cancelled", "expired", "rejected"}:
+            if not order.get("_cycle_entry") and status in {
+                "filled",
+                "canceled",
+                "cancelled",
+                "expired",
+                "rejected",
+            }:
                 continue
             symbol = str(order.get("symbol", "")).upper()
             if not symbol:

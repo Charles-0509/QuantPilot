@@ -16,8 +16,10 @@ depends_on = None
 def upgrade() -> None:
     columns = {c["name"] for c in sa.inspect(op.get_bind()).get_columns("broker_settings")}
     if "market_data_source" not in columns:
-        op.add_column("broker_settings", sa.Column("market_data_source", sa.String(16), nullable=False,
-                                                   server_default="alpaca"))
+        op.add_column(
+            "broker_settings",
+            sa.Column("market_data_source", sa.String(16), nullable=False, server_default="alpaca"),
+        )
 
 
 def downgrade() -> None:

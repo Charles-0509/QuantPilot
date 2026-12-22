@@ -31,9 +31,7 @@ def upgrade() -> None:
         sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
         sa.ForeignKeyConstraint(["user_id"], ["auth_users.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "user_id", "symbol", name="uq_execution_incident_user_symbol"
-        ),
+        sa.UniqueConstraint("user_id", "symbol", name="uq_execution_incident_user_symbol"),
     )
     op.create_index(
         "ix_execution_incidents_user_id",

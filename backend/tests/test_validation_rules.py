@@ -7,9 +7,7 @@ from app.validation_rules import SYMBOLS, validation_definitions
 
 
 def test_eight_bounded_rules_trigger_in_short_window():
-    definitions = validation_definitions(
-        "test-run", datetime.now(UTC) + timedelta(minutes=45)
-    )
+    definitions = validation_definitions("test-run", datetime.now(UTC) + timedelta(minutes=45))
     assert [d["symbols"][0] for d in definitions] == SYMBOLS
     frame = pd.DataFrame(
         {

@@ -63,17 +63,34 @@ async def set_market_data_source(
         if current is None:
             current = BrokerSettings(user_id=user_id)
             db.add(current)
-        if payload.source == 'alpaca' and current.broker == 'ibkr' and not build_alpaca(runtime.alpaca.settings, user_id).configured:
-            raise HTTPException(status_code=422, detail='请先在设置页填写 Alpaca 密钥（免费账户即可），才能使用 Alpaca 行情')
+        if (
+            payload.source == "alpaca"
+            and current.broker == "ibkr"
+            and not build_alpaca(runtime.alpaca.settings, user_id).configured
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="请先在设置页填写 Alpaca 密钥（免费账户即可），才能使用 Alpaca 行情",
+            )
         current.market_data_source = payload.source
-        db.add(EventLog(user_id=user_id, category='broker', level='info',
-                        message=f"行情来源改为 {'Alpaca 免费行情' if payload.source == 'alpaca' else 'IBKR 行情'}",
-                        details={'source': payload.source}))
+        db.add(
+            EventLog(
+                user_id=user_id,
+                category="broker",
+                level="info",
+                message=f"行情来源改为 {'Alpaca 免费行情' if payload.source == 'alpaca' else 'IBKR 行情'}",
+                details={"source": payload.source},
+            )
+        )
         db.commit()
         db.refresh(current)
-        if current.broker == 'ibkr':
-            client = with_market_data(runtime.alpaca.settings, user_id, current,
-                                      build_ibkr(runtime.alpaca.settings, current))
+        if current.broker == "ibkr":
+            client = with_market_data(
+                runtime.alpaca.settings,
+                user_id,
+                current,
+                build_ibkr(runtime.alpaca.settings, current),
+            )
             await runtime.replace_broker(client)
     return {**market_data_info(runtime.alpaca), "configured_source": current.market_data_source}
 
@@ -195,20 +212,27 @@ async def change_broker(
                 status_code=409, detail="此网关或账户已由其他用户使用，请使用独立IBKR网关和账户"
             )
     try:
-        async with _configuration_lock, runtime.engine.connection_reconfiguration(
-            "券商/账户配置已更新，请核对后手动启动引擎"
+        async with (
+            _configuration_lock,
+            runtime.engine.connection_reconfiguration("券商/账户配置已更新，请核对后手动启动引擎"),
         ):
             db.expire_all()
             current = db.get(BrokerSettings, user_id)
             if (current.revision if current else 0) != revision:
                 raise HTTPException(status_code=409, detail="连接配置已变化，请重新确认")
             if values["broker"] == "ibkr" and values["ibkr_account_id"]:
-                if db.scalar(select(BrokerSettings.user_id).where(
-                    BrokerSettings.user_id != user_id, BrokerSettings.broker == 'ibkr',
-                    (BrokerSettings.ibkr_gateway_url == values['ibkr_gateway_url']) |
-                    (BrokerSettings.ibkr_account_id == values['ibkr_account_id']),
-                )) is not None:
-                    raise HTTPException(status_code=409, detail='此网关或账户已由其他用户使用')
+                if (
+                    db.scalar(
+                        select(BrokerSettings.user_id).where(
+                            BrokerSettings.user_id != user_id,
+                            BrokerSettings.broker == "ibkr",
+                            (BrokerSettings.ibkr_gateway_url == values["ibkr_gateway_url"])
+                            | (BrokerSettings.ibkr_account_id == values["ibkr_account_id"]),
+                        )
+                    )
+                    is not None
+                ):
+                    raise HTTPException(status_code=409, detail="此网关或账户已由其他用户使用")
                 probe = IBKRService(
                     runtime.alpaca.settings,
                     gateway_url=values["ibkr_gateway_url"],
@@ -262,8 +286,12 @@ async def change_broker(
             db.commit()
             db.refresh(current)
             if values["broker"] == "ibkr":
-                client = with_market_data(runtime.alpaca.settings, user_id, current,
-                                          build_ibkr(runtime.alpaca.settings, current))
+                client = with_market_data(
+                    runtime.alpaca.settings,
+                    user_id,
+                    current,
+                    build_ibkr(runtime.alpaca.settings, current),
+                )
             else:
                 # Current config already points to Alpaca; the factory loads only this user's keys.
                 client = UserRuntimeManager(runtime.alpaca.settings)._build(user_id).alpaca
@@ -276,5 +304,7 @@ async def change_broker(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except IntegrityError as exc:
         db.rollback()
-        raise HTTPException(status_code=409, detail='此IBKR网关或账户已被使用，请刷新后使用独立连接') from exc
+        raise HTTPException(
+            status_code=409, detail="此IBKR网关或账户已被使用，请刷新后使用独立连接"
+        ) from exc
     return broker_config(db=db, user_id=user_id)

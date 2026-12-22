@@ -458,7 +458,7 @@ export type PerformanceTrade = {
   side?: 'long' | 'short'
 }
 
-export type StrategyPerformance = {
+export type StrategyPerformanceSummary = {
   strategy_id: string
   name: string
   enabled: boolean
@@ -470,21 +470,28 @@ export type StrategyPerformance = {
   wins: number
   losses: number
   win_rate: number | null
-  avg_win: number | null
-  avg_loss: number | null
   profit_factor: number | null
   max_drawdown: number
   realized_max_drawdown?: number
   mtm_max_drawdown_pct?: number | null
+  valuation_complete?: boolean
+  open_lot_count: number
+}
+
+export type StrategyPerformanceDetail = StrategyPerformanceSummary & {
+  avg_win: number | null
+  avg_loss: number | null
   capital_base?: number | null
   mtm_curve?: Array<{ date: string; equity: number; realized: number; unrealized: number; complete: boolean }>
-  valuation_complete?: boolean
   valuation_missing?: string[]
   fees?: number
   avg_holding_minutes: number | null
   exit_breakdown: Record<string, { count: number; pnl: number }>
-  curve: Array<{ time: string; pnl: number }>
   trade_list: PerformanceTrade[]
+  total_trades?: number
+  page?: number
+  page_size?: number
+  total_pages?: number
   open_lots: Array<{ symbol: string; qty: number; side?: 'long' | 'short'; entry_price: number; entry_time: string; current_price: number | null; unrealized_pnl: number | null }>
   ownership_cleared_qty: number
   unmatched_sell_qty: number
@@ -492,6 +499,8 @@ export type StrategyPerformance = {
   diagnosis: string[]
   first_trade_at: string | null
 }
+
+export type StrategyPerformance = StrategyPerformanceDetail
 
 export type StrategyDraft = {
   definition: RuleDefinition

@@ -10,9 +10,11 @@ import {
 } from 'recharts'
 import { formatShanghaiDate } from '../time'
 
+const EMPTY_BENCHMARK: Array<{ timestamp: string; equity: number }> = []
+
 export default function EquityChart({
   equity,
-  benchmark = [],
+  benchmark = EMPTY_BENCHMARK,
   benchmarkLabel = '基准',
 }: {
   equity: Array<{ timestamp: string; equity: number }>

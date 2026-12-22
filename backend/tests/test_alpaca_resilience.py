@@ -1292,3 +1292,469 @@ async def test_stream_callbacks_are_dispatched_to_fastapi_main_loop(
     assert all(loop is main_loop for loop, _thread in callback_contexts)
     assert all(thread == main_thread for _loop, thread in callback_contexts)
     service.stop_streams()
+
+
+def test_slow_recent_bars_and_calendar_do_not_block_quotes_account_or_liquidation(
+    tmp_path: Path,
+) -> None:
+    et = ZoneInfo("America/New_York")
+    index = pd.DatetimeIndex(
+        [
+            "2026-07-14 09:30:00-04:00",
+            "2026-07-14 15:30:00-04:00",
+        ]
+    ).tz_convert("UTC")
+    frame = pd.DataFrame(
+        {
+            "open": [100.0, 104.0],
+            "high": [103.0, 106.0],
+            "low": [99.0, 103.0],
+            "close": [102.0, 105.0],
+            "volume": [100.0, 300.0],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = frame
+
+    bars_entered = threading.Event()
+    release_bars = threading.Event()
+    calendar_entered = threading.Event()
+    release_calendar = threading.Event()
+
+    class FakeHistorical:
+        def get_stock_bars(self, _request):
+            bars_entered.set()
+            assert release_bars.wait(timeout=2.0), "bars fetch was never released"
+            return Response()
+
+        def get_stock_latest_quote(self, _request):
+            return {"SPY": {"ask_price": 105.0}}
+
+    class FakeTrading:
+        def get_calendar(self, filters):
+            calendar_entered.set()
+            assert release_calendar.wait(timeout=2.0), "calendar lookup was never released"
+            return [
+                SimpleNamespace(
+                    date=datetime(2026, 7, 14).date(),
+                    close=datetime(2026, 7, 14, 16, 0, tzinfo=et),
+                )
+            ]
+
+        def get_account(self):
+            return {"status": "ACTIVE"}
+
+        def close_all_positions(self, *, cancel_orders: bool):
+            assert cancel_orders is True
+            return [{"symbol": "SPY", "status": 200}]
+
+    service = attached_service(tmp_path, FakeTrading(), FakeHistorical())
+    bars_result: list[dict[str, pd.DataFrame]] = []
+    bars_errors: list[BaseException] = []
+
+    def fetch_bars() -> None:
+        try:
+            bars_result.append(service.recent_bars(["SPY"], "1Day", bars=2))
+        except BaseException as exc:
+            bars_errors.append(exc)
+
+    bars_thread = threading.Thread(target=fetch_bars)
+    bars_thread.start()
+    try:
+        assert bars_entered.wait(timeout=1.0)
+        # While recent_bars is blocked in get_stock_bars, quotes, account, and
+        # emergency liquidation must all complete without waiting.
+        assert service.get_latest_quotes(["SPY"])["SPY"]["ask_price"] == 105.0
+        assert service.get_account()["status"] == "ACTIVE"
+        assert service.close_all_positions()[0]["symbol"] == "SPY"
+
+        release_bars.set()
+        assert calendar_entered.wait(timeout=1.0)
+        # While recent_bars is blocked in _ensure_calendar_closes, concurrent
+        # data and trading operations must still complete without waiting.
+        assert service.get_latest_quotes(["SPY"])["SPY"]["ask_price"] == 105.0
+        assert service.get_account_fresh()["status"] == "ACTIVE"
+        assert service.close_all_positions()[0]["symbol"] == "SPY"
+    finally:
+        release_bars.set()
+        release_calendar.set()
+        bars_thread.join(timeout=2.0)
+
+    assert not bars_errors
+    assert len(bars_result) == 1
+    assert len(bars_result[0]["SPY"]) == 1
+
+
+def test_emergency_liquidation_runs_while_order_recovery_is_sleeping(
+    tmp_path: Path,
+) -> None:
+    recovery_sleeping = threading.Event()
+    release_sleep = threading.Event()
+    submit_errors: list[BaseException] = []
+
+    def blocking_sleep(_delay: float) -> None:
+        recovery_sleeping.set()
+        assert release_sleep.wait(timeout=2.0), "recovery sleep was never released"
+
+    class FakeTrading:
+        def submit_order(self, *, order_data):
+            raise requests.exceptions.ReadTimeout("submit response lost")
+
+        def get_order_by_client_id(self, _client_id: str):
+            raise api_error(404)
+
+        def close_all_positions(self, *, cancel_orders: bool):
+            assert cancel_orders is True
+            return [{"symbol": "SPY", "status": 200}]
+
+    service = AlpacaService(
+        local_settings(tmp_path, alpaca_retry_attempts=2, alpaca_retry_base_seconds=0.5),
+        use_env=False,
+        sleep=blocking_sleep,
+        jitter=lambda _low, high: high,
+    )
+    service.configured = True
+    service.trading = FakeTrading()
+    service.historical = object()
+
+    def submit_worker() -> None:
+        try:
+            service.submit_exit_order("SPY", 1, "qp-slow-recovery")
+        except BaseException as exc:
+            submit_errors.append(exc)
+
+    thread = threading.Thread(target=submit_worker)
+    thread.start()
+    try:
+        assert recovery_sleeping.wait(timeout=1.0)
+        liquidated = service.close_all_positions()
+        assert liquidated == [{"symbol": "SPY", "status": 200}]
+    finally:
+        release_sleep.set()
+        thread.join(timeout=2.0)
+
+    assert len(submit_errors) == 1
+    assert isinstance(submit_errors[0], AlpacaAmbiguousOrderError)
+
+
+def test_refresh_session_only_closes_calling_thread_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    thread_a_inflight = threading.Event()
+    release_thread_a = threading.Event()
+    used_sessions: dict[str, list[requests.Session]] = {"a": [], "b": []}
+    closed_sessions: list[requests.Session] = []
+    closed_lock = threading.Lock()
+    original_close = requests.Session.close
+
+    def fake_request(self, _method, url, **_kwargs):
+        if "thread-a" in url:
+            used_sessions["a"].append(self)
+            thread_a_inflight.set()
+            assert release_thread_a.wait(timeout=2.0)
+            with closed_lock:
+                assert self not in closed_sessions
+        else:
+            used_sessions["b"].append(self)
+        return requests.Response()
+
+    def tracking_close(self):
+        with closed_lock:
+            closed_sessions.append(self)
+        return original_close(self)
+
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+    monkeypatch.setattr(requests.Session, "close", tracking_close)
+
+    timeout_session = _TimeoutSession(5.0, 6.0)
+    trading = SimpleNamespace(_session=timeout_session)
+    service = attached_service(tmp_path, trading)
+
+    errors: list[BaseException] = []
+
+    def worker_a() -> None:
+        try:
+            trading._session.request("GET", "https://example.test/thread-a")
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread_a = threading.Thread(target=worker_a)
+    thread_a.start()
+    try:
+        assert thread_a_inflight.wait(timeout=1.0)
+        # Thread B uses its own session and refreshes it while Thread A is in flight.
+        trading._session.request("GET", "https://example.test/thread-b-1")
+        service._refresh_session("trading")
+        trading._session.request("GET", "https://example.test/thread-b-2")
+
+        assert trading._session is timeout_session
+        assert len(used_sessions["a"]) == 1
+        assert len(used_sessions["b"]) == 2
+        assert used_sessions["b"][0] is not used_sessions["a"][0]
+        assert used_sessions["b"][1] is not used_sessions["b"][0]
+        with closed_lock:
+            assert used_sessions["b"][0] in closed_sessions
+            assert used_sessions["a"][0] not in closed_sessions
+    finally:
+        release_thread_a.set()
+        thread_a.join(timeout=2.0)
+
+    assert not errors
+    timeout_session.close()
+
+
+def test_invalidate_trading_cache_prevents_stale_inflight_read_from_repopulating_cache(
+    tmp_path: Path,
+) -> None:
+    read_started = threading.Event()
+    release_read = threading.Event()
+
+    class FakeTrading:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def get_account(self):
+            self.calls += 1
+            if self.calls == 1:
+                read_started.set()
+                assert release_read.wait(timeout=2.0)
+                return {"status": "STALE", "equity": "100"}
+            return {"status": "FRESH", "equity": "200"}
+
+    fake = FakeTrading()
+    service = attached_service(tmp_path, fake)
+    first_result: list[dict] = []
+
+    thread = threading.Thread(target=lambda: first_result.append(service.get_account()))
+    thread.start()
+    try:
+        assert read_started.wait(timeout=1.0)
+        service._invalidate_trading_cache()
+    finally:
+        release_read.set()
+        thread.join(timeout=2.0)
+
+    assert first_result == [{"status": "STALE", "equity": "100"}]
+    # Cache must NOT have been repopulated by the pre-invalidation read.
+    second = service.get_account()
+    assert second == {"status": "FRESH", "equity": "200"}
+    assert fake.calls == 2
+
+
+def test_clear_configuration_prevents_stale_inflight_read_from_populating_cache(
+    tmp_path: Path,
+) -> None:
+    read_started = threading.Event()
+    release_read = threading.Event()
+
+    class FakeTrading:
+        def get_account(self):
+            read_started.set()
+            assert release_read.wait(timeout=2.0)
+            return {"status": "OLD_CONFIG"}
+
+    service = attached_service(tmp_path, FakeTrading())
+    results: list[dict] = []
+
+    thread = threading.Thread(target=lambda: results.append(service.get_account()))
+    thread.start()
+    try:
+        assert read_started.wait(timeout=1.0)
+        service.clear_configuration()
+    finally:
+        release_read.set()
+        thread.join(timeout=2.0)
+
+    assert results == [{"status": "OLD_CONFIG"}]
+    assert service._trading_cache == {}
+
+
+def test_concurrent_recent_bars_coalesces_same_key_and_parallelizes_distinct_keys(
+    tmp_path: Path,
+) -> None:
+    index = pd.DatetimeIndex(
+        [
+            "2026-07-14 09:30:00-04:00",
+            "2026-07-14 15:30:00-04:00",
+        ]
+    ).tz_convert("UTC")
+    frame = pd.DataFrame(
+        {
+            "open": [100.0, 104.0],
+            "high": [103.0, 106.0],
+            "low": [99.0, 103.0],
+            "close": [102.0, 105.0],
+            "volume": [100.0, 300.0],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = frame
+
+    spy_started = threading.Event()
+    qqq_started = threading.Event()
+
+    class FakeHistorical:
+        def __init__(self) -> None:
+            self.calls_lock = threading.Lock()
+            self.calls: dict[tuple[str, ...], int] = {}
+
+        def get_stock_bars(self, request):
+            symbols = tuple(request.symbol_or_symbols)
+            with self.calls_lock:
+                self.calls[symbols] = self.calls.get(symbols, 0) + 1
+            if symbols == ("SPY",):
+                spy_started.set()
+                # Proves QQQ runs concurrently with SPY rather than serializing.
+                assert qqq_started.wait(timeout=2.0)
+            elif symbols == ("QQQ",):
+                qqq_started.set()
+                assert spy_started.wait(timeout=2.0)
+            return Response()
+
+    historical = FakeHistorical()
+    service = attached_service(tmp_path, object(), historical)
+    barrier = threading.Barrier(4)
+    spy_results: list[dict[str, pd.DataFrame]] = []
+    qqq_results: list[dict[str, pd.DataFrame]] = []
+    errors: list[BaseException] = []
+
+    def worker(symbol: str, out: list[dict[str, pd.DataFrame]]) -> None:
+        try:
+            barrier.wait(timeout=2.0)
+            out.append(service.recent_bars([symbol], "15Min", bars=2))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=worker, args=("SPY", spy_results)),
+        threading.Thread(target=worker, args=("SPY", spy_results)),
+        threading.Thread(target=worker, args=("SPY", spy_results)),
+        threading.Thread(target=worker, args=("QQQ", qqq_results)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=3.0)
+
+    assert not errors
+    assert len(spy_results) == 3
+    assert len(qqq_results) == 1
+    assert historical.calls == {("SPY",): 1, ("QQQ",): 1}
+
+
+def test_concurrency_micro_benchmark_five_operations_complete_in_parallel(
+    tmp_path: Path,
+) -> None:
+    et = ZoneInfo("America/New_York")
+    index = pd.DatetimeIndex(
+        [
+            "2026-07-14 09:30:00-04:00",
+            "2026-07-14 15:30:00-04:00",
+        ]
+    ).tz_convert("UTC")
+    frame = pd.DataFrame(
+        {
+            "open": [100.0, 104.0],
+            "high": [103.0, 106.0],
+            "low": [99.0, 103.0],
+            "close": [102.0, 105.0],
+            "volume": [100.0, 300.0],
+        },
+        index=index,
+    )
+
+    class Response:
+        df = frame
+
+    class FakeHistorical:
+        def get_stock_bars(self, _request):
+            time.sleep(0.20)
+            return Response()
+
+        def get_stock_latest_quote(self, _request):
+            time.sleep(0.05)
+            return {"SPY": {"ask_price": 100.0}}
+
+    class FakeTrading:
+        def __init__(self) -> None:
+            self.order_calls = 0
+
+        def get_calendar(self, filters):
+            return [
+                SimpleNamespace(
+                    date=datetime(2026, 7, 14).date(),
+                    close=datetime(2026, 7, 14, 16, 0, tzinfo=et),
+                )
+            ]
+
+        def get_orders(self, *, filter):
+            self.order_calls += 1
+            if self.order_calls == 1:
+                time.sleep(0.05)
+                raise requests.exceptions.ConnectionError("transient")
+            time.sleep(0.05)
+            return []
+
+        def get_account(self):
+            time.sleep(0.05)
+            return {"status": "ACTIVE"}
+
+        def get_all_positions(self):
+            time.sleep(0.05)
+            return []
+
+    service = AlpacaService(
+        local_settings(
+            tmp_path,
+            alpaca_retry_attempts=2,
+            alpaca_retry_base_seconds=0.10,
+            alpaca_retry_max_seconds=0.10,
+        ),
+        use_env=False,
+        sleep=time.sleep,
+        jitter=lambda _low, high: high,
+    )
+    service.configured = True
+    service.trading = FakeTrading()
+    service.historical = FakeHistorical()
+
+    barrier = threading.Barrier(5)
+    errors: list[BaseException] = []
+    timings: dict[str, float] = {}
+
+    def run_op(name: str, fn) -> None:
+        try:
+            barrier.wait(timeout=2.0)
+            t0 = time.perf_counter()
+            fn()
+            timings[name] = time.perf_counter() - t0
+        except BaseException as exc:
+            errors.append(exc)
+
+    ops = [
+        ("daily_bars", lambda: service.recent_bars(["SPY"], "1Day", bars=2)),
+        ("retrying_orders", lambda: service.get_orders("all")),
+        ("account", lambda: service.get_account()),
+        ("positions", lambda: service.get_positions()),
+        ("quotes", lambda: service.get_latest_quotes(["SPY"])),
+    ]
+    threads = [threading.Thread(target=run_op, args=op) for op in ops]
+    t_start = time.perf_counter()
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=3.0)
+    elapsed = time.perf_counter() - t_start
+
+    assert not errors
+    assert len(timings) == 5
+    # Sum of durations is 550ms; parallel completion stays near 200ms.
+    assert elapsed < 0.35
+    assert timings["account"] < 0.15
+    assert timings["positions"] < 0.15
+    assert timings["quotes"] < 0.15
+

@@ -11,6 +11,7 @@ import random
 import ssl
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as datetime_time, timedelta, timezone
@@ -91,10 +92,52 @@ class _TimeoutSession(requests.Session):
     def __init__(self, connect_timeout: float, read_timeout: float):
         super().__init__()
         self._default_timeout = (connect_timeout, read_timeout)
+        self._local = threading.local()
+        self._sessions_lock = threading.Lock()
+        self._sessions: weakref.WeakSet[requests.Session] = weakref.WeakSet()
+
+    def _thread_session(self) -> requests.Session:
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = requests.Session()
+            self._local.session = session
+            with self._sessions_lock:
+                self._sessions.add(session)
+        return session
 
     def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         kwargs.setdefault("timeout", self._default_timeout)
-        return super().request(method, url, **kwargs)
+        return self._thread_session().request(method, url, **kwargs)
+
+    def refresh_current_thread(self) -> None:
+        old_session = getattr(self._local, "session", None)
+        self._local.session = None
+        if old_session is not None:
+            with self._sessions_lock:
+                self._sessions.discard(old_session)
+            try:
+                old_session.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        self._local.session = None
+        with self._sessions_lock:
+            sessions = list(self._sessions)
+            self._sessions.clear()
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:
+                pass
+        super().close()
+
+
+@dataclass(slots=True)
+class _InFlightCall:
+    event: threading.Event = field(default_factory=threading.Event)
+    value: Any = None
+    error: BaseException | None = None
 
 
 @dataclass(slots=True)
@@ -336,21 +379,26 @@ class AlpacaService:
         self._stream_symbols: tuple[str, ...] = ()
         self._stream_generation = 0
         self._stream_lock = threading.RLock()
-        self._trading_lock = threading.RLock()
-        self._data_lock = threading.RLock()
+        self._state_lock = threading.Lock()
+        self._config_generation = 0
+        self._trading_cache_version = 0
         self._health_lock = threading.Lock()
         self._operation_failures: dict[str, dict[str, dict[str, Any]]] = {
             "trading": {},
             "data": {},
         }
         self._trading_cache: dict[str, tuple[float, Any]] = {}
+        self._trading_inflight: dict[str, _InFlightCall] = {}
         self._recent_bars_cache: dict[
             tuple[tuple[str, ...], str, int], tuple[float, dict[str, pd.DataFrame]]
         ] = {}
+        self._recent_bars_inflight: dict[
+            tuple[tuple[str, ...], str, int], _InFlightCall
+        ] = {}
         self._calendar_closes: dict[date, datetime] = {}
         self._calendar_coverage: list[tuple[date, date]] = []
+        self._calendar_inflight: dict[tuple[date, date], _InFlightCall] = {}
         self._bars_cache: OrderedDict[tuple[Any, ...], tuple[float, dict[str, pd.DataFrame]]] = OrderedDict()
-        self._bars_cache_lock = threading.Lock()
         self._trading_circuit = _CircuitBreaker(
             "Trading API",
             settings.alpaca_circuit_failure_threshold,
@@ -418,33 +466,43 @@ class AlpacaService:
             except Exception:
                 pass
 
-    def _prepare_clients(self) -> None:
-        if self.trading is not None:
+    def _prepare_clients(
+        self,
+        trading: Any | None = None,
+        historical: Any | None = None,
+        option_data: Any | None = None,
+    ) -> None:
+        trading_client = self.trading if trading is None else trading
+        historical_client = self.historical if historical is None else historical
+        option_client = getattr(self, "option_data", None) if option_data is None else option_data
+        if trading_client is not None:
             self._install_session(
-                self.trading,
+                trading_client,
                 self.settings.alpaca_connect_timeout_seconds,
                 self.settings.alpaca_trading_read_timeout_seconds,
             )
-        if self.historical is not None:
+        if historical_client is not None:
             self._install_session(
-                self.historical,
+                historical_client,
                 self.settings.alpaca_connect_timeout_seconds,
                 self.settings.alpaca_data_read_timeout_seconds,
             )
-        if getattr(self, "option_data", None) is not None:
+        if option_client is not None:
             self._install_session(
-                self.option_data,
+                option_client,
                 self.settings.alpaca_connect_timeout_seconds,
                 self.settings.alpaca_data_read_timeout_seconds,
             )
 
-    def _clear_caches(self) -> None:
+    def _clear_caches_locked(self) -> None:
         self._trading_cache.clear()
+        self._trading_inflight.clear()
         self._recent_bars_cache.clear()
+        self._recent_bars_inflight.clear()
         self._calendar_closes.clear()
         self._calendar_coverage.clear()
-        with self._bars_cache_lock:
-            self._bars_cache.clear()
+        self._calendar_inflight.clear()
+        self._bars_cache.clear()
 
     def _clear_operation_health(self) -> None:
         with self._health_lock:
@@ -490,38 +548,46 @@ class AlpacaService:
         if feed.lower() != "iex":
             raise ValueError("当前版本仅支持 IEX 免费行情")
         self.stop_streams()
-        # When both channels are needed, always acquire data before trading.
-        # recent_bars follows the same order while enriching bars with Alpaca's
-        # official early-close calendar, avoiding lock inversion on reconfigure.
-        with self._data_lock, self._trading_lock:
+        cleaned_key = api_key_id.strip()
+        cleaned_secret = api_secret_key.strip()
+        cleaned_source = source if source in {"web", "env"} else "none"
+        configured = self._credentials_valid(cleaned_key, cleaned_secret)
+        new_historical: StockHistoricalDataClient | None = None
+        new_option_data: OptionHistoricalDataClient | None = None
+        new_trading: TradingClient | None = None
+        if configured:
+            new_historical = StockHistoricalDataClient(cleaned_key, cleaned_secret)
+            new_option_data = OptionHistoricalDataClient(cleaned_key, cleaned_secret)
+            new_trading = TradingClient(cleaned_key, cleaned_secret, paper=True)
+            self._prepare_clients(new_trading, new_historical, new_option_data)
+        with self._state_lock:
             old_trading = self.trading
             old_historical = self.historical
-            self.api_key_id = api_key_id.strip()
-            self.api_secret_key = api_secret_key.strip()
-            self.feed = "iex"
-            self.source = source if source in {"web", "env"} else "none"
-            self.configuration_updated_at = updated_at
-            self.configured = self._credentials_valid(self.api_key_id, self.api_secret_key)
-            self.historical = None
-            self.trading = None
-            self._clear_caches()
-            self._reset_health()
             old_option_data = self.option_data
-            self.option_data = None
-            if self.configured:
-                self.historical = StockHistoricalDataClient(self.api_key_id, self.api_secret_key)
-                self.option_data = OptionHistoricalDataClient(self.api_key_id, self.api_secret_key)
-                self.trading = TradingClient(self.api_key_id, self.api_secret_key, paper=True)
-                self._prepare_clients()
-            self._close_client(old_trading)
-            self._close_client(old_historical)
-            self._close_client(old_option_data)
+            self.api_key_id = cleaned_key
+            self.api_secret_key = cleaned_secret
+            self.feed = "iex"
+            self.source = cleaned_source
+            self.configuration_updated_at = updated_at
+            self.configured = configured
+            self.historical = new_historical
+            self.option_data = new_option_data
+            self.trading = new_trading
+            self._sip_history_available = None
+            self._config_generation += 1
+            self._trading_cache_version += 1
+            self._clear_caches_locked()
+            self._reset_health()
+        self._close_client(old_trading)
+        self._close_client(old_historical)
+        self._close_client(old_option_data)
 
     def clear_configuration(self) -> None:
         self.stop_streams()
-        with self._data_lock, self._trading_lock:
+        with self._state_lock:
             old_trading = self.trading
             old_historical = self.historical
+            old_option_data = self.option_data
             self.api_key_id = ""
             self.api_secret_key = ""
             self.feed = "iex"
@@ -530,12 +596,15 @@ class AlpacaService:
             self.configured = False
             self.historical = None
             self.trading = None
-            old_option_data, self.option_data = self.option_data, None
-            self._clear_caches()
+            self.option_data = None
+            self._sip_history_available = None
+            self._config_generation += 1
+            self._trading_cache_version += 1
+            self._clear_caches_locked()
             self._reset_health()
-            self._close_client(old_trading)
-            self._close_client(old_historical)
-            self._close_client(old_option_data)
+        self._close_client(old_trading)
+        self._close_client(old_historical)
+        self._close_client(old_option_data)
 
     def configure_from_env(self) -> None:
         if self.settings.alpaca_configured:
@@ -549,20 +618,48 @@ class AlpacaService:
             self.clear_configuration()
 
     def connection_config(self) -> dict[str, Any]:
-        hint = f"...{self.api_key_id[-4:]}" if self.configured else None
+        with self._state_lock:
+            configured = self.configured
+            api_key_id = self.api_key_id
+            source = self.source
+            feed = self.feed
+            updated_at = self.configuration_updated_at
+        hint = f"...{api_key_id[-4:]}" if configured else None
         return {
             'broker': 'alpaca',
-            "configured": self.configured,
+            "configured": configured,
             "paper": True,
-            "source": self.source,
+            "source": source,
             "api_key_hint": hint,
-            "feed": self.feed,
-            "updated_at": self.configuration_updated_at,
+            "feed": feed,
+            "updated_at": updated_at,
         }
 
-    def require_connection(self) -> None:
+    def _require_connection_locked(self) -> None:
         if not self.configured or self.trading is None or self.historical is None:
             raise RuntimeError("尚未配置 Alpaca Paper API 密钥")
+
+    def require_connection(self) -> None:
+        with self._state_lock:
+            self._require_connection_locked()
+
+    def _snapshot_trading_client(self) -> Any:
+        with self._state_lock:
+            self._require_connection_locked()
+            return self.trading
+
+    def _snapshot_data_client(self) -> Any:
+        with self._state_lock:
+            self._require_connection_locked()
+            return self.historical
+
+    def _snapshot_option_data_client(self) -> Any:
+        with self._state_lock:
+            option_data = self.option_data
+            if option_data is None:
+                raise AlpacaServiceError("期权行情客户端未配置")
+            self._require_connection_locked()
+            return option_data
 
     @staticmethod
     def _exception_chain(exc: BaseException) -> list[BaseException]:
@@ -686,30 +783,23 @@ class AlpacaService:
             return 0.0
         return self._jitter(ceiling / 2, ceiling)
 
-    def _refresh_session(self, channel: str) -> None:
-        client = self.trading if channel == "trading" else self.historical
-        if client is None or not hasattr(client, "_session"):
+    def _refresh_session(self, channel: str, client: Any | None = None) -> None:
+        if client is None:
+            with self._state_lock:
+                client = self.trading if channel == "trading" else self.historical
+        if client is None:
             return
-        read_timeout = (
-            self.settings.alpaca_trading_read_timeout_seconds
-            if channel == "trading"
-            else self.settings.alpaca_data_read_timeout_seconds
-        )
-        old_session = client._session
-        client._session = _TimeoutSession(
-            self.settings.alpaca_connect_timeout_seconds,
-            read_timeout,
-        )
-        try:
-            old_session.close()
-        except Exception:
-            pass
+        session = getattr(client, "_session", None)
+        if isinstance(session, _TimeoutSession):
+            session.refresh_current_thread()
 
-    def _resilient_locked(
+    def _resilient_call(
         self,
         channel: str,
         operation: str,
         callback: Callable[[], Any],
+        *,
+        client: Any | None = None,
     ) -> Any:
         circuit = self._trading_circuit if channel == "trading" else self._data_circuit
         circuit.before_call()
@@ -729,7 +819,7 @@ class AlpacaService:
                     raise safe from exc
                 if attempt + 1 < self.settings.alpaca_retry_attempts:
                     if self._is_transport_error(exc):
-                        self._refresh_session(channel)
+                        self._refresh_session(channel, client=client)
                     delay = max(
                         self._backoff(attempt), self._retry_after_seconds(exc)
                     )
@@ -758,18 +848,23 @@ class AlpacaService:
     def _cached_trading_read(
         self,
         key: str,
-        callback: Callable[[], Any],
+        callback: Callable[[Any], Any],
         *,
         ttl: float | None = None,
         force_refresh: bool = False,
         operation: str | None = None,
     ) -> Any:
-        with self._trading_lock:
-            self.require_connection()
+        operation_key = operation or key
+        cache_ttl = self.settings.alpaca_read_cache_seconds if ttl is None else ttl
+        inflight: _InFlightCall | None = None
+        is_leader = False
+        with self._state_lock:
+            self._require_connection_locked()
+            trading = self.trading
+            config_gen = self._config_generation
+            cache_ver = self._trading_cache_version
             now = self._monotonic()
-            cache_ttl = self.settings.alpaca_read_cache_seconds if ttl is None else ttl
             cached = self._trading_cache.get(key)
-            operation_key = operation or key
             cache_allowed = self._trading_circuit.cache_allowed()
             if (
                 not force_refresh
@@ -779,30 +874,94 @@ class AlpacaService:
                 and now - cached[0] < cache_ttl
             ):
                 return copy.deepcopy(cached[1])
+            if not force_refresh:
+                existing = self._trading_inflight.get(key)
+                if existing is not None:
+                    inflight = existing
+                else:
+                    inflight = _InFlightCall()
+                    self._trading_inflight[key] = inflight
+                    is_leader = True
+        if inflight is not None and not is_leader:
+            inflight.event.wait()
+            if inflight.error is not None:
+                raise inflight.error
+            return copy.deepcopy(inflight.value)
+        try:
             value = serialize_model(
-                self._resilient_locked("trading", operation_key, callback)
+                self._resilient_call(
+                    "trading",
+                    operation_key,
+                    lambda: callback(trading),
+                    client=trading,
+                )
             )
-            self._trading_cache[key] = (self._monotonic(), value)
-            return copy.deepcopy(value)
+        except BaseException as exc:
+            if inflight is not None:
+                inflight.error = exc
+                with self._state_lock:
+                    if self._trading_inflight.get(key) is inflight:
+                        self._trading_inflight.pop(key, None)
+                inflight.event.set()
+            raise
+        with self._state_lock:
+            if (
+                self._config_generation == config_gen
+                and self._trading_cache_version == cache_ver
+            ):
+                self._trading_cache[key] = (self._monotonic(), value)
+            if inflight is not None and self._trading_inflight.get(key) is inflight:
+                self._trading_inflight.pop(key, None)
+        if inflight is not None:
+            inflight.value = value
+            inflight.event.set()
+        return copy.deepcopy(value)
 
-    def _data_read(self, operation: str, callback: Callable[[], Any]) -> Any:
-        with self._data_lock:
-            self.require_connection()
-            return self._resilient_locked("data", operation, callback)
+    def _data_read(
+        self,
+        operation: str,
+        callback: Callable[[Any], Any],
+        *,
+        use_option_data: bool = False,
+    ) -> Any:
+        client = (
+            self._snapshot_option_data_client()
+            if use_option_data
+            else self._snapshot_data_client()
+        )
+        return self._resilient_call(
+            "data",
+            operation,
+            lambda: callback(client),
+            client=client,
+        )
 
     def _invalidate_trading_cache(self) -> None:
-        self._trading_cache.clear()
+        with self._state_lock:
+            self._trading_cache_version += 1
+            self._trading_cache.clear()
+            self._trading_inflight.clear()
 
     def connection_status(self) -> dict[str, Any]:
-        if not self.configured:
+        with self._state_lock:
+            configured = self.configured
+            feed = self.feed
+            source = self.source
+            cached_account = self._trading_cache.get("account")
+            account_status = (
+                cached_account[1].get("status")
+                if cached_account and isinstance(cached_account[1], dict)
+                else None
+            )
+        if not configured:
             return {
                 'broker': 'alpaca',
                 "configured": False,
                 "connected": False,
                 "state": "unconfigured",
                 "paper": True,
-                "feed": self.feed,
-                "source": self.source,
+                "feed": feed,
+                "source": source,
                 "message": "请在设置页填写 Alpaca Paper API 密钥",
                 "consecutive_failures": 0,
                 "last_success_at": None,
@@ -830,8 +989,6 @@ class AlpacaService:
         else:
             state = "connected"
         connected = state == "connected"
-        cached_account = self._trading_cache.get("account")
-        account_status = cached_account[1].get("status") if cached_account else None
         if state == "circuit_open":
             message = "Alpaca 模拟盘连接暂时中断，系统将自动重试"
         elif state == "unknown":
@@ -887,8 +1044,8 @@ class AlpacaService:
             "connected": connected,
             "state": state,
             "paper": True,
-            "feed": self.feed,
-            "source": self.source,
+            "feed": feed,
+            "source": source,
             "account_status": account_status,
             "message": message,
             "consecutive_failures": max(
@@ -911,40 +1068,39 @@ class AlpacaService:
     def probe_connection(self) -> dict[str, Any]:
         """Explicitly probe Alpaca; connection_status itself never performs I/O."""
         self._cached_trading_read(
-            "account", lambda: self.trading.get_account(), force_refresh=True
+            "account", lambda client: client.get_account(), force_refresh=True
         )
         return self.connection_status()
 
     def get_account(self) -> dict[str, Any]:
-        return self._cached_trading_read("account", lambda: self.trading.get_account())
+        return self._cached_trading_read("account", lambda client: client.get_account())
 
     def get_account_fresh(self) -> dict[str, Any]:
         return self._cached_trading_read(
-            "account", lambda: self.trading.get_account(), force_refresh=True
+            "account", lambda client: client.get_account(), force_refresh=True
         )
 
     def get_positions(self) -> list[dict[str, Any]]:
         return self._cached_trading_read(
-            "positions", lambda: self.trading.get_all_positions()
+            "positions", lambda client: client.get_all_positions()
         )
 
     def get_positions_fresh(self) -> list[dict[str, Any]]:
         return self._cached_trading_read(
             "positions",
-            lambda: self.trading.get_all_positions(),
+            lambda client: client.get_all_positions(),
             force_refresh=True,
         )
 
     def get_position_qty(self, symbol: str) -> float:
         """Only a broker-confirmed missing position is zero."""
-        with self._trading_lock:
-            self.require_connection()
-            try:
-                position = serialize_model(self.trading.get_open_position(symbol.upper()))
-            except Exception as exc:
-                if self._http_status(exc) == 404 and "position does not exist" in str(exc).lower():
-                    return 0.0
-                raise
+        trading = self._snapshot_trading_client()
+        try:
+            position = serialize_model(trading.get_open_position(symbol.upper()))
+        except Exception as exc:
+            if self._http_status(exc) == 404 and "position does not exist" in str(exc).lower():
+                return 0.0
+            raise
         if not isinstance(position, dict) or position.get("symbol") != symbol.upper():
             raise AlpacaTransientError("单标的持仓引用不符")
         qty = float(position["qty"])
@@ -954,27 +1110,32 @@ class AlpacaService:
 
     def get_order_by_id(self, order_id: str) -> dict[str, Any]:
         """A missing order is not evidence that a cancel succeeded."""
-        with self._trading_lock:
-            self.require_connection()
-            return serialize_model(self._resilient_locked(
-                "trading", "order_by_id",
-                lambda: self.trading.get_order_by_id(order_id, filter=GetOrderByIdRequest(nested=True)),
-            ))
+        trading = self._snapshot_trading_client()
+        return serialize_model(
+            self._resilient_call(
+                "trading",
+                "order_by_id",
+                lambda: trading.get_order_by_id(order_id, filter=GetOrderByIdRequest(nested=True)),
+                client=trading,
+            )
+        )
 
     def get_orders(self, status: str = "all") -> list[dict[str, Any]]:
         query_status = QueryOrderStatus.ALL if status == "all" else QueryOrderStatus.OPEN
         request = GetOrdersRequest(status=query_status, nested=True, limit=500)
         if status == "open":
             return self._cached_trading_read(
-                "orders:open", lambda: self.trading.get_orders(filter=request)
+                "orders:open", lambda client: client.get_orders(filter=request)
             )
-        with self._trading_lock:
-            self.require_connection()
-            return serialize_model(
-                self._resilient_locked(
-                    "trading", "orders:all", lambda: self.trading.get_orders(filter=request)
-                )
+        trading = self._snapshot_trading_client()
+        return serialize_model(
+            self._resilient_call(
+                "trading",
+                "orders:all",
+                lambda: trading.get_orders(filter=request),
+                client=trading,
             )
+        )
 
     def get_open_orders_fresh(self) -> list[dict[str, Any]]:
         request = GetOrdersRequest(
@@ -984,39 +1145,38 @@ class AlpacaService:
         )
         return self._cached_trading_read(
             "orders:open",
-            lambda: self.trading.get_orders(filter=request),
+            lambda client: client.get_orders(filter=request),
             force_refresh=True,
         )
 
     def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any] | None:
         """Return a confirmed order, None for a confirmed 404, or raise on uncertainty."""
-        with self._trading_lock:
-            self.require_connection()
+        trading = self._snapshot_trading_client()
 
-            def lookup() -> Any | None:
-                try:
-                    return self.trading.get_order_by_client_id(client_order_id)
-                except Exception as exc:
-                    if self._http_status(exc) == 404:
-                        return None
-                    raise
+        def lookup() -> Any | None:
+            try:
+                return trading.get_order_by_client_id(client_order_id)
+            except Exception as exc:
+                if self._http_status(exc) == 404:
+                    return None
+                raise
 
-            order = self._resilient_locked(
-                "trading", "order_by_client_id", lookup
-            )
-            # A definite found/404 resolves the uncertainty created by the
-            # original submit attempt. Transport/circuit errors never reach here.
-            self._mark_operation_success("trading", "submit_order")
-            return serialize_model(order) if order is not None else None
+        order = self._resilient_call(
+            "trading", "order_by_client_id", lookup, client=trading
+        )
+        # A definite found/404 resolves the uncertainty created by the
+        # original submit attempt. Transport/circuit errors never reach here.
+        self._mark_operation_success("trading", "submit_order")
+        return serialize_model(order) if order is not None else None
 
     def get_clock(self) -> dict[str, Any]:
-        return self._cached_trading_read("clock", lambda: self.trading.get_clock())
+        return self._cached_trading_read("clock", lambda client: client.get_clock())
 
     def get_asset(self, symbol: str) -> dict[str, Any]:
         normalized = symbol.upper()
         return self._cached_trading_read(
             f"asset:{normalized}",
-            lambda: self.trading.get_asset(normalized),
+            lambda client: client.get_asset(normalized),
             ttl=self.settings.alpaca_asset_cache_seconds,
             operation="asset",
         )
@@ -1035,37 +1195,84 @@ class AlpacaService:
             raise ValueError(f"不支持的周期: {value}")
         return mapping[value]
 
-    def _session_close(self, session_date: date) -> datetime:
-        return self._calendar_closes.get(
+    def _snapshot_calendar_closes(self) -> dict[date, datetime]:
+        with self._state_lock:
+            return dict(self._calendar_closes)
+
+    def _session_close(
+        self,
+        session_date: date,
+        calendar_closes: dict[date, datetime] | None = None,
+    ) -> datetime:
+        if calendar_closes is None:
+            with self._state_lock:
+                return self._calendar_closes.get(
+                    session_date,
+                    datetime.combine(session_date, datetime_time(16, 0), tzinfo=ET),
+                )
+        return calendar_closes.get(
             session_date,
             datetime.combine(session_date, datetime_time(16, 0), tzinfo=ET),
         )
 
     def _ensure_calendar_closes(self, start_date: date, end_date: date) -> None:
-        if any(
-            covered_start <= start_date and covered_end >= end_date
-            for covered_start, covered_end in self._calendar_coverage
-        ):
-            return
-        if self.trading is None or not hasattr(self.trading, "get_calendar"):
+        range_key = (start_date, end_date)
+        inflight: _InFlightCall | None = None
+        is_leader = False
+        with self._state_lock:
+            if any(
+                covered_start <= start_date and covered_end >= end_date
+                for covered_start, covered_end in self._calendar_coverage
+            ):
+                return
+            if self.trading is None or not hasattr(self.trading, "get_calendar"):
+                return
+            self._require_connection_locked()
+            trading = self.trading
+            config_gen = self._config_generation
+            existing = self._calendar_inflight.get(range_key)
+            if existing is not None:
+                inflight = existing
+            else:
+                inflight = _InFlightCall()
+                self._calendar_inflight[range_key] = inflight
+                is_leader = True
+        if not is_leader:
+            inflight.event.wait()
+            if inflight.error is not None:
+                raise inflight.error
             return
         request = GetCalendarRequest(start=start_date, end=end_date)
-        with self._trading_lock:
-            self.require_connection()
-            calendars = self._resilient_locked(
+        try:
+            calendars = self._resilient_call(
                 "trading",
                 "calendar",
-                lambda: self.trading.get_calendar(filters=request),
+                lambda: trading.get_calendar(filters=request),
+                client=trading,
             )
-        for session in calendars:
-            session_date = session.date
-            close = session.close
-            if close.tzinfo is None:
-                close = close.replace(tzinfo=ET)
-            else:
-                close = close.astimezone(ET)
-            self._calendar_closes[session_date] = close
-        self._calendar_coverage.append((start_date, end_date))
+            parsed: dict[date, datetime] = {}
+            for session in calendars:
+                session_date = session.date
+                close = session.close
+                if close.tzinfo is None:
+                    close = close.replace(tzinfo=ET)
+                else:
+                    close = close.astimezone(ET)
+                parsed[session_date] = close
+        except BaseException as exc:
+            inflight.error = exc
+            with self._state_lock:
+                if self._calendar_inflight.get(range_key) is inflight:
+                    self._calendar_inflight.pop(range_key, None)
+            inflight.event.set()
+            raise
+        with self._state_lock:
+            if self._config_generation == config_gen:
+                self._calendar_closes.update(parsed)
+                self._calendar_coverage.append((start_date, end_date))
+            if self._calendar_inflight.get(range_key) is inflight:
+                self._calendar_inflight.pop(range_key, None)
+        inflight.event.set()
 
     def get_bars(
         self,
@@ -1082,8 +1289,10 @@ class AlpacaService:
             end = end.replace(tzinfo=timezone.utc)
         if start.tzinfo is None:
             start = start.replace(tzinfo=timezone.utc)
-        if feed == "sip" and self._sip_history_available is False:
-            feed = "iex"
+        with self._state_lock:
+            config_gen = self._config_generation
+            if feed == "sip" and self._sip_history_available is False:
+                feed = "iex"
         if feed == "sip":
             end = min(end, datetime.now(timezone.utc) - timedelta(minutes=SIP_HISTORY_DELAY_MINUTES))
         cache_key = (
@@ -1095,7 +1304,7 @@ class AlpacaService:
             feed,
         )
         if use_cache:
-            with self._bars_cache_lock:
+            with self._state_lock:
                 cached = self._bars_cache.get(cache_key)
                 if cached is not None and self._monotonic() - cached[0] < 300:
                     self._bars_cache.move_to_end(cache_key)
@@ -1121,30 +1330,35 @@ class AlpacaService:
         try:
             response = self._data_read(
                 "stock_bars_sip" if feed == "sip" else "stock_bars",
-                lambda: self.historical.get_stock_bars(request),
+                lambda client: client.get_stock_bars(request),
             )
             if feed == "sip":
-                self._sip_history_available = True
+                with self._state_lock:
+                    if self._config_generation == config_gen:
+                        self._sip_history_available = True
         except AlpacaServiceError as exc:
             if feed != "sip" or self._http_status(exc.__cause__ or exc) not in {403, 422}:
                 raise
             self._mark_operation_success("data", "stock_bars_sip")
             if "recent" not in str(exc.__cause__ or exc).lower():
                 # The subscription does not include SIP at all: stop asking.
-                self._sip_history_available = False
+                with self._state_lock:
+                    if self._config_generation == config_gen:
+                        self._sip_history_available = False
                 logger.warning("Alpaca SIP history unavailable; using IEX history")
             return self.get_bars(symbols, timeframe, start, end, limit=limit, use_cache=use_cache, feed="iex")
         frame = response.df.copy()
         if frame.empty:
             result = {symbol: pd.DataFrame() for symbol in normalized_symbols}
             if use_cache:
-                self._store_bars_cache(cache_key, result)
+                self._store_bars_cache(cache_key, result, config_gen)
             return result
         if timeframe in {"1Hour", "1Day"}:
             self._ensure_calendar_closes(
                 start.astimezone(ET).date(),
                 end.astimezone(ET).date(),
             )
+        calendar_closes = self._snapshot_calendar_closes()
         result: dict[str, pd.DataFrame] = {}
         if isinstance(frame.index, pd.MultiIndex):
             for symbol in normalized_symbols:
@@ -1152,25 +1366,32 @@ class AlpacaService:
                     symbol_frame = frame.xs(symbol, level="symbol").copy()
                 except (KeyError, ValueError):
                     symbol_frame = pd.DataFrame()
-                prepared = self._prepare_bar_frame(symbol_frame, timeframe, end)
+                prepared = self._prepare_bar_frame(
+                    symbol_frame, timeframe, end, calendar_closes=calendar_closes
+                )
                 result[symbol] = prepared.tail(limit) if limit is not None else prepared
         else:
-            prepared = self._prepare_bar_frame(frame, timeframe, end)
+            prepared = self._prepare_bar_frame(
+                frame, timeframe, end, calendar_closes=calendar_closes
+            )
             result[normalized_symbols[0]] = prepared.tail(limit) if limit is not None else prepared
         for symbol in normalized_symbols:
             result.setdefault(symbol, pd.DataFrame())
         for prepared in result.values():
             prepared.attrs["data_feed"] = feed
         if use_cache:
-            self._store_bars_cache(cache_key, result)
+            self._store_bars_cache(cache_key, result, config_gen)
         return result
 
     def _store_bars_cache(
         self,
         key: tuple[Any, ...],
         frames: dict[str, pd.DataFrame],
+        config_gen: int,
     ) -> None:
-        with self._bars_cache_lock:
+        with self._state_lock:
+            if self._config_generation != config_gen:
+                return
             self._bars_cache[key] = (
                 self._monotonic(),
                 {symbol: frame.copy() for symbol, frame in frames.items()},
@@ -1182,82 +1403,110 @@ class AlpacaService:
     def recent_bars(
         self, symbols: list[str], timeframe: str, bars: int = 300
     ) -> dict[str, pd.DataFrame]:
-        # The data lock is re-entrant because get_bars() uses the same guarded
-        # client. Holding it across the cache miss makes identical concurrent
-        # requests true single-flight instead of two serialized upstream calls.
-        with self._data_lock:
-            return self._recent_bars_locked(symbols, timeframe, bars)
-
-    def _recent_bars_locked(
-        self, symbols: list[str], timeframe: str, bars: int
-    ) -> dict[str, pd.DataFrame]:
         normalized = tuple(dict.fromkeys(symbol.strip().upper() for symbol in symbols))
         cache_key = (normalized, timeframe, bars)
         cached_snapshot: dict[str, pd.DataFrame] | None = None
-        cache_allowed = self._data_circuit.cache_allowed()
-        cached = self._recent_bars_cache.get(cache_key)
         cache_ttl = (
             self.settings.alpaca_daily_bars_cache_seconds
             if timeframe == "1Day"
             else self.settings.alpaca_recent_bars_cache_seconds
         )
-        if (
-            cache_allowed
-            and not self._operation_failed("data", "stock_bars")
-            and cached is not None
-            and self._monotonic() - cached[0] < cache_ttl
-        ):
-            return {symbol: frame.copy() for symbol, frame in cached[1].items()}
-        if cached is not None:
-            cached_snapshot = {
-                symbol: frame.copy() for symbol, frame in cached[1].items()
-            }
-        end = datetime.now(timezone.utc)
-        start = end - timedelta(days=self._recent_window_days(timeframe, bars))
-        if timeframe == "1Day" and cached_snapshot:
-            latest = [
-                frame.index[-1]
-                for frame in cached_snapshot.values()
-                if not frame.empty
-            ]
-            if latest:
-                incremental_start = min(latest).to_pydatetime() - timedelta(days=10)
-                start = max(start, incremental_start)
-        # Daily strategies only act on finished sessions, so the consolidated
-        # (all-exchange) tape is usable; intraday keeps one real-time IEX feed so
-        # volume comparisons never mix two sources inside one frame.
-        frames = self.get_bars(list(normalized), timeframe, start, end, limit=None,
-                               feed="sip" if timeframe == "1Day" else "iex")
-        result: dict[str, pd.DataFrame] = {}
-        for symbol in normalized:
-            fresh = frames.get(symbol, pd.DataFrame())
-            previous = (
-                cached_snapshot.get(symbol, pd.DataFrame())
-                if cached_snapshot is not None
-                else pd.DataFrame()
-            )
-            if timeframe == "1Day" and not previous.empty:
-                merged = pd.concat([previous, fresh]).sort_index()
-                merged = merged[~merged.index.duplicated(keep="last")]
+        inflight: _InFlightCall | None = None
+        is_leader = False
+        with self._state_lock:
+            self._require_connection_locked()
+            config_gen = self._config_generation
+            cache_allowed = self._data_circuit.cache_allowed()
+            cached = self._recent_bars_cache.get(cache_key)
+            if (
+                cache_allowed
+                and not self._operation_failed("data", "stock_bars")
+                and cached is not None
+                and self._monotonic() - cached[0] < cache_ttl
+            ):
+                return {symbol: frame.copy() for symbol, frame in cached[1].items()}
+            existing = self._recent_bars_inflight.get(cache_key)
+            if existing is not None:
+                inflight = existing
             else:
-                merged = fresh
-            merged.attrs["session_closes"] = {
-                **(previous.attrs.get("session_closes", {}) if not previous.empty else {}),
-                **(fresh.attrs.get("session_closes", {}) if not fresh.empty else {}),
-            }
-            result[symbol] = merged.tail(bars).copy()
-            result[symbol].attrs["data_feed"] = fresh.attrs.get("data_feed") or previous.attrs.get("data_feed")
-        self._recent_bars_cache[cache_key] = (
-            self._monotonic(),
-            {symbol: frame.copy() for symbol, frame in result.items()},
-        )
-        if len(self._recent_bars_cache) > 32:
-            oldest = min(
-                self._recent_bars_cache,
-                key=lambda key: self._recent_bars_cache[key][0],
+                if cached is not None:
+                    cached_snapshot = {
+                        symbol: frame.copy() for symbol, frame in cached[1].items()
+                    }
+                inflight = _InFlightCall()
+                self._recent_bars_inflight[cache_key] = inflight
+                is_leader = True
+        if not is_leader:
+            inflight.event.wait()
+            if inflight.error is not None:
+                raise inflight.error
+            return {symbol: frame.copy() for symbol, frame in inflight.value.items()}
+        try:
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(days=self._recent_window_days(timeframe, bars))
+            if timeframe == "1Day" and cached_snapshot:
+                latest = [
+                    frame.index[-1]
+                    for frame in cached_snapshot.values()
+                    if not frame.empty
+                ]
+                if latest:
+                    incremental_start = min(latest).to_pydatetime() - timedelta(days=10)
+                    start = max(start, incremental_start)
+            # Daily strategies only act on finished sessions, so the consolidated
+            # (all-exchange) tape is usable; intraday keeps one real-time IEX feed so
+            # volume comparisons never mix two sources inside one frame.
+            frames = self.get_bars(
+                list(normalized),
+                timeframe,
+                start,
+                end,
+                limit=None,
+                feed="sip" if timeframe == "1Day" else "iex",
             )
-            self._recent_bars_cache.pop(oldest, None)
-        return result
+            result: dict[str, pd.DataFrame] = {}
+            for symbol in normalized:
+                fresh = frames.get(symbol, pd.DataFrame())
+                previous = (
+                    cached_snapshot.get(symbol, pd.DataFrame())
+                    if cached_snapshot is not None
+                    else pd.DataFrame()
+                )
+                if timeframe == "1Day" and not previous.empty:
+                    merged = pd.concat([previous, fresh]).sort_index()
+                    merged = merged[~merged.index.duplicated(keep="last")]
+                else:
+                    merged = fresh
+                merged.attrs["session_closes"] = {
+                    **(previous.attrs.get("session_closes", {}) if not previous.empty else {}),
+                    **(fresh.attrs.get("session_closes", {}) if not fresh.empty else {}),
+                }
+                result[symbol] = merged.tail(bars).copy()
+                result[symbol].attrs["data_feed"] = fresh.attrs.get("data_feed") or previous.attrs.get("data_feed")
+        except BaseException as exc:
+            inflight.error = exc
+            with self._state_lock:
+                if self._recent_bars_inflight.get(cache_key) is inflight:
+                    self._recent_bars_inflight.pop(cache_key, None)
+            inflight.event.set()
+            raise
+        with self._state_lock:
+            if self._config_generation == config_gen:
+                self._recent_bars_cache[cache_key] = (
+                    self._monotonic(),
+                    {symbol: frame.copy() for symbol, frame in result.items()},
+                )
+                if len(self._recent_bars_cache) > 32:
+                    oldest = min(
+                        self._recent_bars_cache,
+                        key=lambda key: self._recent_bars_cache[key][0],
+                    )
+                    self._recent_bars_cache.pop(oldest, None)
+            if self._recent_bars_inflight.get(cache_key) is inflight:
+                self._recent_bars_inflight.pop(cache_key, None)
+        inflight.value = result
+        inflight.event.set()
+        return {symbol: frame.copy() for symbol, frame in result.items()}
 
     @staticmethod
     def _recent_window_days(timeframe: str, bars: int) -> int:
@@ -1271,8 +1520,15 @@ class AlpacaService:
         return max(14, math.ceil(trading_days * 7 / 5 * 1.25) + 10)
 
     def _prepare_bar_frame(
-        self, frame: pd.DataFrame, timeframe: str, end: datetime
+        self,
+        frame: pd.DataFrame,
+        timeframe: str,
+        end: datetime,
+        *,
+        calendar_closes: dict[date, datetime] | None = None,
     ) -> pd.DataFrame:
+        if calendar_closes is None:
+            calendar_closes = self._snapshot_calendar_closes()
         normalized = self._normalize_bar_frame(frame)
         if normalized.empty:
             return normalized
@@ -1291,7 +1547,9 @@ class AlpacaService:
         minute_of_day = local_index.hour * 60 + local_index.minute
         session_closes = pd.DatetimeIndex(
             [
-                pd.Timestamp(self._session_close(session_date)).tz_convert("UTC")
+                pd.Timestamp(
+                    self._session_close(session_date, calendar_closes)
+                ).tz_convert("UTC")
                 for session_date in local_index.date
             ]
         )
@@ -1306,14 +1564,18 @@ class AlpacaService:
         if normalized.empty:
             return normalized
         if timeframe == "1Hour":
-            prepared = self._aggregate_regular_hour_bars(normalized)
+            prepared = self._aggregate_regular_hour_bars(
+                normalized, calendar_closes=calendar_closes
+            )
         elif timeframe == "1Day":
-            prepared = self._aggregate_regular_daily_bars(normalized, end_timestamp)
+            prepared = self._aggregate_regular_daily_bars(
+                normalized, end_timestamp, calendar_closes=calendar_closes
+            )
         else:
             prepared = normalized
         prepared.attrs["session_closes"] = {
             session_date.isoformat(): close.isoformat()
-            for session_date, close in self._calendar_closes.items()
+            for session_date, close in calendar_closes.items()
             if normalized.index[0].tz_convert(ET).date()
             <= session_date
             <= normalized.index[-1].tz_convert(ET).date()
@@ -1321,7 +1583,11 @@ class AlpacaService:
         return prepared
 
     def _aggregate_regular_daily_bars(
-        self, frame: pd.DataFrame, end_timestamp: pd.Timestamp
+        self,
+        frame: pd.DataFrame,
+        end_timestamp: pd.Timestamp,
+        *,
+        calendar_closes: dict[date, datetime] | None = None,
     ) -> pd.DataFrame:
         working = frame.copy()
         local_index = working.index.tz_convert(ET)
@@ -1334,7 +1600,7 @@ class AlpacaService:
             actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(
                 minutes=30
             )
-            regular_close = self._session_close(session_date)
+            regular_close = self._session_close(session_date, calendar_closes)
             if actual_end < regular_close:
                 continue
             if session_date == end_date and end_timestamp < pd.Timestamp(
@@ -1364,7 +1630,12 @@ class AlpacaService:
             )
         return pd.DataFrame(rows, index=pd.DatetimeIndex(timestamps)).sort_index()
 
-    def _aggregate_regular_hour_bars(self, frame: pd.DataFrame) -> pd.DataFrame:
+    def _aggregate_regular_hour_bars(
+        self,
+        frame: pd.DataFrame,
+        *,
+        calendar_closes: dict[date, datetime] | None = None,
+    ) -> pd.DataFrame:
         working = frame.copy()
         local_index = working.index.tz_convert(ET)
         minute_of_day = local_index.hour * 60 + local_index.minute
@@ -1383,7 +1654,7 @@ class AlpacaService:
             ) + timedelta(hours=int(bucket))
             expected_end = min(
                 bucket_start + timedelta(hours=1),
-                self._session_close(session_date),
+                self._session_close(session_date, calendar_closes),
             )
             actual_end = group.index[-1].tz_convert(ET).to_pydatetime() + timedelta(
                 minutes=30
@@ -1428,7 +1699,7 @@ class AlpacaService:
         """Latest IEX trade plus today's and the previous IEX daily bar."""
         request = StockSnapshotRequest(symbol_or_symbols=symbols, feed=DataFeed.IEX)
         return serialize_model(
-            self._data_read("snapshots", lambda: self.historical.get_stock_snapshot(request))
+            self._data_read("snapshots", lambda client: client.get_stock_snapshot(request))
         )
 
     def get_option_contracts(
@@ -1457,10 +1728,13 @@ class AlpacaService:
                     strike_price_lte=None if strike_lte is None else f"{strike_lte:.2f}",
                     limit=limit, page_token=page_token,
                 )
-                with self._trading_lock:
-                    self.require_connection()
-                    response = self._resilient_locked(
-                        "trading", "option_contracts", lambda request=request: self.trading.get_option_contracts(request))
+                trading = self._snapshot_trading_client()
+                response = self._resilient_call(
+                    "trading",
+                    "option_contracts",
+                    lambda request=request, client=trading: client.get_option_contracts(request),
+                    client=trading,
+                )
                 data = serialize_model(response) or {}
                 contracts.extend(data.get("option_contracts") or [])
                 page_token = data.get("next_page_token")
@@ -1471,42 +1745,55 @@ class AlpacaService:
     def get_option_activities(self, after: date) -> list[dict[str, Any]]:
         """Option expiry (OPEXP), exercise (OPEXC) and assignment (OPASN) events since a date."""
         params = {"activity_types": "OPEXP,OPEXC,OPASN", "after": after.isoformat(), "page_size": 100}
-        with self._trading_lock:
-            self.require_connection()
-            rows = self._resilient_locked(
-                "trading", "option_activities", lambda: self.trading.get("/account/activities", params))
+        trading = self._snapshot_trading_client()
+        rows = self._resilient_call(
+            "trading",
+            "option_activities",
+            lambda: trading.get("/account/activities", params),
+            client=trading,
+        )
         return serialize_model(rows) or []
 
     def get_option_contract(self, symbol: str) -> dict[str, Any]:
         normalized = symbol.upper()
         return self._cached_trading_read(
             f"option_contract:{normalized}",
-            lambda: self.trading.get_option_contract(normalized),
+            lambda client: client.get_option_contract(normalized),
             ttl=self.settings.alpaca_asset_cache_seconds,
             operation="option_contract",
         )
 
     def get_option_quotes(self, symbols: list[str]) -> dict[str, Any]:
         """Latest option quotes from the free indicative feed (not actual OPRA quotes)."""
-        if self.option_data is None:
-            raise AlpacaServiceError("期权行情客户端未配置")
         request = OptionLatestQuoteRequest(symbol_or_symbols=symbols, feed=OptionsFeed.INDICATIVE)
-        return serialize_model(self._data_read("option_quotes", lambda: self.option_data.get_option_latest_quote(request)))
+        return serialize_model(
+            self._data_read(
+                "option_quotes",
+                lambda client: client.get_option_latest_quote(request),
+                use_option_data=True,
+            )
+        )
 
     def get_option_snapshots(self, symbols: list[str]) -> dict[str, Any]:
-        if self.option_data is None:
-            raise AlpacaServiceError("期权行情客户端未配置")
         request = OptionSnapshotRequest(symbol_or_symbols=symbols, feed=OptionsFeed.INDICATIVE)
-        return serialize_model(self._data_read("option_snapshots", lambda: self.option_data.get_option_snapshot(request)))
+        return serialize_model(
+            self._data_read(
+                "option_snapshots",
+                lambda client: client.get_option_snapshot(request),
+                use_option_data=True,
+            )
+        )
 
     def get_option_bars(self, symbols: list[str], timeframe: str, start: datetime, end: datetime) -> dict[str, pd.DataFrame]:
         """Historical option bars (available since February 2024), regular and extended rows as reported."""
-        if self.option_data is None:
-            raise AlpacaServiceError("期权行情客户端未配置")
         request = OptionBarsRequest(symbol_or_symbols=symbols, timeframe=self.timeframe(timeframe),
                                     start=start, end=end)
         try:
-            response = self._data_read("option_bars", lambda: self.option_data.get_option_bars(request))
+            response = self._data_read(
+                "option_bars",
+                lambda client: client.get_option_bars(request),
+                use_option_data=True,
+            )
         except AlpacaServiceError as exc:
             if "agreement" not in str(exc.__cause__ or exc).lower():
                 raise
@@ -1533,17 +1820,17 @@ class AlpacaService:
         request = StockLatestQuoteRequest(symbol_or_symbols=symbols, feed=DataFeed.IEX)
         return serialize_model(
             self._data_read(
-                "latest_quotes", lambda: self.historical.get_stock_latest_quote(request)
+                "latest_quotes", lambda client: client.get_stock_latest_quote(request)
             )
         )
 
-    def _recover_order_by_client_id_locked(
-        self, client_order_id: str
+    def _recover_order_by_client_id(
+        self, trading: Any, client_order_id: str
     ) -> tuple[str, Any | None, BaseException | None]:
         """Poll a deterministic client id after an ambiguous submit; never submits again."""
         for attempt in range(self.settings.alpaca_retry_attempts):
             try:
-                order = self.trading.get_order_by_client_id(client_order_id)
+                order = trading.get_order_by_client_id(client_order_id)
             except Exception as exc:
                 status = self._http_status(exc)
                 if status == 404:
@@ -1553,7 +1840,7 @@ class AlpacaService:
                     return "not_found", None, None
                 if self._is_transient(exc):
                     if self._is_transport_error(exc):
-                        self._refresh_session("trading")
+                        self._refresh_session("trading", client=trading)
                     if attempt + 1 < self.settings.alpaca_retry_attempts:
                         self._sleep(self._backoff(attempt))
                         continue
@@ -1571,93 +1858,93 @@ class AlpacaService:
 
     def _submit_order_safely(self, request: Any, client_order_id: str) -> dict[str, Any]:
         """Submit exactly once, then recover only with Alpaca's client-order-id lookup."""
-        with self._trading_lock:
-            self.require_connection()
-            self._trading_circuit.before_call()
-            try:
-                order = self.trading.submit_order(order_data=request)
-            except Exception as exc:
-                status = self._http_status(exc)
-                should_recover = self._is_transient(exc) or status == 422
-                if not should_recover:
-                    safe = self._safe_exception(exc)
-                    if status in {401, 403}:
-                        self._trading_circuit.success()
-                        self._mark_operation_failure("trading", "submit_order", exc)
-                    else:
-                        self._trading_circuit.success()
-                        self._mark_operation_success("trading", "submit_order")
-                    raise safe from exc
-                if self._is_transport_error(exc):
-                    self._refresh_session("trading")
-                recovery_state, recovered, recovery_error = (
-                    self._recover_order_by_client_id_locked(client_order_id)
-                )
-                if recovery_state == "found":
-                    self._trading_circuit.success()
-                    self._mark_operation_success("trading", "submit_order")
-                    self._invalidate_trading_cache()
-                    return serialize_model(recovered)
-                if self._is_transient(exc) or recovery_state == "unknown":
-                    failure = recovery_error or exc
-                    safe = self._safe_exception(failure)
-                    if self._is_transport_error(exc):
-                        self._refresh_session("trading")
-                    self._invalidate_trading_cache()
-                    self._mark_operation_failure("trading", "submit_order", failure)
-                    opened = self._trading_circuit.failure(
-                        str(safe), self._error_category(failure)
-                    )
-                    if opened:
-                        logger.warning("Alpaca trading circuit opened after ambiguous order submit")
-                    raise AlpacaAmbiguousOrderError(client_order_id) from exc
+        trading = self._snapshot_trading_client()
+        self._trading_circuit.before_call()
+        try:
+            order = trading.submit_order(order_data=request)
+        except Exception as exc:
+            status = self._http_status(exc)
+            should_recover = self._is_transient(exc) or status == 422
+            if not should_recover:
                 safe = self._safe_exception(exc)
-                if self._http_status(exc) in {401, 403}:
+                if status in {401, 403}:
                     self._trading_circuit.success()
                     self._mark_operation_failure("trading", "submit_order", exc)
                 else:
                     self._trading_circuit.success()
                     self._mark_operation_success("trading", "submit_order")
                 raise safe from exc
-            else:
+            if self._is_transport_error(exc):
+                self._refresh_session("trading", client=trading)
+            recovery_state, recovered, recovery_error = (
+                self._recover_order_by_client_id(trading, client_order_id)
+            )
+            if recovery_state == "found":
                 self._trading_circuit.success()
                 self._mark_operation_success("trading", "submit_order")
                 self._invalidate_trading_cache()
-                return serialize_model(order)
+                return serialize_model(recovered)
+            if self._is_transient(exc) or recovery_state == "unknown":
+                failure = recovery_error or exc
+                safe = self._safe_exception(failure)
+                if self._is_transport_error(exc):
+                    self._refresh_session("trading", client=trading)
+                self._invalidate_trading_cache()
+                self._mark_operation_failure("trading", "submit_order", failure)
+                opened = self._trading_circuit.failure(
+                    str(safe), self._error_category(failure)
+                )
+                if opened:
+                    logger.warning("Alpaca trading circuit opened after ambiguous order submit")
+                raise AlpacaAmbiguousOrderError(client_order_id) from exc
+            safe = self._safe_exception(exc)
+            if self._http_status(exc) in {401, 403}:
+                self._trading_circuit.success()
+                self._mark_operation_failure("trading", "submit_order", exc)
+            else:
+                self._trading_circuit.success()
+                self._mark_operation_success("trading", "submit_order")
+            raise safe from exc
+        else:
+            self._trading_circuit.success()
+            self._mark_operation_success("trading", "submit_order")
+            self._invalidate_trading_cache()
+            return serialize_model(order)
 
-    def _trading_mutation_once(self, operation: str, callback: Callable[[], Any]) -> Any:
+    def _trading_mutation_once(
+        self, operation: str, callback: Callable[[Any], Any]
+    ) -> Any:
         """Bound a mutation without replaying it after an ambiguous transport failure."""
-        with self._trading_lock:
-            self.require_connection()
-            self._trading_circuit.before_call()
-            try:
-                result = callback()
-            except Exception as exc:
-                if self._is_transient(exc):
-                    safe = self._safe_exception(exc)
-                    if self._is_transport_error(exc):
-                        self._refresh_session("trading")
-                    self._invalidate_trading_cache()
-                    self._mark_operation_failure("trading", operation, exc)
-                    opened = self._trading_circuit.failure(
-                        str(safe), self._error_category(exc)
-                    )
-                    if opened:
-                        logger.warning("Alpaca trading circuit opened after %s", operation)
-                    raise safe from exc
+        trading = self._snapshot_trading_client()
+        self._trading_circuit.before_call()
+        try:
+            result = callback(trading)
+        except Exception as exc:
+            if self._is_transient(exc):
                 safe = self._safe_exception(exc)
-                if self._http_status(exc) in {401, 403}:
-                    self._trading_circuit.success()
-                    self._mark_operation_failure("trading", operation, exc)
-                else:
-                    self._trading_circuit.success()
-                    self._mark_operation_success("trading", operation)
+                if self._is_transport_error(exc):
+                    self._refresh_session("trading", client=trading)
+                self._invalidate_trading_cache()
+                self._mark_operation_failure("trading", operation, exc)
+                opened = self._trading_circuit.failure(
+                    str(safe), self._error_category(exc)
+                )
+                if opened:
+                    logger.warning("Alpaca trading circuit opened after %s", operation)
                 raise safe from exc
+            safe = self._safe_exception(exc)
+            if self._http_status(exc) in {401, 403}:
+                self._trading_circuit.success()
+                self._mark_operation_failure("trading", operation, exc)
             else:
                 self._trading_circuit.success()
                 self._mark_operation_success("trading", operation)
-                self._invalidate_trading_cache()
-                return result
+            raise safe from exc
+        else:
+            self._trading_circuit.success()
+            self._mark_operation_success("trading", operation)
+            self._invalidate_trading_cache()
+            return result
 
     def submit_entry_order(
         self,
@@ -1758,43 +2045,43 @@ class AlpacaService:
 
     def cancel_order(self, order_id: str) -> None:
         self._trading_mutation_once(
-            "cancel_order", lambda: self.trading.cancel_order_by_id(order_id)
+            "cancel_order", lambda client: client.cancel_order_by_id(order_id)
         )
 
     def cancel_all_orders(self) -> list[Any]:
         return serialize_model(
             self._trading_mutation_once(
-                "cancel_all_orders", lambda: self.trading.cancel_orders()
+                "cancel_all_orders", lambda client: client.cancel_orders()
             )
         )
 
     def cancel_symbol_orders(self, symbol: str) -> None:
-        with self._trading_lock:
-            self.require_connection()
-            request = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol], limit=500)
-            orders = self._resilient_locked(
-                "trading",
-                "symbol_open_orders",
-                lambda: self.trading.get_orders(filter=request),
-            )
-            for order in orders:
-                try:
-                    self._trading_mutation_once(
-                        "cancel_symbol_order",
-                        lambda order_id=order.id: self.trading.cancel_order_by_id(order_id),
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Unable to cancel Alpaca order %s: %s",
-                        getattr(order, "id", "unknown"),
-                        self._safe_exception(exc),
-                    )
+        trading = self._snapshot_trading_client()
+        request = GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol], limit=500)
+        orders = self._resilient_call(
+            "trading",
+            "symbol_open_orders",
+            lambda: trading.get_orders(filter=request),
+            client=trading,
+        )
+        for order in orders:
+            try:
+                self._trading_mutation_once(
+                    "cancel_symbol_order",
+                    lambda client, order_id=order.id: client.cancel_order_by_id(order_id),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Unable to cancel Alpaca order %s: %s",
+                    getattr(order, "id", "unknown"),
+                    self._safe_exception(exc),
+                )
 
     def close_position(self, symbol: str) -> dict[str, Any]:
         self.cancel_symbol_orders(symbol)
         return serialize_model(
             self._trading_mutation_once(
-                "close_position", lambda: self.trading.close_position(symbol)
+                "close_position", lambda client: client.close_position(symbol)
             )
         )
 
@@ -1802,7 +2089,7 @@ class AlpacaService:
         return serialize_model(
             self._trading_mutation_once(
                 "close_all_positions",
-                lambda: self.trading.close_all_positions(cancel_orders=True),
+                lambda client: client.close_all_positions(cancel_orders=True),
             )
         )
 

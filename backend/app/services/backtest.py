@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,6 +40,70 @@ class Position:
     entry_intrabar: bool = False
     entry_limit: float | None = None
     entry_bar_index: int | None = None
+
+
+@dataclass(slots=True)
+class PreparedSymbolMarket:
+    frame: pd.DataFrame
+    index: pd.DatetimeIndex
+    open: np.ndarray
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
+    data_feed: Any
+    positions: np.ndarray
+
+
+@dataclass(slots=True)
+class PreparedMarketWindow:
+    symbols: dict[str, PreparedSymbolMarket]
+    timestamps: tuple[pd.Timestamp, ...]
+    timestamp_isos: tuple[str, ...]
+    session_dates: tuple[Any, ...]
+    weekdays: tuple[int, ...]
+    benchmark_frame: pd.DataFrame | None = None
+    indicator_caches: dict[str, dict[Any, Any]] = field(default_factory=dict)
+    tree_caches: dict[str, dict[str, np.ndarray]] = field(default_factory=dict)
+    atr_caches: dict[str, dict[int, np.ndarray]] = field(default_factory=dict)
+    weekday_caches: dict[frozenset[int], tuple[bool, ...]] = field(default_factory=dict)
+    benchmark_curves: dict[float, list[dict[str, Any]]] = field(default_factory=dict)
+
+    def get_weekday_allowed(self, weekdays: list[int]) -> tuple[bool, ...]:
+        allowed = frozenset(weekdays)
+        cached = self.weekday_caches.get(allowed)
+        if cached is None:
+            cached = tuple(day in allowed for day in self.weekdays)
+            self.weekday_caches[allowed] = cached
+        return cached
+
+    def get_benchmark_curve(self, initial_cash: float) -> list[dict[str, Any]]:
+        if self.benchmark_frame is None:
+            return []
+        key = float(initial_cash)
+        cached = self.benchmark_curves.get(key)
+        if cached is None:
+            cached = build_benchmark_curve(
+                self.benchmark_frame,
+                key,
+                self.timestamps,
+                normalized=True,
+            )
+            self.benchmark_curves[key] = cached
+        return cached
+
+
+@dataclass(slots=True)
+class _SymbolSignals:
+    entry: np.ndarray
+    exit: np.ndarray
+    stop_atr: np.ndarray | None
+    take_atr: np.ndarray | None
+
+
+@dataclass(slots=True)
+class PreparedSignals:
+    symbol_signals: dict[str, _SymbolSignals]
+    weekday_allowed: tuple[bool, ...]
 
 
 @dataclass(slots=True)
@@ -161,61 +226,30 @@ def resolve_intrabar(
     return "none" if filled and not uncertain_take else None
 
 
-def run_backtest(
-    definition: RuleDefinition,
+def _readonly_array(values: np.ndarray) -> np.ndarray:
+    arr = np.array(values, copy=True)
+    arr.setflags(write=False)
+    return arr
+
+
+def _canonical_tree_key(node: Any) -> str:
+    payload = node.model_dump(mode="json") if hasattr(node, "model_dump") else node
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def prepare_market_window(
     bars_by_symbol: dict[str, pd.DataFrame],
-    initial_cash: float = 100_000,
-    slippage_bps: float = 5,
-    commission: float = 0,
-    benchmark: pd.DataFrame | None = None,
     *,
     start: Any = None,
-    risk_settings: dict[str, Any] | None = None,
-    fractionable: bool = True,
-    intrabar: str = "conservative",
-    intrabar_resolver: IntrabarResolver | None = None,
-) -> BacktestResult:
-    """Simulate ``definition`` on completed bars.
-
-    ``intrabar`` decides bars whose high/low order is unknown (stop and take
-    both touched, or a take touched in the bar where a limit entry filled):
-    ``conservative`` assumes the worse order, ``optimistic`` the better one.
-    ``intrabar_resolver`` may return finer bars for such a bar; when it does
-    the real order is used instead and the event counts as resolved.
-    """
-    if intrabar not in {"conservative", "optimistic"}:
-        raise ValueError("intrabar must be conservative or optimistic")
+    benchmark: pd.DataFrame | None = None,
+    initial_cash: float | None = None,
+) -> PreparedMarketWindow:
     frames: dict[str, pd.DataFrame] = {}
-    raw_signals: dict[str, tuple[pd.Series, pd.Series]] = {}
-    raw_protection_atr: dict[str, dict[str, pd.Series]] = {}
-    required_bars = max(definition.warmup_bars, required_history(definition))
-    limits = risk_settings or {}
-    loss_limit = limits.get("max_daily_loss_pct")
-    drawdown_limit = limits.get("max_intraday_drawdown_pct")
-    entry_limits = EntryLimits(
-        global_symbol_pct=limits.get("max_symbol_pct") or 100,
-        strategy_symbol_pct=definition.risk.max_symbol_pct,
-        total_exposure_pct=limits.get("max_total_exposure_pct") or 100,
-        max_positions=min(definition.risk.max_positions, limits.get("max_positions") or 30),
-    )
-    allocation = definition.position.allocation
-    bar_delta = TIMEFRAME_DELTA[definition.timeframe]
     for symbol, raw in bars_by_symbol.items():
         frame = ensure_frame(raw)
         if frame.empty:
             continue
         frames[symbol] = frame
-        entry = evaluate_tree(frame, definition.entry)
-        exit_ = evaluate_tree(frame, definition.exit)
-        raw_signals[symbol] = (entry, exit_)
-        raw_protection_atr[symbol] = {
-            name: atr(frame, guard.atr_period)
-            for name, guard in [
-                ("stop", definition.order.stop_loss),
-                ("take", definition.order.take_profit),
-            ]
-            if guard is not None and guard.mode == "atr"
-        }
 
     if not frames:
         raise ValueError("没有可用于回测的K线数据")
@@ -230,49 +264,198 @@ def run_backtest(
     if timeline.empty:
         raise ValueError("回测区间没有K线数据")
 
-    # Precompute timeline metadata once before the bar loop.
-    allowed_weekdays = frozenset(definition.schedule.weekdays)
     if isinstance(timeline, pd.DatetimeIndex):
         ny_timeline = (
             timeline.tz_convert("America/New_York") if timeline.tz is not None else timeline
         )
-        session_dates = ny_timeline.date.tolist()
-        weekday_allowed = [int(w) in allowed_weekdays for w in ny_timeline.weekday]
-        timestamps = timeline.tolist()
+        session_dates = tuple(ny_timeline.date.tolist())
+        weekdays = tuple(int(w) for w in ny_timeline.weekday)
+        timestamps = tuple(timeline.tolist())
     else:
-        timestamps = [pd.Timestamp(ts) for ts in timeline]
-        session_dates = [
+        timestamps = tuple(pd.Timestamp(ts) for ts in timeline)
+        session_dates = tuple(
             (ts.tz_convert("America/New_York") if ts.tzinfo else ts).date() for ts in timestamps
-        ]
-        weekday_allowed = [d.weekday() in allowed_weekdays for d in session_dates]
-    timestamp_isos = [ts.isoformat() for ts in timestamps]
+        )
+        weekdays = tuple(d.weekday() for d in session_dates)
+    timestamp_isos = tuple(ts.isoformat() for ts in timestamps)
 
-    # Pre-extract NumPy arrays and align each symbol's bar indices to timeline.
-    symbol_data: dict[str, _SymbolData] = {}
+    symbols: dict[str, PreparedSymbolMarket] = {}
     for symbol, frame in frames.items():
-        entry_series, exit_series = raw_signals[symbol]
-        atr_map = raw_protection_atr[symbol]
-        symbol_data[symbol] = _SymbolData(
+        symbols[symbol] = PreparedSymbolMarket(
             frame=frame,
             index=frame.index,
-            open=frame["open"].to_numpy(dtype=np.float64, copy=False),
-            high=frame["high"].to_numpy(dtype=np.float64, copy=False),
-            low=frame["low"].to_numpy(dtype=np.float64, copy=False),
-            close=frame["close"].to_numpy(dtype=np.float64, copy=False),
-            entry=entry_series.fillna(False).to_numpy(dtype=bool, copy=False),
-            exit=exit_series.fillna(False).to_numpy(dtype=bool, copy=False),
-            stop_atr=(
-                atr_map["stop"].to_numpy(dtype=np.float64, copy=False)
-                if "stop" in atr_map
-                else None
-            ),
-            take_atr=(
-                atr_map["take"].to_numpy(dtype=np.float64, copy=False)
-                if "take" in atr_map
-                else None
-            ),
+            open=_readonly_array(frame["open"].to_numpy(dtype=np.float64, copy=False)),
+            high=_readonly_array(frame["high"].to_numpy(dtype=np.float64, copy=False)),
+            low=_readonly_array(frame["low"].to_numpy(dtype=np.float64, copy=False)),
+            close=_readonly_array(frame["close"].to_numpy(dtype=np.float64, copy=False)),
             data_feed=frame.attrs.get("data_feed"),
-            positions=frame.index.get_indexer(timeline),
+            positions=_readonly_array(frame.index.get_indexer(timeline)),
+        )
+
+    benchmark_frame: pd.DataFrame | None = None
+    if benchmark is not None and not benchmark.empty:
+        normalized_benchmark = ensure_frame(benchmark)
+        if not normalized_benchmark.empty:
+            benchmark_frame = normalized_benchmark
+
+    window = PreparedMarketWindow(
+        symbols=symbols,
+        timestamps=timestamps,
+        timestamp_isos=timestamp_isos,
+        session_dates=session_dates,
+        weekdays=weekdays,
+        benchmark_frame=benchmark_frame,
+        indicator_caches={symbol: {} for symbol in symbols},
+        tree_caches={symbol: {} for symbol in symbols},
+        atr_caches={symbol: {} for symbol in symbols},
+    )
+    if benchmark_frame is not None and initial_cash is not None:
+        window.get_benchmark_curve(initial_cash)
+    return window
+
+
+def prepare_backtest_signals(
+    definition: RuleDefinition,
+    prepared_window: PreparedMarketWindow,
+) -> PreparedSignals:
+    entry_key = _canonical_tree_key(definition.entry)
+    exit_key = _canonical_tree_key(definition.exit)
+    stop_guard = definition.order.stop_loss
+    take_guard = definition.order.take_profit
+    stop_period = (
+        int(stop_guard.atr_period) if stop_guard is not None and stop_guard.mode == "atr" else None
+    )
+    take_period = (
+        int(take_guard.atr_period) if take_guard is not None and take_guard.mode == "atr" else None
+    )
+
+    symbol_signals: dict[str, _SymbolSignals] = {}
+    for symbol, market in prepared_window.symbols.items():
+        ind_cache = prepared_window.indicator_caches.setdefault(symbol, {})
+        tree_cache = prepared_window.tree_caches.setdefault(symbol, {})
+        atr_cache = prepared_window.atr_caches.setdefault(symbol, {})
+
+        entry_arr = tree_cache.get(entry_key)
+        if entry_arr is None:
+            entry_series = evaluate_tree(
+                market.frame, definition.entry, normalized=True, cache=ind_cache
+            )
+            entry_arr = _readonly_array(entry_series.fillna(False).to_numpy(dtype=bool, copy=False))
+            tree_cache[entry_key] = entry_arr
+
+        exit_arr = tree_cache.get(exit_key)
+        if exit_arr is None:
+            exit_series = evaluate_tree(
+                market.frame, definition.exit, normalized=True, cache=ind_cache
+            )
+            exit_arr = _readonly_array(exit_series.fillna(False).to_numpy(dtype=bool, copy=False))
+            tree_cache[exit_key] = exit_arr
+
+        stop_atr_arr: np.ndarray | None = None
+        if stop_period is not None:
+            stop_atr_arr = atr_cache.get(stop_period)
+            if stop_atr_arr is None:
+                stop_atr_arr = _readonly_array(
+                    atr(market.frame, stop_period).to_numpy(dtype=np.float64, copy=False)
+                )
+                atr_cache[stop_period] = stop_atr_arr
+
+        take_atr_arr: np.ndarray | None = None
+        if take_period is not None:
+            take_atr_arr = atr_cache.get(take_period)
+            if take_atr_arr is None:
+                take_atr_arr = _readonly_array(
+                    atr(market.frame, take_period).to_numpy(dtype=np.float64, copy=False)
+                )
+                atr_cache[take_period] = take_atr_arr
+
+        symbol_signals[symbol] = _SymbolSignals(
+            entry=entry_arr,
+            exit=exit_arr,
+            stop_atr=stop_atr_arr,
+            take_atr=take_atr_arr,
+        )
+
+    weekday_allowed = prepared_window.get_weekday_allowed(definition.schedule.weekdays)
+    return PreparedSignals(symbol_signals=symbol_signals, weekday_allowed=weekday_allowed)
+
+
+def run_backtest(
+    definition: RuleDefinition,
+    bars_by_symbol: dict[str, pd.DataFrame],
+    initial_cash: float = 100_000,
+    slippage_bps: float = 5,
+    commission: float = 0,
+    benchmark: pd.DataFrame | None = None,
+    *,
+    start: Any = None,
+    risk_settings: dict[str, Any] | None = None,
+    fractionable: bool = True,
+    intrabar: str = "conservative",
+    intrabar_resolver: IntrabarResolver | None = None,
+    prepared_window: PreparedMarketWindow | None = None,
+    prepared_signals: PreparedSignals | None = None,
+) -> BacktestResult:
+    """Simulate ``definition`` on completed bars.
+
+    ``intrabar`` decides bars whose high/low order is unknown (stop and take
+    both touched, or a take touched in the bar where a limit entry filled):
+    ``conservative`` assumes the worse order, ``optimistic`` the better one.
+    ``intrabar_resolver`` may return finer bars for such a bar; when it does
+    the real order is used instead and the event counts as resolved.
+    """
+    if intrabar not in {"conservative", "optimistic"}:
+        raise ValueError("intrabar must be conservative or optimistic")
+    required_bars = max(definition.warmup_bars, required_history(definition))
+    limits = risk_settings or {}
+    loss_limit = limits.get("max_daily_loss_pct")
+    drawdown_limit = limits.get("max_intraday_drawdown_pct")
+    entry_limits = EntryLimits(
+        global_symbol_pct=limits.get("max_symbol_pct") or 100,
+        strategy_symbol_pct=definition.risk.max_symbol_pct,
+        total_exposure_pct=limits.get("max_total_exposure_pct") or 100,
+        max_positions=min(definition.risk.max_positions, limits.get("max_positions") or 30),
+    )
+    allocation = definition.position.allocation
+    bar_delta = TIMEFRAME_DELTA[definition.timeframe]
+
+    market_window = (
+        prepared_window
+        if prepared_window is not None
+        else prepare_market_window(
+            bars_by_symbol,
+            start=start,
+            benchmark=benchmark,
+            initial_cash=initial_cash,
+        )
+    )
+    signals = (
+        prepared_signals
+        if prepared_signals is not None
+        else prepare_backtest_signals(definition, market_window)
+    )
+
+    timestamps = market_window.timestamps
+    timestamp_isos = market_window.timestamp_isos
+    session_dates = market_window.session_dates
+    weekday_allowed = signals.weekday_allowed
+
+    symbol_data: dict[str, _SymbolData] = {}
+    for symbol, market in market_window.symbols.items():
+        sig = signals.symbol_signals[symbol]
+        symbol_data[symbol] = _SymbolData(
+            frame=market.frame,
+            index=market.index,
+            open=market.open,
+            high=market.high,
+            low=market.low,
+            close=market.close,
+            entry=sig.entry,
+            exit=sig.exit,
+            stop_atr=sig.stop_atr,
+            take_atr=sig.take_atr,
+            data_feed=market.data_feed,
+            positions=market.positions,
         )
     symbol_items = list(symbol_data.items())
 
@@ -833,19 +1016,20 @@ def run_backtest(
     if metrics:
         metrics["intrabar_ambiguous"] = intrabar_stats["ambiguous"]
         metrics["intrabar_resolved"] = intrabar_stats["resolved"]
-    benchmark_curve = (
-        build_benchmark_curve(
+    if market_window.benchmark_frame is not None:
+        benchmark_curve = market_window.get_benchmark_curve(initial_cash)
+    elif benchmark is not None and not benchmark.empty:
+        benchmark_curve = build_benchmark_curve(
             benchmark,
             initial_cash,
             timestamps,
         )
-        if benchmark is not None and not benchmark.empty
-        else []
-    )
+    else:
+        benchmark_curve = []
     sample_indices = curve_sample_indices(equity_points, MAX_CHART_POINTS)
     sampled_equity = [equity_points[index] for index in sample_indices]
     sampled_benchmark = (
-        [benchmark_curve[index] for index in sample_indices] if benchmark_curve else []
+        [dict(benchmark_curve[index]) for index in sample_indices] if benchmark_curve else []
     )
     # Never infer annual returns from the year a position happens to be sold,
     # or from a downsampled chart that might skip the last session of a year.
@@ -967,9 +1151,12 @@ def curve_sample_indices(
 def build_benchmark_curve(
     frame: pd.DataFrame,
     initial_cash: float,
-    timestamps: list[pd.Timestamp] | None = None,
+    timestamps: list[pd.Timestamp] | tuple[pd.Timestamp, ...] | None = None,
+    *,
+    normalized: bool = False,
 ) -> list[dict[str, Any]]:
-    frame = ensure_frame(frame)
+    if not normalized:
+        frame = ensure_frame(frame)
     if frame.empty:
         return []
     prices = frame["close"].astype(float)

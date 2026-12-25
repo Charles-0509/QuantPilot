@@ -18,7 +18,15 @@ import pandas as pd
 
 from app.schemas import BacktestRequest, RuleDefinition
 
-from .backtest import FILL_MODEL_VERSION, MAX_INTRABAR_RESOLUTIONS, run_backtest
+from .backtest import (
+    FILL_MODEL_VERSION,
+    MAX_INTRABAR_RESOLUTIONS,
+    PreparedMarketWindow,
+    PreparedSignals,
+    prepare_backtest_signals,
+    prepare_market_window,
+    run_backtest,
+)
 from .backtest_compare import compare_feeds
 from .instruments import is_option_symbol
 from .option_backtest import ReplayOptionHistory, run_option_backtest
@@ -206,6 +214,8 @@ def run_stock_backtest(
     intrabar_merge_gap: pd.Timedelta = INTRABAR_MERGE_GAP,
     intrabar_max_chunk_span: pd.Timedelta = INTRABAR_MAX_CHUNK_SPAN,
     intrabar_fetch_workers: int = INTRABAR_FETCH_WORKERS,
+    prepared_window: PreparedMarketWindow | None = None,
+    prepared_signals: PreparedSignals | None = None,
     **kwargs,
 ):
     """Run with intrabar handling; returns ``(result, minute_frames, fill_model)``.
@@ -216,9 +226,24 @@ def run_stock_backtest(
     bars only (bounded); unresolved ones are reported under both a
     conservative and an optimistic assumption.
     """
+    window = (
+        prepared_window
+        if prepared_window is not None
+        else prepare_market_window(
+            frames,
+            start=kwargs.get("start"),
+            benchmark=kwargs.get("benchmark"),
+            initial_cash=kwargs.get("initial_cash", 100_000),
+        )
+    )
+    signals = (
+        prepared_signals
+        if prepared_signals is not None
+        else prepare_backtest_signals(definition, window)
+    )
     minute_frames = dict(minute_frames or {})
     if (fetch_minutes_batch is not None or fetch_minutes is not None) and not minute_frames:
-        probe = run_backtest(definition, frames, intrabar="conservative", **kwargs)
+        probe = run_backtest(definition, frames, intrabar="conservative", prepared_window=window, prepared_signals=signals, **kwargs)
         windows = _dedupe_intrabar_windows(probe.intrabar_windows, MAX_INTRABAR_RESOLUTIONS)
         collected: dict[str, list[pd.DataFrame]] = {}
         if fetch_minutes_batch is not None and windows:
@@ -269,7 +294,13 @@ def run_stock_backtest(
             minute_frames[symbol] = merged[~merged.index.duplicated(keep="last")]
     resolver = FrameResolver(minute_frames) if minute_frames else None
     result = run_backtest(
-        definition, frames, intrabar="conservative", intrabar_resolver=resolver, **kwargs
+        definition,
+        frames,
+        intrabar="conservative",
+        intrabar_resolver=resolver,
+        prepared_window=window,
+        prepared_signals=signals,
+        **kwargs,
     )
     ambiguous = int(result.metrics.get("intrabar_ambiguous") or 0)
     resolved = int(result.metrics.get("intrabar_resolved") or 0)
@@ -285,7 +316,13 @@ def run_stock_backtest(
     }
     if result.metrics and ambiguous > resolved:
         optimistic = run_backtest(
-            definition, frames, intrabar="optimistic", intrabar_resolver=resolver, **kwargs
+            definition,
+            frames,
+            intrabar="optimistic",
+            intrabar_resolver=resolver,
+            prepared_window=window,
+            prepared_signals=signals,
+            **kwargs,
         )
         result.metrics["intrabar_scenarios"] = {
             "conservative": scenario_summary(result.metrics),

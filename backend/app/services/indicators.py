@@ -57,7 +57,9 @@ def atr(frame: pd.DataFrame, period: int = 14) -> pd.Series:
 def _operand_cache_key(operand: Operand, *, offset: int | None = None) -> tuple[Any, ...]:
     resolved_offset = int(operand.offset or 0) if offset is None else offset
     field = (operand.field or "value") if operand.kind == "indicator" else operand.field
-    sorted_params = tuple(sorted((operand.params or {}).items()))
+    sorted_params = tuple(
+        (key, (isinstance(val, bool), val)) for key, val in sorted((operand.params or {}).items())
+    )
     return (
         operand.kind,
         field,

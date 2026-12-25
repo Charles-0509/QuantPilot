@@ -10,7 +10,7 @@ dependencies = [
     "alembic>=1.14,<2",
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.7,<3",
-    "alpaca-py==0.43.5",
+    "alpaca-py==0.45.0",
     "requests>=2.32,<3",
     "pandas>=2.2,<3",
     "numpy>=2.0,<3",

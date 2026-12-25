@@ -1,9 +1,9 @@
 import {
-  forwardRef,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
   type PropsWithChildren,
   type ReactNode,
+  type Ref,
 } from 'react'
 import {
   AlertTriangle,
@@ -190,17 +190,18 @@ export function Badge({
   return <span className={`badge badge-${tone}`}>{children}</span>
 }
 
-export const Button = forwardRef<
-  HTMLButtonElement,
-  PropsWithChildren<
-    ButtonHTMLAttributes<HTMLButtonElement> & {
-      variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
-    }
-  >
->(function Button(
-  { children, variant = 'primary', className = '', ...props },
+export function Button({
+  children,
+  variant = 'primary',
+  className = '',
   ref,
-) {
+  ...props
+}: PropsWithChildren<
+  ButtonHTMLAttributes<HTMLButtonElement> & {
+    variant?: 'primary' | 'secondary' | 'danger' | 'ghost'
+    ref?: Ref<HTMLButtonElement>
+  }
+>) {
   return (
     <button
       ref={ref}
@@ -210,7 +211,7 @@ export const Button = forwardRef<
       {children}
     </button>
   )
-})
+}
 
 export function StatCard({
   label,

@@ -23,9 +23,9 @@ function renderPage(wsStatus: WsConnectionState = 'connected') {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <WsStatusContext.Provider value={wsStatus}>
+        <WsStatusContext value={wsStatus}>
           <Dashboard />
-        </WsStatusContext.Provider>
+        </WsStatusContext>
       </QueryClientProvider>
     </MemoryRouter>,
   )

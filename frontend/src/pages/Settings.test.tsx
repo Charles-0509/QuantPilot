@@ -7,7 +7,13 @@ import {
   waitFor,
 } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import {
+  createMemoryRouter,
+  Link,
+  MemoryRouter,
+  RouterProvider,
+  useLocation,
+} from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BROKER_INVALIDATE_KEYS, BROKER_REMOVE_KEYS } from '../queryCache'
 import SettingsPage from './Settings'
@@ -407,5 +413,51 @@ describe('SettingsPage', () => {
     expect(
       api.mock.calls.filter(([path]) => path === '/api/connection'),
     ).toHaveLength(0)
+  })
+  it('prompts with ConfirmDialog when leaving /settings with unsaved broker or AI settings edits', async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const router = createMemoryRouter(
+      [
+        {
+          path: '/settings',
+          element: (
+            <div>
+              <Link to="/strategies">离开去策略库</Link>
+              <SettingsPage />
+            </div>
+          ),
+        },
+        { path: '/strategies', element: <div>策略库目标页</div> },
+      ],
+      { initialEntries: ['/settings'] },
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    )
+
+    // Edit broker selection to make BrokerSettingsPanel dirty
+    const brokerSelect = await screen.findByLabelText('选择券商')
+    fireEvent.change(brokerSelect, { target: { value: 'ibkr' } })
+
+    // Attempt to leave /settings -> ConfirmDialog opens
+    fireEvent.click(screen.getByRole('link', { name: '离开去策略库' }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.queryByText('策略库目标页')).not.toBeInTheDocument()
+
+    // Cancel keeps user on /settings
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+
+    // Confirming discard proceeds to /strategies
+    fireEvent.click(screen.getByRole('link', { name: '离开去策略库' }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '放弃更改' }))
+    expect(await screen.findByText('策略库目标页')).toBeInTheDocument()
   })
 })

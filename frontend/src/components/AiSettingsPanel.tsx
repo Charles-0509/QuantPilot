@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Sparkles } from 'lucide-react'
 import { api } from '../api'
 import type { AiProvider, AiSettings } from '../types'
 import { Badge, Button, Callout, Card, ErrorPanel, Field } from './UI'
+import RemoteUpdateBanner from './RemoteUpdateBanner'
+import { useDirtyFormSync } from '../hooks/useDirtyFormSync'
 import ConfirmDialog from './ConfirmDialog'
 
 const PROVIDER_LABELS: Record<AiProvider, string> = {
@@ -68,7 +70,37 @@ const PRESETS: Array<{
   },
 ]
 
-export default function AiSettingsPanel() {
+function serializeAiDraft(draft: {
+  provider: AiProvider
+  baseUrl: string
+  model: string
+  apiKey: string
+}) {
+  return JSON.stringify(draft)
+}
+
+function serializeAiServer(settings: AiSettings) {
+  return JSON.stringify({
+    configured: settings.configured,
+    provider: settings.provider,
+    base_url: settings.base_url,
+    model: settings.model,
+    updated_at: settings.updated_at,
+  })
+}
+
+const DEFAULT_AI_DRAFT = serializeAiDraft({
+  provider: 'openai',
+  baseUrl: '',
+  model: '',
+  apiKey: '',
+})
+
+export default function AiSettingsPanel({
+  onDirtyChange,
+}: {
+  onDirtyChange?: (dirty: boolean) => void
+} = {}) {
   const client = useQueryClient()
   const settings = useQuery({
     queryKey: ['ai-settings'],
@@ -80,31 +112,95 @@ export default function AiSettingsPanel() {
   const [apiKey, setApiKey] = useState('')
   const [removeModalOpen, setRemoveModalOpen] = useState(false)
   const [removeError, setRemoveError] = useState('')
-  const [syncedSettings, setSyncedSettings] = useState<AiSettings | undefined>(
-    undefined,
-  )
-  if (settings.data !== syncedSettings) {
-    setSyncedSettings(settings.data)
-    if (settings.data?.configured) {
-      setProvider(settings.data.provider)
-      setBaseUrl(settings.data.base_url)
-      setModel(settings.data.model)
+  const [baselineDraft, setBaselineDraft] = useState<string>(DEFAULT_AI_DRAFT)
+
+  const currentDraft = serializeAiDraft({ provider, baseUrl, model, apiKey })
+  const isDirty = currentDraft !== baselineDraft
+
+  const applyServerSettings = useCallback((loaded: AiSettings) => {
+    if (loaded.configured) {
+      setProvider(loaded.provider)
+      setBaseUrl(loaded.base_url)
+      setModel(loaded.model)
+      setApiKey('')
+      setBaselineDraft(
+        serializeAiDraft({
+          provider: loaded.provider,
+          baseUrl: loaded.base_url,
+          model: loaded.model,
+          apiKey: '',
+        }),
+      )
+    } else {
+      setProvider('openai')
+      setBaseUrl('')
+      setModel('')
+      setApiKey('')
+      setBaselineDraft(DEFAULT_AI_DRAFT)
     }
-  }
+  }, [])
+
+  const {
+    hasRemoteUpdate,
+    reloadFromServer,
+    keepLocalDraft,
+    markSynced,
+    clearRemoteUpdate,
+  } = useDirtyFormSync({
+    data: settings.data,
+    isDirty,
+    getSnapshot: serializeAiServer,
+    onSync: applyServerSettings,
+  })
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false)
+    }
+  }, [onDirtyChange])
+
   const body = () =>
     JSON.stringify({ provider, base_url: baseUrl, model, api_key: apiKey })
-  const done = () => {
-    setApiKey('')
-    client.invalidateQueries({ queryKey: ['ai-settings'] })
-  }
   const save = useMutation({
     mutationFn: () =>
       api<AiSettings>('/api/ai/settings', { method: 'PUT', body: body() }),
-    onSuccess: done,
+    onSuccess: (saved) => {
+      const nextProvider = saved?.configured ? saved.provider : provider
+      const nextBaseUrl = saved?.configured ? saved.base_url : baseUrl
+      const nextModel = saved?.configured ? saved.model : model
+      setProvider(nextProvider)
+      setBaseUrl(nextBaseUrl)
+      setModel(nextModel)
+      setApiKey('')
+      setBaselineDraft(
+        serializeAiDraft({
+          provider: nextProvider,
+          baseUrl: nextBaseUrl,
+          model: nextModel,
+          apiKey: '',
+        }),
+      )
+      if (saved) markSynced(saved)
+      else clearRemoteUpdate()
+      client.invalidateQueries({ queryKey: ['ai-settings'] })
+    },
   })
   const remove = useMutation({
     mutationFn: () => api<AiSettings>('/api/ai/settings', { method: 'DELETE' }),
-    onSuccess: done,
+    onSuccess: (removed) => {
+      setProvider('openai')
+      setBaseUrl('')
+      setModel('')
+      setApiKey('')
+      setBaselineDraft(DEFAULT_AI_DRAFT)
+      if (removed) markSynced(removed)
+      else clearRemoteUpdate()
+      client.invalidateQueries({ queryKey: ['ai-settings'] })
+    },
   })
   const confirmRemove = () => {
     setRemoveError('')
@@ -164,6 +260,13 @@ export default function AiSettingsPanel() {
             {settings.data?.configured ? '已配置' : '未配置'}
           </Badge>
         </div>
+        {hasRemoteUpdate && (
+          <RemoteUpdateBanner
+            onReload={reloadFromServer}
+            onKeepDraft={keepLocalDraft}
+            style={{ marginBottom: 12 }}
+          />
+        )}
         <div
           style={{
             display: 'flex',

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -6,7 +7,12 @@ import {
   waitFor,
 } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import {
+  createMemoryRouter,
+  NavLink,
+  Outlet,
+  RouterProvider,
+} from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Strategy } from '../types'
 import StrategyEditor from './StrategyEditor'
@@ -96,23 +102,47 @@ const templateStrategy: Strategy = {
   },
 }
 
-function renderEditor(initialPath = '/strategies/new') {
+function TestShellLayout() {
+  return (
+    <div>
+      <nav aria-label="主导航">
+        <NavLink to="/dashboard">总览</NavLink>
+        <NavLink to="/strategies">策略库</NavLink>
+      </nav>
+      <Outlet />
+    </div>
+  )
+}
+
+function renderEditor(initialPath = '/strategies/new', history?: string[]) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
+  const entries = history ?? ['/strategies', initialPath]
+  const router = createMemoryRouter(
+    [
+      {
+        element: <TestShellLayout />,
+        children: [
+          { path: '/dashboard', element: <div>总览页</div> },
+          { path: '/strategies', element: <div>策略库列表页</div> },
+          { path: '/strategies/new', element: <StrategyEditor /> },
+          { path: '/strategies/:id', element: <StrategyEditor /> },
+          { path: '/backtests', element: <div>回测实验室页</div> },
+          { path: '/trading', element: <div>自动交易页</div> },
+        ],
+      },
+    ],
+    { initialEntries: entries, initialIndex: entries.length - 1 },
+  )
+  const utils = render(
     <ToastProvider>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <QueryClientProvider client={client}>
-          <Routes>
-            <Route path="/strategies" element={<div>策略库列表页</div>} />
-            <Route path="/strategies/new" element={<StrategyEditor />} />
-            <Route path="/strategies/:id" element={<StrategyEditor />} />
-          </Routes>
-        </QueryClientProvider>
-      </MemoryRouter>
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
     </ToastProvider>,
   )
+  return { ...utils, router, client }
 }
 
 describe('StrategyEditor', () => {
@@ -266,25 +296,131 @@ describe('StrategyEditor', () => {
     expect(screen.getByTestId('position-unit')).toHaveTextContent('张')
   })
 
-  it('guards unsaved changes on back navigation and attaches beforeunload listener when dirty', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
-    renderEditor('/strategies/new')
+  it('guards unsaved changes with ConfirmDialog on back button, sidebar link, header link, and browser back without calling window.confirm', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm')
+    const { router } = renderEditor('/strategies/new')
 
     fireEvent.change(screen.getByLabelText('策略名称'), {
       target: { value: '已修改策略' },
     })
 
+    expect(screen.getByText('未保存更改')).toBeInTheDocument()
+
     const beforeUnloadEvent = new Event('beforeunload', { cancelable: true })
     window.dispatchEvent(beforeUnloadEvent)
     expect(beforeUnloadEvent.defaultPrevented).toBe(true)
 
+    // Back button opens ConfirmDialog instead of window.confirm
     fireEvent.click(screen.getByRole('button', { name: /返回策略库/ }))
-    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(screen.queryByText('策略库列表页')).not.toBeInTheDocument()
 
-    confirmSpy.mockReturnValue(true)
-    fireEvent.click(screen.getByRole('button', { name: /返回策略库/ }))
+    // Cancel stays on editor
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+
+    // Sidebar NavLink also opens ConfirmDialog
+    fireEvent.click(screen.getByRole('link', { name: '总览' }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+
+    // Browser back also opens ConfirmDialog
+    await act(async () => {
+      await router.navigate(-1)
+    })
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+
+    // Confirming discard proceeds to strategies list
+    fireEvent.click(screen.getByRole('button', { name: '放弃更改' }))
     expect(await screen.findByText('策略库列表页')).toBeInTheDocument()
+    expect(confirmSpy).not.toHaveBeenCalled()
+  })
+
+  it('preserves local edits on enable/disable refetch, shows server-update banner, and redirects after save without prompting', async () => {
+    let serverStrategy: Strategy = {
+      ...(existingStrategy as Strategy),
+      enabled: false,
+      updated_at: '2026-07-10T00:00:00Z',
+    }
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({
+          configured: false,
+          provider: 'openai',
+          base_url: '',
+          model: '',
+          updated_at: null,
+        })
+      }
+      if (path === '/api/strategies/strat-42' && !init) {
+        return Promise.resolve({ ...serverStrategy })
+      }
+      if (
+        path === '/api/strategies/strat-42/enable' &&
+        init?.method === 'POST'
+      ) {
+        serverStrategy = {
+          ...serverStrategy,
+          enabled: true,
+          updated_at: '2026-07-10T00:05:00Z',
+        }
+        return Promise.resolve({ ...serverStrategy })
+      }
+      if (path === '/api/strategies/strat-42' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body))
+        serverStrategy = {
+          ...serverStrategy,
+          version: serverStrategy.version + 1,
+          updated_at: '2026-07-10T00:10:00Z',
+          definition: body.definition,
+        }
+        return Promise.resolve({ ...serverStrategy })
+      }
+      return Promise.reject(new Error(`unexpected request ${path}`))
+    })
+
+    renderEditor('/strategies/strat-42')
+    const nameInput = await screen.findByLabelText('策略名称')
+    expect(nameInput).toHaveValue('原有策略')
+
+    // Edit strategy name and add a rule card condition
+    fireEvent.change(nameInput, { target: { value: '未保存的新规则名称' } })
+    expect(screen.getByText('未保存更改')).toBeInTheDocument()
+
+    // Click enable -> invalidates ['strategy', 'strat-42'] and refetches
+    fireEvent.click(screen.getByRole('button', { name: /启用策略/ }))
+
+    // Non-destructive server-update banner appears and local edits remain intact
+    expect(
+      await screen.findByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('策略名称')).toHaveValue('未保存的新规则名称')
+
+    // Header links (/backtests and /trading) are guarded by ConfirmDialog
+    fireEvent.click(screen.getByRole('link', { name: /去回测/ }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+
+    // Keep current draft dismisses banner while preserving edits
+    fireEvent.click(screen.getByRole('button', { name: '保留当前草稿' }))
+    expect(
+      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).not.toBeInTheDocument()
+    expect(screen.getByLabelText('策略名称')).toHaveValue('未保存的新规则名称')
+
+    // Save & backtest redirects cleanly without triggering ConfirmDialog
+    fireEvent.click(screen.getByRole('button', { name: /保存并回测/ }))
+    expect(await screen.findByText('回测实验室页')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })
 
@@ -356,14 +492,15 @@ describe('StrategyEditor save confirmation and cache invalidation', () => {
     })
     const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
 
+    const router = createMemoryRouter(
+      [{ path: '/strategies/:id', element: <StrategyEditor /> }],
+      { initialEntries: ['/strategies/strat-42'] },
+    )
+
     render(
       <ToastProvider>
         <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={['/strategies/strat-42']}>
-            <Routes>
-              <Route path="/strategies/:id" element={<StrategyEditor />} />
-            </Routes>
-          </MemoryRouter>
+          <RouterProvider router={router} />
         </QueryClientProvider>
       </ToastProvider>,
     )

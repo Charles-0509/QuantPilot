@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, PlugZap, ShieldCheck } from 'lucide-react'
 import { api } from '../api'
@@ -7,6 +7,8 @@ import { Badge, Button, Callout, Card, Field, ToggleSwitch } from './UI'
 import ConfirmDialog from './ConfirmDialog'
 import Modal from './Modal'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
+import RemoteUpdateBanner from './RemoteUpdateBanner'
+import { useDirtyFormSync } from '../hooks/useDirtyFormSync'
 
 export type BrokerConfig = {
   broker: 'alpaca' | 'ibkr'
@@ -32,13 +34,42 @@ type Challenge = {
   expires_at: string
 }
 
-export default function BrokerSettingsPanel() {
+function serializeBrokerDraft(c: BrokerConfig) {
+  return JSON.stringify({
+    broker: c.broker,
+    trading_mode: c.trading_mode,
+    ibkr_gateway_url: c.ibkr_gateway_url,
+    ibkr_account_id: c.ibkr_account_id,
+    ibkr_verify_tls: c.ibkr_verify_tls,
+  })
+}
+
+function serializeBrokerServer(c: BrokerConfig) {
+  return JSON.stringify({
+    broker: c.broker,
+    trading_mode: c.trading_mode,
+    ibkr_gateway_url: c.ibkr_gateway_url,
+    ibkr_account_id: c.ibkr_account_id,
+    ibkr_verify_tls: c.ibkr_verify_tls,
+    revision: c.revision,
+    market_data_source: c.market_data_source ?? 'alpaca',
+  })
+}
+
+export default function BrokerSettingsPanel({
+  onDirtyChange,
+}: {
+  onDirtyChange?: (dirty: boolean) => void
+} = {}) {
   const client = useQueryClient()
   const config = useQuery({
     queryKey: ['broker-config'],
     queryFn: () => api<BrokerConfig>('/api/brokers/config'),
   })
   const [target, setTarget] = useState<BrokerConfig>(defaults)
+  const [baselineDraft, setBaselineDraft] = useState<string>(() =>
+    serializeBrokerDraft(defaults),
+  )
   const [accounts, setAccounts] = useState<
     Array<{ account_id: string; paper: boolean }>
   >([])
@@ -52,13 +83,36 @@ export default function BrokerSettingsPanel() {
   const [pendingTarget, setPendingTarget] = useState<BrokerConfig | null>(null)
   const pendingTargetRef = useRef<BrokerConfig | null>(null)
   const input = useRef<HTMLInputElement>(null)
-  const [syncedConfig, setSyncedConfig] = useState<BrokerConfig | undefined>(
-    undefined,
-  )
-  if (config.data !== syncedConfig) {
-    setSyncedConfig(config.data)
-    if (config.data?.broker) setTarget(config.data)
-  }
+
+  const isDirty =
+    Boolean(config.data?.broker) &&
+    serializeBrokerDraft(target) !== baselineDraft
+
+  const applyServerConfig = useCallback((loaded: BrokerConfig) => {
+    if (loaded.broker) {
+      setTarget(loaded)
+      setBaselineDraft(serializeBrokerDraft(loaded))
+    }
+  }, [])
+
+  const { hasRemoteUpdate, reloadFromServer, keepLocalDraft, markSynced } =
+    useDirtyFormSync({
+      data: config.data?.broker ? config.data : undefined,
+      isDirty,
+      getSnapshot: serializeBrokerServer,
+      onSync: applyServerConfig,
+    })
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty)
+  }, [isDirty, onDirtyChange])
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false)
+    }
+  }, [onDirtyChange])
+
   useEffect(() => {
     if (modalOpen) input.current?.focus()
   }, [modalOpen, challenge])
@@ -89,6 +143,8 @@ export default function BrokerSettingsPanel() {
       }),
     onSuccess: (saved) => {
       setTarget(saved)
+      setBaselineDraft(serializeBrokerDraft(saved))
+      markSynced(saved)
       resetConsent()
       setPaperConfirmOpen(false)
       setPaperConfirmError('')
@@ -198,6 +254,12 @@ export default function BrokerSettingsPanel() {
           </Badge>
         </div>
         <div className="form-section">
+          {hasRemoteUpdate && (
+            <RemoteUpdateBanner
+              onReload={reloadFromServer}
+              onKeepDraft={keepLocalDraft}
+            />
+          )}
           <Field label="选择券商">
             <select
               aria-label="选择券商"

@@ -73,6 +73,7 @@ export default function StrategyAssistant({
         if (req.timedOut) {
           throw new Error(
             'AI 生成策略超时（已超过 95 秒），请简化描述或稍后重试',
+            { cause: err },
           )
         }
         throw err

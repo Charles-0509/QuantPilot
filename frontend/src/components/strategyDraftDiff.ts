@@ -93,7 +93,7 @@ function formatPosition(def?: Partial<RuleDefinition> | null): string {
   const { mode, value, allow_pyramiding, max_additions, allocation } =
     def.position
   const kind = tradeKind(def as RuleDefinition)
-  let main = ''
+  let main: string
   if (mode === 'percent_equity') {
     main = `账户净值 ${value}%`
   } else if (mode === 'fixed_notional') {

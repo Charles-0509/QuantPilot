@@ -1324,45 +1324,49 @@ class TradingEngine:
             symbol,
             exclude_client_order_id=client_order_id,
         )
-        if actual_qty < -1e-6:
-            reason = "券商账户已出现空头持仓，禁止继续卖出"
-        elif not math.isfinite(intended_qty) or intended_qty <= 0:
-            reason = "待提交卖单数量无效"
-        elif (
-            any(row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol)
-            or self._ledger_by_symbol(symbol)[0].get(symbol, 0) > actual_qty + 1e-6
-            or (
-                strategy_id
-                and (
-                    intended_qty > self._owned_qty(strategy_id, symbol) + 1e-6
-                    or not self._control_allows(strategy_id)
+
+        def _check_sell_capacity() -> None:
+            if actual_qty < -1e-6:
+                reason = "券商账户已出现空头持仓，禁止继续卖出"
+            elif not math.isfinite(intended_qty) or intended_qty <= 0:
+                reason = "待提交卖单数量无效"
+            elif (
+                any(row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol)
+                or self._ledger_by_symbol(symbol)[0].get(symbol, 0) > actual_qty + 1e-6
+                or (
+                    strategy_id
+                    and (
+                        intended_qty > self._owned_qty(strategy_id, symbol) + 1e-6
+                        or not self._control_allows(strategy_id)
+                    )
                 )
+            ):
+                raise AlpacaTransientError("持仓归属、保护组或交易状态待核实，暂缓卖出")
+            elif reserved_qty + intended_qty > max(actual_qty, 0.0) + 1e-6:
+                reason = "卖单数量与其他开放卖单合计超过实际多头持仓"
+            else:
+                return
+            self._activate_execution_incident(
+                symbol,
+                reason,
+                details={
+                    **self._incident_snapshot_details(
+                        symbol,
+                        positions,
+                        open_orders,
+                        snapshot_started_at=started_at,
+                        positions_observed_at=positions_at,
+                        orders_observed_at=datetime.now(UTC).isoformat(),
+                    ),
+                    "source": "pre_submit_sell_capacity",
+                    "actual_qty": actual_qty,
+                    "reserved_sell_qty": reserved_qty,
+                    "intended_qty": intended_qty,
+                },
             )
-        ):
-            raise AlpacaTransientError("持仓归属、保护组或交易状态待核实，暂缓卖出")
-        elif reserved_qty + intended_qty > max(actual_qty, 0.0) + 1e-6:
-            reason = "卖单数量与其他开放卖单合计超过实际多头持仓"
-        else:
-            return
-        self._activate_execution_incident(
-            symbol,
-            reason,
-            details={
-                **self._incident_snapshot_details(
-                    symbol,
-                    positions,
-                    open_orders,
-                    snapshot_started_at=started_at,
-                    positions_observed_at=positions_at,
-                    orders_observed_at=datetime.now(UTC).isoformat(),
-                ),
-                "source": "pre_submit_sell_capacity",
-                "actual_qty": actual_qty,
-                "reserved_sell_qty": reserved_qty,
-                "intended_qty": intended_qty,
-            },
-        )
-        raise LongOnlyInvariantError(symbol, reason)
+            raise LongOnlyInvariantError(symbol, reason)
+
+        await asyncio.to_thread(_check_sell_capacity)
 
     @classmethod
     def _reserved_cover_qty(
@@ -1458,24 +1462,28 @@ class TradingEngine:
             "无法取得最新持仓和开放订单，已阻止做空卖单提交"
         )
         actual = self._position_qty(positions, symbol)
-        long_owned, short_owned = self._ledger_by_symbol(symbol)
-        if intended_qty <= 0 or intended_qty != math.floor(intended_qty):
-            raise LongOnlyInvariantError(symbol, "做空数量必须是正整数股")
-        if actual > 1e-6 or long_owned.get(symbol.upper(), 0.0) > 1e-6:
-            # A long holding is not a breach; selling into it would close it instead of opening a short.
-            raise LongOnlyInvariantError(symbol, "该标的存在多头持仓，已取消做空卖单")
-        if -actual > short_owned.get(symbol.upper(), 0.0) + 1e-6:
-            self._raise_short_incident(
-                symbol,
-                "券商空头数量超过策略归属，禁止继续做空",
-                positions,
-                open_orders,
-                times,
-                "pre_submit_short_capacity",
-                actual_qty=actual,
-                owned_short_qty=short_owned.get(symbol.upper(), 0.0),
-                intended_qty=intended_qty,
-            )
+
+        def _check_short_entry_capacity() -> None:
+            long_owned, short_owned = self._ledger_by_symbol(symbol)
+            if intended_qty <= 0 or intended_qty != math.floor(intended_qty):
+                raise LongOnlyInvariantError(symbol, "做空数量必须是正整数股")
+            if actual > 1e-6 or long_owned.get(symbol.upper(), 0.0) > 1e-6:
+                # A long holding is not a breach; selling into it would close it instead of opening a short.
+                raise LongOnlyInvariantError(symbol, "该标的存在多头持仓，已取消做空卖单")
+            if -actual > short_owned.get(symbol.upper(), 0.0) + 1e-6:
+                self._raise_short_incident(
+                    symbol,
+                    "券商空头数量超过策略归属，禁止继续做空",
+                    positions,
+                    open_orders,
+                    times,
+                    "pre_submit_short_capacity",
+                    actual_qty=actual,
+                    owned_short_qty=short_owned.get(symbol.upper(), 0.0),
+                    intended_qty=intended_qty,
+                )
+
+        await asyncio.to_thread(_check_short_entry_capacity)
 
     async def _verify_cover_capacity(
         self,
@@ -1493,37 +1501,43 @@ class TradingEngine:
         reserved = self._reserved_cover_qty(
             open_orders, symbol, exclude_client_order_id=client_order_id
         )
-        if actual > 1e-6:
-            reason = "做空标的出现券商多头持仓，禁止继续买入"
-        elif not math.isfinite(intended_qty) or intended_qty <= 0:
-            reason = "待提交平空买单数量无效"
-        elif reserved + intended_qty > max(-actual, 0.0) + 1e-6:
-            reason = "平空买单与其他开放买单合计超过实际空头"
-        elif (
-            abs(self._ledger_by_symbol(symbol)[1].get(symbol, 0) + actual) > 1e-6
-            or any(row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol)
-            or (
-                strategy_id
-                and (
-                    intended_qty > self._owned_short_qty(strategy_id, symbol) + 1e-6
-                    or not self._control_allows(strategy_id)
+
+        def _check_cover_capacity() -> None:
+            if actual > 1e-6:
+                reason = "做空标的出现券商多头持仓，禁止继续买入"
+            elif not math.isfinite(intended_qty) or intended_qty <= 0:
+                reason = "待提交平空买单数量无效"
+            elif reserved + intended_qty > max(-actual, 0.0) + 1e-6:
+                reason = "平空买单与其他开放买单合计超过实际空头"
+            elif (
+                abs(self._ledger_by_symbol(symbol)[1].get(symbol, 0) + actual) > 1e-6
+                or any(
+                    row.get("_group_unknown") for row in open_orders if row.get("symbol") == symbol
                 )
+                or (
+                    strategy_id
+                    and (
+                        intended_qty > self._owned_short_qty(strategy_id, symbol) + 1e-6
+                        or not self._control_allows(strategy_id)
+                    )
+                )
+            ):
+                raise AlpacaTransientError("空头归属、保护组或交易状态待核实，暂缓回补")
+            else:
+                return
+            self._raise_short_incident(
+                symbol,
+                reason,
+                positions,
+                open_orders,
+                times,
+                "pre_submit_cover_capacity",
+                actual_qty=actual,
+                reserved_cover_qty=reserved,
+                intended_qty=intended_qty,
             )
-        ):
-            raise AlpacaTransientError("空头归属、保护组或交易状态待核实，暂缓回补")
-        else:
-            return
-        self._raise_short_incident(
-            symbol,
-            reason,
-            positions,
-            open_orders,
-            times,
-            "pre_submit_cover_capacity",
-            actual_qty=actual,
-            reserved_cover_qty=reserved,
-            intended_qty=intended_qty,
-        )
+
+        await asyncio.to_thread(_check_cover_capacity)
 
     def _active_incident_symbols(self) -> list[str]:
         with SessionLocal() as db:
@@ -1917,7 +1931,9 @@ class TradingEngine:
                 ]
             )
             external_fills = await asyncio.to_thread(self._sync_audit_fills, observed_orders)
-            violations = self._audit_long_only_invariants(positions, open_orders)
+            violations = await asyncio.to_thread(
+                self._audit_long_only_invariants, positions, open_orders
+            )
             violations.update(
                 {
                     symbol: "REST 对账检测到未由 QuantPilot 跟踪的卖出增量"
@@ -1925,14 +1941,28 @@ class TradingEngine:
                 }
             )
             details = {}
-            entry_lag = {
-                symbol
-                for symbol in violations
-                if symbol not in external_fills
-                and self._possible_entry_snapshot_race(
-                    symbol, positions, open_orders, observed_orders
+            race_candidates = [symbol for symbol in violations if symbol not in external_fills]
+            if race_candidates:
+
+                def _find_entry_lag(
+                    candidates: list[str],
+                    snap_positions: list[dict[str, Any]],
+                    snap_open_orders: list[dict[str, Any]],
+                    snap_observed_orders: list[dict[str, Any]],
+                ) -> set[str]:
+                    return {
+                        symbol
+                        for symbol in candidates
+                        if self._possible_entry_snapshot_race(
+                            symbol, snap_positions, snap_open_orders, snap_observed_orders
+                        )
+                    }
+
+                entry_lag = await asyncio.to_thread(
+                    _find_entry_lag, race_candidates, positions, open_orders, observed_orders
                 )
-            }
+            else:
+                entry_lag = set()
             for symbol in violations:
                 snapshot = self._incident_snapshot_details(
                     symbol,
@@ -2012,7 +2042,9 @@ class TradingEngine:
             details[symbol]["symbol_endpoint_qty"] = quantity
             corrected = [row for row in positions if str(row.get("symbol")).upper() != symbol]
             corrected.append({"symbol": symbol, "qty": quantity})
-            current = self._audit_long_only_invariants(corrected, open_orders).get(symbol)
+            current = (
+                await asyncio.to_thread(self._audit_long_only_invariants, corrected, open_orders)
+            ).get(symbol)
             if current:
                 confirmed[symbol] = current
                 if current in {BROKER_SHORT_REASON, RESERVED_EXCEEDS_REASON}:
@@ -3257,7 +3289,7 @@ class TradingEngine:
         This path performs no Alpaca request when the outbox is empty.  A paused
         engine never reaches it because the run loop only evaluates while running.
         """
-        if not self._pending_submission_ids():
+        if not await asyncio.to_thread(self._pending_submission_ids):
             return
         try:
             clock = await asyncio.to_thread(self.alpaca.get_clock)
@@ -3273,7 +3305,9 @@ class TradingEngine:
             positions = await asyncio.to_thread(self.alpaca.get_positions)
             await self._refresh_risk_equity_snapshot(account, positions)
             raw_open_orders = await self._fresh_open_orders()
-            open_orders = self._enrich_open_orders(raw_open_orders, positions)
+            open_orders = await asyncio.to_thread(
+                self._enrich_open_orders, raw_open_orders, positions
+            )
             self._cycle_entries.clear()
             connection = self._alpaca_connection_status()
             if not self._snapshot_connection_ready(connection):
@@ -3322,9 +3356,13 @@ class TradingEngine:
             positions = await asyncio.to_thread(self.alpaca.get_positions)
             await self._refresh_risk_equity_snapshot(account, positions)
             raw_open_orders = await self._fresh_open_orders()
-            open_orders = self._enrich_open_orders(raw_open_orders, positions)
+            open_orders = await asyncio.to_thread(
+                self._enrich_open_orders, raw_open_orders, positions
+            )
             self._cycle_entries.clear()
-            self._protection_snapshot = self.protection_status(open_orders, positions)
+            self._protection_snapshot = await asyncio.to_thread(
+                self.protection_status, open_orders, positions
+            )
             self._last_protection_check = datetime.now(UTC)
             bars_by_timeframe = await self._fetch_grouped_bars(eligible)
             connection = self._alpaca_connection_status()
@@ -3599,8 +3637,8 @@ class TradingEngine:
                         exit_ = RuleResult(
                             True, frame.index[-1], ["Paper验证截止，仅卖出测试策略归属仓位"]
                         )
-                    elif not has_position and self._validation_entry_reason(
-                        strategy.id, definition
+                    elif not has_position and await asyncio.to_thread(
+                        self._validation_entry_reason, strategy.id, definition
                     ):
                         try:
                             await self.disable_strategy(strategy.id)
@@ -3831,7 +3869,7 @@ class TradingEngine:
         if (
             validation
             and not has_position
-            and self._validation_entry_reason(strategy.id, definition)
+            and await asyncio.to_thread(self._validation_entry_reason, strategy.id, definition)
         ):
             try:
                 await self.disable_strategy(strategy.id)
@@ -4683,7 +4721,7 @@ class TradingEngine:
         clock: dict[str, Any] | None = None,
         reference_bars: dict[tuple[str, str], tuple[datetime, float, pd.DataFrame]] | None = None,
     ) -> None:
-        signal_ids = self._pending_submission_ids()
+        signal_ids = await asyncio.to_thread(self._pending_submission_ids)
         if not signal_ids:
             return
         connection = self._alpaca_connection_status()
@@ -6166,9 +6204,12 @@ class TradingEngine:
             self._audit_long_only_invariants, latest_positions, latest_orders
         ):
             return "提交前仓位与活动订单不一致"
+        enriched_orders = await asyncio.to_thread(
+            self._enrich_open_orders, latest_orders, latest_positions
+        )
         latest_orders = [
             row
-            for row in self._enrich_open_orders(latest_orders, latest_positions)
+            for row in enriched_orders
             if row.get("client_order_id") != payload.get("client_order_id")
             and row.get("id") != f"pending:{signal.id}"
         ]

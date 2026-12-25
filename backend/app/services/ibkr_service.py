@@ -1085,6 +1085,33 @@ class IBKRService:
     def cancel_all_orders(self):
         return [self.cancel_order(o["id"]) for o in self.get_open_orders_fresh()]
 
+    def close_position(self, symbol: str):
+        target = symbol.strip().upper()
+        if not target:
+            raise IBKRError("平仓标的不能为空")
+        open_for_symbol = [
+            o for o in self.get_open_orders_fresh() if str(o.get("symbol") or "").upper() == target
+        ]
+        for order in open_for_symbol:
+            self.cancel_order(order["id"])
+        if any(str(o.get("symbol") or "").upper() == target for o in self.get_open_orders_fresh()):
+            raise IBKRError("撤单尚未确认，拒绝创建可能导致超卖的平仓单")
+        positions = self.get_positions_fresh()
+        position = next(
+            (p for p in positions if str(p.get("symbol") or "").upper() == target),
+            None,
+        )
+        if position is None or float(position["qty"]) == 0:
+            raise IBKRError(f"当前账户没有 {target} 持仓")
+        qty = float(position["qty"])
+        if qty < 0:
+            raise IBKRError("当前接入仅支持多头平仓，账户存在空头，请在IBKR处理")
+        return self.submit_exit_order(
+            target,
+            qty,
+            "qp-close-" + hashlib.sha256(f"{target}:{self._now()}".encode()).hexdigest()[:16],
+        )
+
     def close_all_positions(self):
         # Explicit emergency action only; normal strategy exits use owned quantities in the engine.
         self.cancel_all_orders()

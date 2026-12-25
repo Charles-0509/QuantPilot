@@ -15,12 +15,16 @@ const KIND_LABELS: Record<RiskAction['kind'], string> = {
   strategy_entries: '撤销策略入场单',
   account_cancel: '账户级紧急撤单',
   emergency_liquidate: '紧急全部平仓',
+  single_order_cancel: '单笔撤单',
+  single_position_close: '单标的平仓',
 }
 
 const SCOPE_LABELS: Record<RiskAction['scope'], string> = {
   entries: '只撤策略未成交入场单',
   strategy: '只撤指定策略入场单',
   account: '账户全部订单',
+  order: '指定单笔订单',
+  position: '指定单标的持仓',
 }
 
 const PROTECTION_LABELS: Record<

@@ -8199,6 +8199,65 @@ class TradingEngine:
         )
         return {"risk_action_id": action_id, **details}
 
+    async def cancel_single_order(
+        self,
+        order_id: str,
+        reason: str = "用户手动撤单",
+        *,
+        expected: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel one specific open order without touching any other orders."""
+        target_id = order_id.strip()
+        async with self._order_submission_lock:
+            self._check_control_context(expected)
+            details = await self._scoped_cancel("account", only_ids={target_id})
+            action_id = await asyncio.to_thread(
+                self._save_risk_action,
+                "single_order_cancel",
+                "order",
+                reason,
+                {**details, "order_id": target_id},
+            )
+        await self.log(
+            "warning",
+            "risk",
+            f"{reason}：已请求撤销订单 {target_id}",
+            {"risk_action_id": action_id, "order_id": target_id},
+        )
+        return {"risk_action_id": action_id, "order_id": target_id, **details}
+
+    async def close_single_position(
+        self,
+        symbol: str,
+        reason: str = "用户手动平仓",
+        *,
+        expected: str | None = None,
+    ) -> dict[str, Any]:
+        """Close one open position and cancel open orders for that symbol only."""
+        target_symbol = symbol.strip().upper()
+        async with self._order_submission_lock:
+            self._check_control_context(expected)
+            outcome = await asyncio.to_thread(self.alpaca.close_position, target_symbol)
+            action_id = await asyncio.to_thread(
+                self._save_risk_action,
+                "single_position_close",
+                "position",
+                reason,
+                {
+                    "observed_at": datetime.now(UTC).isoformat(),
+                    "symbol": target_symbol,
+                    "order": outcome if isinstance(outcome, dict) else {"result": outcome},
+                    "note": f"已提交 {target_symbol} 单标的平仓请求（仅撤销该标的开放订单）",
+                },
+            )
+        await self.log(
+            "warning",
+            "risk",
+            f"{reason}：已提交 {target_symbol} 平仓指令",
+            {"risk_action_id": action_id, "symbol": target_symbol},
+        )
+        return {"risk_action_id": action_id, "symbol": target_symbol, "order": outcome}
+
     async def pause(self, reason: str = "用户暂停", cancel_orders: bool = True) -> None:
         """User pause: stop new signals; with ``cancel_orders`` also cancel unfilled entries.
 
@@ -8262,8 +8321,10 @@ class TradingEngine:
                 if kind == "emergency_liquidate":
                     await self._settle_liquidation(action_id)
                     continue
+                if kind == "single_position_close":
+                    continue
                 details = await self._scoped_cancel(
-                    scope if scope in {"strategy", "account"} else "entries",
+                    "account" if scope=="order" else scope if scope in {"strategy", "account"} else "entries",
                     strategy_id,
                     only_ids=targets,
                 )

@@ -1,7 +1,11 @@
 import { formatTime, money, number } from '../api'
 import { orderStatusLabel, orderTypeLabel } from '../labels'
-import type { PortfolioSnapshot } from '../types'
-import { Badge, Callout, Empty } from './UI'
+import type {
+  PortfolioOrder,
+  PortfolioPosition,
+  PortfolioSnapshot,
+} from '../types'
+import { Badge, Button, Callout, Empty } from './UI'
 import { portfolioReady } from './portfolioHelpers'
 
 export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
@@ -33,7 +37,17 @@ export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
   )
 }
 
-export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
+export function PositionsTable({
+  snapshot,
+  onClosePosition,
+  closingSymbol,
+  actionsDisabled,
+}: {
+  snapshot?: PortfolioSnapshot
+  onClosePosition?: (position: PortfolioPosition) => void
+  closingSymbol?: string | null
+  actionsDisabled?: boolean
+}) {
   if (!portfolioReady(snapshot))
     return (
       <Empty
@@ -49,6 +63,7 @@ export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
         detail="启用策略并启动交易引擎后，新成交形成的持仓会显示在这里。"
       />
     )
+  const snapshotBlocked = snapshot?.status !== 'ok'
   return (
     <div className="table-scroll" style={{ paddingTop: 12 }}>
       <table className="data-table">
@@ -62,6 +77,7 @@ export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
             <th>市值</th>
             <th>未实现盈亏</th>
             <th>今日</th>
+            {onClosePosition && <th className="actions-col">操作</th>}
           </tr>
         </thead>
         <tbody>
@@ -149,6 +165,24 @@ export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
                   ? '—'
                   : `${position.change_today_pct.toFixed(2)}%`}
               </td>
+              {onClosePosition && (
+                <td className="actions-col">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="table-action-btn"
+                    aria-label={`平仓 ${position.symbol}`}
+                    disabled={
+                      Boolean(actionsDisabled) ||
+                      snapshotBlocked ||
+                      closingSymbol === position.symbol
+                    }
+                    onClick={() => onClosePosition(position)}
+                  >
+                    平仓
+                  </Button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -157,11 +191,22 @@ export function PositionsTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
   )
 }
 
-export function OrdersTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
+export function OrdersTable({
+  snapshot,
+  onCancelOrder,
+  cancellingOrderId,
+  actionsDisabled,
+}: {
+  snapshot?: PortfolioSnapshot
+  onCancelOrder?: (order: PortfolioOrder) => void
+  cancellingOrderId?: string | null
+  actionsDisabled?: boolean
+}) {
   if (!portfolioReady(snapshot))
     return <Empty title="开放订单状态未知" detail="等待一致的券商快照。" />
   const orders = snapshot!.orders || []
   if (!orders.length) return <Empty title="没有开放订单" />
+  const snapshotBlocked = snapshot?.status !== 'ok'
   return (
     <div className="table-scroll">
       <table className="data-table">
@@ -175,6 +220,7 @@ export function OrdersTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
             <th>状态</th>
             <th>策略</th>
             <th>提交时间</th>
+            {onCancelOrder && <th className="actions-col">操作</th>}
           </tr>
         </thead>
         <tbody>
@@ -211,6 +257,24 @@ export function OrdersTable({ snapshot }: { snapshot?: PortfolioSnapshot }) {
               <td>{orderStatusLabel(order.status)}</td>
               <td>{order.strategy_name || '手动/未归属'}</td>
               <td>{formatTime(order.submitted_at)}</td>
+              {onCancelOrder && (
+                <td className="actions-col">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="table-action-btn"
+                    aria-label={`撤单 ${order.symbol}`}
+                    disabled={
+                      Boolean(actionsDisabled) ||
+                      snapshotBlocked ||
+                      cancellingOrderId === order.id
+                    }
+                    onClick={() => onCancelOrder(order)}
+                  >
+                    撤单
+                  </Button>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

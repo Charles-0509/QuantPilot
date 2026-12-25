@@ -363,6 +363,16 @@ class AccountCancelAction(BaseModel):
     control_context: str = Field(min_length=32, max_length=32, pattern="^[0-9a-f]+$")
 
 
+class OrderCancelAction(BaseModel):
+    reason: str = Field(default="用户手动撤单", max_length=300)
+    control_context: str = Field(min_length=32, max_length=32, pattern="^[0-9a-f]+$")
+
+
+class PositionCloseAction(BaseModel):
+    reason: str = Field(default="用户手动平仓", max_length=300)
+    control_context: str = Field(min_length=32, max_length=32, pattern="^[0-9a-f]+$")
+
+
 class ConnectionConfigUpdate(BaseModel):
     # Deliberately avoid Field validators here: Pydantic includes invalid input
     # in validation responses, which must never expose an API secret.

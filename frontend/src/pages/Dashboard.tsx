@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -17,7 +18,7 @@ import {
   signalStatusLabel,
 } from '../labels'
 import { connectionPresentation, enginePresentation } from '../status'
-import type { DashboardData } from '../types'
+import type { DashboardData, PortfolioOrder, PortfolioPosition } from '../types'
 import {
   Badge,
   Callout,
@@ -33,6 +34,10 @@ import {
   PositionsTable,
   SnapshotNotice,
 } from '../components/PortfolioPanels'
+import {
+  CancelOrderDialog,
+  ClosePositionDialog,
+} from '../components/InlinePortfolioDialogs'
 import { portfolioReady } from '../components/portfolioHelpers'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import { ProtectionPanel } from '../components/RiskActions'
@@ -40,6 +45,10 @@ import { useWsStatus } from '../components/shellContext'
 
 export default function Dashboard() {
   const wsStatus = useWsStatus()
+  const [cancelOrderTarget, setCancelOrderTarget] =
+    useState<PortfolioOrder | null>(null)
+  const [closePositionTarget, setClosePositionTarget] =
+    useState<PortfolioPosition | null>(null)
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
@@ -203,7 +212,11 @@ export default function Dashboard() {
               </div>
               <Radio size={17} color="#3df6de" />
             </div>
-            <PositionsTable snapshot={portfolio} />
+            <PositionsTable
+              snapshot={portfolio}
+              onClosePosition={(position) => setClosePositionTarget(position)}
+              actionsDisabled={!ready || !data.engine.control_context}
+            />
           </Card>
           <Card>
             <div className="card-header">
@@ -212,7 +225,11 @@ export default function Dashboard() {
                 <p>同一快照中的委托与保护单</p>
               </div>
             </div>
-            <OrdersTable snapshot={portfolio} />
+            <OrdersTable
+              snapshot={portfolio}
+              onCancelOrder={(order) => setCancelOrderTarget(order)}
+              actionsDisabled={!ready || !data.engine.control_context}
+            />
           </Card>
           <Card>
             <div className="card-header">
@@ -427,6 +444,16 @@ export default function Dashboard() {
           )}
         </Card>
       </div>
+      <CancelOrderDialog
+        order={cancelOrderTarget}
+        controlContext={data.engine.control_context}
+        onClose={() => setCancelOrderTarget(null)}
+      />
+      <ClosePositionDialog
+        position={closePositionTarget}
+        controlContext={data.engine.control_context}
+        onClose={() => setClosePositionTarget(null)}
+      />
     </>
   )
 }

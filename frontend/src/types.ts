@@ -262,7 +262,9 @@ export type RiskAction = {
     | 'strategy_entries'
     | 'account_cancel'
     | 'emergency_liquidate'
-  scope: 'entries' | 'strategy' | 'account'
+    | 'single_order_cancel'
+    | 'single_position_close'
+  scope: 'entries' | 'strategy' | 'account' | 'order' | 'position'
   reason: string
   status: 'completed' | 'pending_reconciliation'
   details: {

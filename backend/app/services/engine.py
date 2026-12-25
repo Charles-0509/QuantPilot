@@ -16,8 +16,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import func, or_, select
+from sqlalchemy import exists, func, literal_column, or_, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from app.config import Settings
 from app.database import SessionLocal
@@ -4851,6 +4852,55 @@ class TradingEngine:
             db.refresh(signal)
             return signal
 
+    @staticmethod
+    def _trailing_intent_status_expr():
+        return func.json_extract(
+            Signal.payload,
+            literal_column("'$.trailing_stop_intent.status'"),
+        )
+
+    @staticmethod
+    def _trailing_stop_config_expr():
+        return func.json_extract(
+            Signal.payload,
+            literal_column("'$.trailing_stop'"),
+        )
+
+    def _apply_trailing_intent_to_signal(
+        self,
+        signal: Signal,
+        strategy_id: str,
+        symbol: str,
+        qty: float,
+        mode: str,
+        value: float,
+    ) -> bool:
+        payload = dict(signal.payload or {})
+        existing = payload.get("trailing_stop_intent") or {}
+        if existing.get("status") in {
+            "pending_submission",
+            "pending_reconciliation",
+            "submitted",
+        }:
+            return False
+        client_order_id = self._client_order_id(
+            strategy_id,
+            symbol,
+            signal.bar_timestamp,
+            "trail",
+        )
+        payload["trailing_stop_intent"] = {
+            "status": "pending_submission",
+            "client_order_id": client_order_id,
+            "symbol": symbol,
+            "qty": qty,
+            "mode": mode,
+            "value": value,
+            "attempts": 0,
+        }
+        signal.payload = payload
+        return True
+
     def _persist_trailing_intent(
         self,
         signal_id: str,
@@ -4864,36 +4914,25 @@ class TradingEngine:
             signal = db.get(Signal, signal_id)
             if signal is None:
                 return
-            payload = dict(signal.payload or {})
-            existing = payload.get("trailing_stop_intent") or {}
-            if existing.get("status") in {
-                "pending_submission",
-                "pending_reconciliation",
-                "submitted",
-            }:
-                return
-            client_order_id = self._client_order_id(
+            if self._apply_trailing_intent_to_signal(
+                signal,
                 strategy_id,
                 symbol,
-                signal.bar_timestamp,
-                "trail",
-            )
-            payload["trailing_stop_intent"] = {
-                "status": "pending_submission",
-                "client_order_id": client_order_id,
-                "symbol": symbol,
-                "qty": qty,
-                "mode": mode,
-                "value": value,
-                "attempts": 0,
-            }
-            signal.payload = payload
-            db.commit()
+                qty,
+                mode,
+                value,
+            ):
+                db.commit()
 
-    def _pending_trailing_signal_ids(self) -> list[str]:
+    def _pending_trailing_signal_ids_query(self):
+        return select(Signal).where(
+            Signal.user_id == self.user_id,
+            self._trailing_intent_status_expr().in_(UNRESOLVED_ORDER_STATUSES),
+        )
+
+    def _pending_trailing_signal_ids_in_session(self, db) -> list[str]:
         now = datetime.now(UTC)
-        with SessionLocal() as db:
-            signals = db.scalars(select(Signal).where(Signal.user_id == self.user_id)).all()
+        signals = db.scalars(self._pending_trailing_signal_ids_query()).all()
         result: list[str] = []
         for signal in signals:
             intent = (signal.payload or {}).get("trailing_stop_intent") or {}
@@ -4902,6 +4941,10 @@ class TradingEngine:
             ):
                 result.append(signal.id)
         return result
+
+    def _pending_trailing_signal_ids(self) -> list[str]:
+        with SessionLocal() as db:
+            return self._pending_trailing_signal_ids_in_session(db)
 
     def _update_trailing_intent(
         self,
@@ -5081,8 +5124,9 @@ class TradingEngine:
         await asyncio.to_thread(self._save_trailing_order, signal_id, order)
         return True
 
-    async def _resume_pending_trailing_intents(self) -> None:
-        signal_ids = await asyncio.to_thread(self._pending_trailing_signal_ids)
+    async def _resume_pending_trailing_intents(self, signal_ids: list[str] | None = None) -> None:
+        if signal_ids is None:
+            signal_ids = await asyncio.to_thread(self._pending_trailing_signal_ids)
         if not signal_ids:
             return
         if not self._reconciliation_connection_ready(self._alpaca_connection_status()):
@@ -5095,18 +5139,42 @@ class TradingEngine:
             if not await self._submit_pending_trailing_intent(signal_id):
                 break
 
+    def _missing_trailing_intent_entries_query(self):
+        trailing_order = aliased(OrderRecord)
+        status_expr = self._trailing_intent_status_expr()
+        has_trailing_order = exists(
+            select(1).where(
+                trailing_order.user_id == self.user_id,
+                trailing_order.signal_id == OrderRecord.signal_id,
+                trailing_order.order_type == "trailing_stop",
+            )
+        )
+        return (
+            select(OrderRecord, Signal)
+            .join(Signal, Signal.id == OrderRecord.signal_id)
+            .where(
+                OrderRecord.user_id == self.user_id,
+                OrderRecord.side == "buy",
+                OrderRecord.filled_qty > 0,
+                OrderRecord.strategy_id.is_not(None),
+                OrderRecord.signal_id.is_not(None),
+                Signal.user_id == self.user_id,
+                self._trailing_stop_config_expr().is_not(None),
+                or_(
+                    status_expr.is_(None),
+                    status_expr.not_in(
+                        ("pending_submission", "pending_reconciliation", "submitted")
+                    ),
+                ),
+                ~has_trailing_order,
+            )
+        )
+
     async def _ensure_trailing_intents_for_filled_entries(self) -> None:
-        def _ensure_intents(db) -> None:
-            records = db.scalars(
-                select(OrderRecord).where(
-                    OrderRecord.user_id == self.user_id,
-                    OrderRecord.side == "buy",
-                    OrderRecord.filled_qty > 0,
-                    OrderRecord.strategy_id.is_not(None),
-                    OrderRecord.signal_id.is_not(None),
-                )
-            ).all()
-            for record in records:
+        def _ensure_intents(db) -> list[str]:
+            candidates = db.execute(self._missing_trailing_intent_entries_query()).all()
+            dirty = False
+            for record, signal in candidates:
                 status = str(record.status or "").lower()
                 requested_qty = as_float(record.qty)
                 fill_is_complete = requested_qty > 0 and record.filled_qty + 1e-9 >= requested_qty
@@ -5122,30 +5190,24 @@ class TradingEngine:
                     # one-shot trailing stop now would leave the later fill delta
                     # unprotected because Alpaca fixes the stop quantity at submit.
                     continue
-                existing = db.scalar(
-                    select(OrderRecord.id).where(
-                        OrderRecord.user_id == self.user_id,
-                        OrderRecord.signal_id == record.signal_id,
-                        OrderRecord.order_type == "trailing_stop",
-                    )
-                )
-                signal = db.get(Signal, record.signal_id)
-                if existing is not None or signal is None:
-                    continue
                 trailing = (signal.payload or {}).get("trailing_stop")
                 if trailing is None:
                     continue
-                self._persist_trailing_intent(
-                    str(record.signal_id),
+                if self._apply_trailing_intent_to_signal(
+                    signal,
                     str(record.strategy_id),
                     record.symbol,
                     record.filled_qty,
                     str(trailing.get("mode") or "percent"),
                     as_float(trailing.get("value")),
-                )
+                ):
+                    dirty = True
+            if dirty:
+                db.commit()
+            return self._pending_trailing_signal_ids_in_session(db)
 
-        await _run_db(_ensure_intents)
-        await self._resume_pending_trailing_intents()
+        pending_signal_ids = await _run_db(_ensure_intents)
+        await self._resume_pending_trailing_intents(pending_signal_ids)
 
     async def _revalidate_pending_entry(
         self,

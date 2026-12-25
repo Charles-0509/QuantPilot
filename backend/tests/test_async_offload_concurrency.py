@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import gc
 import pathlib
 import sqlite3
 import threading
@@ -217,6 +218,10 @@ async def test_event_loop_stays_responsive_under_sqlite_write_lock(
             conn.commit()
         finally:
             conn.close()
+
+    # Flush cyclic garbage from prior tests (e.g. AST scanning) before measuring
+    # event-loop lag so a stray Gen-2 GC pause does not skew max_lag_ms.
+    gc.collect()
 
     blocker = threading.Thread(target=hold_sqlite_write_lock, daemon=True)
     blocker.start()

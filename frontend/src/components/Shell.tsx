@@ -235,7 +235,7 @@ export default function Shell() {
   }, [drawerOpen])
 
   return (
-    <WsStatusContext.Provider value={wsState}>
+    <WsStatusContext value={wsState}>
       <div className="app-shell">
         <div className="ambient ambient-one" />
         <div className="ambient ambient-two" />
@@ -409,6 +409,6 @@ export default function Shell() {
           </div>
         </main>
       </div>
-    </WsStatusContext.Provider>
+    </WsStatusContext>
   )
 }

@@ -1,6 +1,7 @@
+import { createRef } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Callout, ToggleSwitch } from './UI'
+import { Button, Callout, ToggleSwitch } from './UI'
 
 afterEach(cleanup)
 
@@ -32,5 +33,30 @@ describe('UI semantic primitives', () => {
     expect(toggle).not.toHaveClass('on')
     fireEvent.click(toggle)
     expect(onChange).toHaveBeenCalledWith(true)
+  })
+
+  it('forwards object and callback refs to the underlying button element', () => {
+    const objectRef = createRef<HTMLButtonElement>()
+    render(
+      <Button ref={objectRef} type="button" variant="ghost">
+        取消
+      </Button>,
+    )
+    const button = screen.getByRole('button', { name: '取消' })
+    expect(objectRef.current).toBe(button)
+    expect(objectRef.current).toBeInstanceOf(HTMLButtonElement)
+
+    let callbackNode: HTMLButtonElement | null = null
+    render(
+      <Button
+        ref={(node) => {
+          callbackNode = node
+        }}
+        type="button"
+      >
+        确认
+      </Button>,
+    )
+    expect(callbackNode).toBe(screen.getByRole('button', { name: '确认' }))
   })
 })

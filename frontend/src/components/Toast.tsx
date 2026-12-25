@@ -66,7 +66,7 @@ export function ToastProvider({ children }: PropsWithChildren) {
   )
 
   return (
-    <ToastContext.Provider value={value}>
+    <ToastContext value={value}>
       {children}
       {toasts.length > 0 && (
         <div
@@ -102,6 +102,6 @@ export function ToastProvider({ children }: PropsWithChildren) {
           ))}
         </div>
       )}
-    </ToastContext.Provider>
+    </ToastContext>
   )
 }

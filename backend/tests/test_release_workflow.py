@@ -42,7 +42,7 @@ def test_release_workflow_triggers_and_least_privilege_permissions() -> None:
         "attestations": "write",
     }
 
-    assert jobs["publish-release"]["needs"] == "publish-image"
+    assert jobs["publish-release"]["needs"] == ["verify", "publish-image"]
     assert jobs["publish-release"]["permissions"] == {
         "contents": "write",
         "id-token": "write",

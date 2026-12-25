@@ -432,9 +432,10 @@ async def market_bars(
     alpaca: AlpacaClient,
     timeframe: str = "15Min",
     limit: Annotated[int, Query(ge=20, le=1000)] = 200,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     if not alpaca.configured:
         raise HTTPException(status_code=409, detail="券商未配置")
+    normalized_symbol = symbol.upper()
     try:
         cache = (
             await asyncio.to_thread(market_cache_for, request, alpaca)
@@ -442,30 +443,39 @@ async def market_bars(
             else None
         )
         if cache is not None:
-            frame = await asyncio.to_thread(cache.bars, symbol.upper(), timeframe, limit)
+            frame = await asyncio.to_thread(cache.bars, normalized_symbol, timeframe, limit)
         else:
-            frames = await asyncio.to_thread(alpaca.recent_bars, [symbol.upper()], timeframe, limit)
-            frame = frames.get(symbol.upper())
-        if frame is None or frame.empty:
-            return []
-        feed = frame.attrs.get("data_feed") or getattr(alpaca, "feed", "")
-        fetched_at = frame.attrs.get("fetched_at")
-        return [
-            {
-                "timestamp": index.isoformat(),
-                "open": float(row["open"]),
-                "high": float(row["high"]),
-                "low": float(row["low"]),
-                "close": float(row["close"]),
-                "volume": float(row["volume"]),
-                "feed": feed,
-                "symbol": symbol.upper(),
-                "timeframe": timeframe,
-                "fetched_at": fetched_at,
-                "stale": bool(frame.attrs.get("stale")),
-            }
-            for index, row in frame.tail(limit).iterrows()
-        ]
+            frames = await asyncio.to_thread(
+                alpaca.recent_bars, [normalized_symbol], timeframe, limit
+            )
+            frame = frames.get(normalized_symbol)
+        attrs = frame.attrs if frame is not None else {}
+        feed = attrs.get("data_feed") or getattr(alpaca, "feed", "")
+        fetched_at = attrs.get("fetched_at")
+        stale = bool(attrs.get("stale"))
+        bars = (
+            []
+            if frame is None or frame.empty
+            else [
+                {
+                    "timestamp": index.isoformat(),
+                    "open": float(row["open"]),
+                    "high": float(row["high"]),
+                    "low": float(row["low"]),
+                    "close": float(row["close"]),
+                    "volume": float(row["volume"]),
+                }
+                for index, row in frame.tail(limit).iterrows()
+            ]
+        )
+        return {
+            "symbol": normalized_symbol,
+            "timeframe": timeframe,
+            "feed": feed,
+            "fetched_at": fetched_at,
+            "stale": stale,
+            "bars": bars,
+        }
     except Exception as exc:
         raise service_error(exc) from exc
 

@@ -5,9 +5,15 @@ export type Bar = {
   low: number
   close: number
   volume: number
+}
+
+export type MarketBarsResponse = {
+  symbol: string
+  timeframe: string
   feed?: string
-  fetched_at?: string
+  fetched_at?: string | null
   stale?: boolean
+  bars: Bar[]
 }
 
 export const MA_LINES = [

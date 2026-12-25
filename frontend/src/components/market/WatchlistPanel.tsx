@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type SubmitEvent } from 'react'
+import { memo, useEffect, useRef, useState, type SubmitEvent } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -29,7 +29,7 @@ function tone(value: number | null) {
   return value == null || value === 0 ? '' : value > 0 ? 'positive' : 'negative'
 }
 
-export default function WatchlistPanel({
+function WatchlistPanel({
   groups,
   quotes,
   selected,
@@ -543,3 +543,5 @@ export default function WatchlistPanel({
     </section>
   )
 }
+
+export default memo(WatchlistPanel)

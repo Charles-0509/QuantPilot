@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import type { ISeriesApi, UTCTimestamp } from 'lightweight-charts'
 import { formatCompactVolume } from '../../format'
 import { parseUtcDate } from '../../time'
@@ -17,7 +17,7 @@ function toTime(bar: Bar) {
   ) as UTCTimestamp
 }
 
-export default function MarketChart({
+function MarketChart({
   bars,
   viewKey,
   visibleMa,
@@ -169,7 +169,7 @@ export default function MarketChart({
                 <span key={period}>
                   MA{period}{' '}
                   <b style={{ color }}>
-                    {averages[period][index]?.toFixed(2) ?? '—'}
+                    {prepared.averages[period][index]?.toFixed(2) ?? '—'}
                   </b>
                 </span>
               ),
@@ -180,3 +180,5 @@ export default function MarketChart({
     </div>
   )
 }
+
+export default memo(MarketChart)

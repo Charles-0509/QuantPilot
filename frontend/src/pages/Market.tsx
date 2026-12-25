@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, type SubmitEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type SubmitEvent,
+} from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlugZap, RefreshCw, Search } from 'lucide-react'
 import { Link } from 'react-router-dom'
@@ -14,7 +20,10 @@ import type {
 import MarketChart from '../components/market/MarketChart'
 import WatchlistPanel from '../components/market/WatchlistPanel'
 import SymbolDetailPanel from '../components/market/SymbolDetailPanel'
-import { MA_LINES, type Bar } from '../components/market/indicators'
+import {
+  MA_LINES,
+  type MarketBarsResponse,
+} from '../components/market/indicators'
 import { useMarketDataInfo } from '../components/marketDataHooks'
 import { Empty, ErrorPanel, Loading } from '../components/UI'
 import { readJson, writeJson } from '../storage'
@@ -28,6 +37,36 @@ const TIMEFRAMES: Array<[Timeframe, string]> = [
   ['1Day', '日'],
 ]
 const STORE = 'qp-market-view'
+const EMPTY_GROUPS: WatchlistGroup[] = []
+
+function SymbolSearchForm({
+  symbol,
+  onSelect,
+}: {
+  symbol: string
+  onSelect: (next: string) => void
+}) {
+  const [search, setSearch] = useState('')
+  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const next = search.trim().toUpperCase()
+    if (/^[A-Z][A-Z0-9.-]{0,14}$/.test(next)) {
+      onSelect(next)
+      setSearch('')
+    }
+  }
+  return (
+    <form className="market-search" onSubmit={showSymbol}>
+      <Search size={14} />
+      <input
+        aria-label="查看股票"
+        placeholder={symbol}
+        value={search}
+        onChange={(event) => setSearch(event.target.value.toUpperCase())}
+      />
+    </form>
+  )
+}
 
 function isUnconfiguredError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
@@ -57,7 +96,6 @@ export default function Market() {
   const [visibleMa, setVisibleMa] = useState<Record<number, boolean>>(
     initial.ma,
   )
-  const [search, setSearch] = useState('')
   useEffect(() => {
     writeJson(STORE, { symbol, timeframe, ma: visibleMa })
   }, [symbol, timeframe, visibleMa])
@@ -113,7 +151,7 @@ export default function Market() {
   const bars = useQuery({
     queryKey: ['bars', symbol, timeframe, marketData.data?.source],
     queryFn: () =>
-      api<Bar[]>(
+      api<MarketBarsResponse>(
         `/api/market/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&limit=${timeframe === '1Day' ? 500 : 600}`,
       ),
     enabled: !brokerUnconfigured,
@@ -128,36 +166,31 @@ export default function Market() {
       }),
     onSuccess: (next) => client.setQueryData(['watchlist-groups'], next),
   })
+  const { mutate: addCurrentSymbol } = addCurrent
+  const handleAddCurrent = useCallback(
+    () => addCurrentSymbol(),
+    [addCurrentSymbol],
+  )
 
   const barsUnconfigured = brokerUnconfigured || isUnconfiguredError(bars.error)
   const detailUnconfigured =
     brokerUnconfigured || isUnconfiguredError(detail.error)
-  const last = bars.data?.[bars.data.length - 1]
+  const barsResponse = bars.data
+  const barItems = barsResponse?.bars
+  const last = barItems?.[barItems.length - 1]
   const selectedDetail =
     detail.data?.symbol === symbol ? detail.data : undefined
   const current = quoteMap[symbol] || selectedDetail
-  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const next = search.trim().toUpperCase()
-    if (/^[A-Z][A-Z0-9.-]{0,14}$/.test(next)) {
-      setSymbol(next)
-      setSearch('')
-    }
-  }
+  const mergedDetail = useMemo(
+    () => (selectedDetail ? { ...selectedDetail, ...current } : undefined),
+    [selectedDetail, current],
+  )
 
   return (
     <div className="market-workspace">
       <section className="market-main" aria-label="K线图">
         <div className="market-toolbar">
-          <form className="market-search" onSubmit={showSymbol}>
-            <Search size={14} />
-            <input
-              aria-label="查看股票"
-              placeholder={symbol}
-              value={search}
-              onChange={(event) => setSearch(event.target.value.toUpperCase())}
-            />
-          </form>
+          <SymbolSearchForm symbol={symbol} onSelect={setSymbol} />
           <div className="market-title">
             <h1>{symbol}</h1>
             {current?.price != null && (
@@ -253,9 +286,9 @@ export default function Market() {
             <div style={{ padding: 20 }}>
               <ErrorPanel message={(bars.error as Error).message} />
             </div>
-          ) : bars.data?.length ? (
+          ) : barItems?.length ? (
             <MarketChart
-              bars={bars.data}
+              bars={barItems}
               viewKey={`${symbol}-${timeframe}`}
               visibleMa={visibleMa}
               daily={timeframe === '1Day'}
@@ -269,11 +302,11 @@ export default function Market() {
         </div>
         <p className="market-footnote">
           数据：
-          {last?.feed === 'sip'
+          {barsResponse?.feed === 'sip'
             ? 'SIP 全市场（15 分钟前）'
-            : last?.feed === 'iex'
+            : barsResponse?.feed === 'iex'
               ? 'IEX 实时（成交量只含 IEX）'
-              : last?.feed || '—'}{' '}
+              : barsResponse?.feed || '—'}{' '}
           ·{' '}
           {timeframe === '1Day' ? (
             <>
@@ -288,10 +321,12 @@ export default function Market() {
             <>最新已完成K线起始时间：{formatTime(last?.timestamp)}</>
           )}{' '}
           · 最近采集{' '}
-          {last?.fetched_at ? formatTime(last.fetched_at) : '时间未知'}
+          {barsResponse?.fetched_at
+            ? formatTime(barsResponse.fetched_at)
+            : '时间未知'}
           {barsUnconfigured
             ? ' · 等待配置券商连接'
-            : bars.error || last?.stale
+            : bars.error || barsResponse?.stale
               ? ' · 刷新未成功，当前为缓存'
               : ' · 每15秒刷新'}
           {marketData.data ? ` · ${marketData.data.label}` : ''}
@@ -304,7 +339,7 @@ export default function Market() {
           <ErrorPanel message={(groups.error as Error).message} />
         ) : (
           <WatchlistPanel
-            groups={groups.data || []}
+            groups={groups.data ?? EMPTY_GROUPS}
             quotes={quoteMap}
             selected={symbol}
             onSelect={setSymbol}
@@ -320,7 +355,7 @@ export default function Market() {
           />
         )}
         <SymbolDetailPanel
-          detail={selectedDetail && { ...selectedDetail, ...current }}
+          detail={mergedDetail}
           loading={!brokerUnconfigured && detail.isLoading}
           error={
             detailUnconfigured
@@ -330,7 +365,7 @@ export default function Market() {
                 : undefined
           }
           inWatchlist={allSymbols.includes(symbol)}
-          onAdd={() => addCurrent.mutate()}
+          onAdd={handleAddCurrent}
         />
       </aside>
     </div>

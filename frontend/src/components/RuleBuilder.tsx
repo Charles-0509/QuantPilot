@@ -1,23 +1,14 @@
 import { Braces, GitBranchPlus, Plus, Trash2 } from 'lucide-react'
 import type { Condition, ConditionGroup, Operand } from '../types'
 import { Button, Field } from './UI'
+import {
+  INDICATOR_CATALOG,
+  getDefaultIndicatorParams,
+  getIndicatorSpec,
+  resolveIndicatorField,
+} from './indicatorCatalog'
 import { formatConditionLabel, operatorLabel } from './ruleBuilderHelpers'
 
-const indicatorDefaults: Record<string, Record<string, number | boolean>> = {
-  SMA: { period: 20 },
-  EMA: { period: 20 },
-  RSI: { period: 14 },
-  MACD: { fast: 12, slow: 26, signal: 9 },
-  BOLLINGER: { period: 20, std: 2 },
-  ATR: { period: 14 },
-  ROC: { period: 12 },
-  HIGHEST: { period: 20, exclude_current: true },
-  LOWEST: { period: 20, exclude_current: true },
-  VOLUME_SMA: { period: 20, multiplier: 1.5 },
-  DEVIATION: { period: 20 },
-}
-
-const indicators = Object.keys(indicatorDefaults)
 const operators = [
   '>',
   '>=',
@@ -291,21 +282,27 @@ function OperandEditor({
   const kind = value.kind
   const params = value.params || {}
   const indicator = value.indicator || 'SMA'
+  const spec = getIndicatorSpec(indicator)
+  const resolvedField = resolveIndicatorField(indicator, value.field)
   const setKind = (next: Operand['kind']) => {
     if (next === 'number') onChange({ kind: 'number', value: 0, offset: 0 })
     else if (next === 'price')
       onChange({ kind: 'price', field: 'close', offset: 0 })
-    else
+    else {
+      const defaultSpec = getIndicatorSpec('SMA')
       onChange({
         kind: 'indicator',
         indicator: 'SMA',
-        field: 'value',
-        params: { period: 20 },
+        field: defaultSpec?.defaultField || 'value',
+        params: getDefaultIndicatorParams('SMA'),
         offset: 0,
       })
+    }
   }
   const setParam = (key: string, raw: string) =>
     onChange({ ...value, params: { ...params, [key]: Number(raw) } })
+  const setBooleanParam = (key: string, checked: boolean) =>
+    onChange({ ...value, params: { ...params, [key]: checked } })
   return (
     <div className="operand-editor">
       <Field label="类型">
@@ -354,81 +351,103 @@ function OperandEditor({
               value={indicator}
               onChange={(e) => {
                 const next = e.target.value
+                const nextSpec = getIndicatorSpec(next)
                 onChange({
                   ...value,
                   indicator: next,
-                  field: 'value',
-                  params: indicatorDefaults[next],
+                  field: nextSpec?.defaultField || 'value',
+                  params: getDefaultIndicatorParams(next),
                 })
               }}
             >
-              {indicators.map((name) => (
-                <option key={name}>{name}</option>
+              {INDICATOR_CATALOG.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.label} ({item.code})
+                </option>
               ))}
             </select>
           </Field>
+          {spec && <p className="indicator-hint">{spec.description}</p>}
           <div className="param-input">
-            {Object.entries(params)
-              .filter(([, val]) => typeof val === 'number')
-              .map(([key, val]) => (
-                <Field label={paramLabel(key)} key={key}>
-                  <input
-                    disabled={disabled}
-                    type="number"
-                    step={key === 'multiplier' || key === 'std' ? '0.1' : '1'}
-                    value={String(val)}
-                    onChange={(e) => setParam(key, e.target.value)}
-                  />
-                </Field>
-              ))}
-            {indicator === 'MACD' && (
+            {spec
+              ? spec.params
+                  .filter((param) => param.type === 'number')
+                  .map((param) => {
+                    const current = params[param.key]
+                    const displayVal =
+                      typeof current === 'number' ? current : param.defaultValue
+                    return (
+                      <Field label={param.label} key={param.key}>
+                        <input
+                          disabled={disabled}
+                          type="number"
+                          step={param.step || '1'}
+                          value={String(displayVal)}
+                          onChange={(e) => setParam(param.key, e.target.value)}
+                        />
+                      </Field>
+                    )
+                  })
+              : Object.entries(params)
+                  .filter(([, val]) => typeof val === 'number')
+                  .map(([key, val]) => (
+                    <Field label={key} key={key}>
+                      <input
+                        disabled={disabled}
+                        type="number"
+                        step={
+                          key === 'multiplier' || key === 'std' ? '0.1' : '1'
+                        }
+                        value={String(val)}
+                        onChange={(e) => setParam(key, e.target.value)}
+                      />
+                    </Field>
+                  ))}
+            {spec && spec.outputs.length > 0 && (
               <Field label="输出">
                 <select
+                  className="indicator-output-select"
                   disabled={disabled}
-                  value={value.field || 'macd'}
+                  value={resolvedField}
                   onChange={(e) =>
                     onChange({ ...value, field: e.target.value })
                   }
                 >
-                  <option value="macd">MACD线</option>
-                  <option value="signal">信号线</option>
-                  <option value="histogram">柱状图</option>
+                  {spec.outputs.map((output) => (
+                    <option key={output.value} value={output.value}>
+                      {output.label}
+                    </option>
+                  ))}
                 </select>
               </Field>
             )}
-            {indicator === 'BOLLINGER' && (
-              <Field label="输出">
-                <select
-                  disabled={disabled}
-                  value={value.field || 'middle'}
-                  onChange={(e) =>
-                    onChange({ ...value, field: e.target.value })
-                  }
-                >
-                  <option value="upper">上轨</option>
-                  <option value="middle">中轨</option>
-                  <option value="lower">下轨</option>
-                </select>
-              </Field>
-            )}
+            {spec &&
+              spec.params
+                .filter((param) => param.type === 'boolean')
+                .map((param) => {
+                  const current = params[param.key]
+                  const checked =
+                    typeof current === 'boolean' ? current : param.defaultValue
+                  return (
+                    <label
+                      className={`param-checkbox ${disabled ? 'disabled' : ''}`}
+                      key={param.key}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={disabled}
+                        checked={checked}
+                        onChange={(e) =>
+                          setBooleanParam(param.key, e.target.checked)
+                        }
+                      />
+                      <span>{param.label}</span>
+                    </label>
+                  )
+                })}
           </div>
         </>
       )}
     </div>
-  )
-}
-
-function paramLabel(value: string) {
-  return (
-    (
-      {
-        period: '周期',
-        fast: '快线',
-        slow: '慢线',
-        signal: '信号',
-        std: '标准差',
-        multiplier: '倍数',
-      } as Record<string, string>
-    )[value] || value
   )
 }

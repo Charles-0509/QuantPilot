@@ -1324,22 +1324,65 @@ select option {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) 130px minmax(180px, 1fr) 36px;
   gap: 9px;
-  align-items: end;
+  align-items: start;
   padding: 12px;
   border: 1px solid rgba(119, 150, 190, 0.12);
   background: rgba(14, 24, 39, 0.54);
   border-radius: 12px;
 }
+.condition-row > .icon-button {
+  margin-top: 20px;
+}
 .operand-editor {
   display: grid;
   grid-template-columns: minmax(88px, 0.8fr) minmax(0, 1fr);
   gap: 7px;
+  min-width: 0;
+}
+.operand-editor .indicator-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
 }
 .operand-editor .param-input {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
+  align-items: end;
+}
+.operand-editor .indicator-output-select {
+  border-color: rgba(61, 246, 222, 0.45);
+  background-color: rgba(61, 246, 222, 0.08);
+  color: var(--cyan);
+}
+.operand-editor .param-checkbox {
+  grid-column: span 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  min-width: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.operand-editor .param-checkbox.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.operand-editor .param-checkbox input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--cyan);
+  cursor: inherit;
 }
 @container condition-group (max-width: 720px) {
   .condition-row {

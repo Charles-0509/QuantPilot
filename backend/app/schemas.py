@@ -22,6 +22,35 @@ IndicatorName = Literal[
 ]
 
 
+INDICATOR_ALLOWED_FIELDS: dict[IndicatorName, tuple[str, ...]] = {
+    "SMA": ("value",),
+    "EMA": ("value",),
+    "RSI": ("value",),
+    "MACD": ("macd", "signal", "histogram"),
+    "BOLLINGER": ("upper", "middle", "lower"),
+    "ATR": ("value",),
+    "ROC": ("value",),
+    "HIGHEST": ("value",),
+    "LOWEST": ("value",),
+    "VOLUME_SMA": ("value",),
+    "DEVIATION": ("value",),
+}
+
+INDICATOR_DEFAULT_FIELD: dict[IndicatorName, str] = {
+    "SMA": "value",
+    "EMA": "value",
+    "RSI": "value",
+    "MACD": "macd",
+    "BOLLINGER": "middle",
+    "ATR": "value",
+    "ROC": "value",
+    "HIGHEST": "value",
+    "LOWEST": "value",
+    "VOLUME_SMA": "value",
+    "DEVIATION": "value",
+}
+
+
 class Operand(BaseModel):
     kind: Literal["price", "indicator", "number"]
     field: str | None = None
@@ -36,8 +65,18 @@ class Operand(BaseModel):
             raise ValueError("常数操作数必须填写数值")
         if self.kind == "price" and self.field not in {"open", "high", "low", "close", "volume"}:
             raise ValueError("价格字段必须是 open/high/low/close/volume")
-        if self.kind == "indicator" and self.indicator is None:
-            raise ValueError("指标操作数必须选择指标")
+        if self.kind == "indicator":
+            if self.indicator is None:
+                raise ValueError("指标操作数必须选择指标")
+            allowed = INDICATOR_ALLOWED_FIELDS[self.indicator]
+            default_field = INDICATOR_DEFAULT_FIELD[self.indicator]
+            if self.field is None or self.field == "" or self.field == "value":
+                self.field = default_field
+            elif self.field not in allowed:
+                raise ValueError(
+                    f"指标 {self.indicator} 不支持输出字段 '{self.field}'，"
+                    f"仅支持: {'/'.join(allowed)}"
+                )
         return self
 
 

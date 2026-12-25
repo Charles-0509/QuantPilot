@@ -193,7 +193,7 @@ def mark_to_market(
         if series is not None and not series.empty:
             if not series.index.is_monotonic_increasing:
                 series = series.sort_index(kind="mergesort")
-            close_lookup[symbol] = (list(series.index), [float(v) for v in series.values])
+            close_lookup[symbol] = (list(series.index), [float(v) for v in series.to_numpy()])
 
     def _resolve_mark(symbol: str, day: date) -> tuple[float | None, bool]:
         if day == today and prices.get(symbol):

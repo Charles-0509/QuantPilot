@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import warnings
+
 import app.services.indicators as indicators_module
 import app.services.rules as rules_module
+import numpy as np
 import pandas as pd
 import pytest
 from app.schemas import Condition, ConditionGroup, Operand
@@ -453,3 +456,32 @@ def test_guardrails_empty_frame_immutability_errors_and_ephemeral_cache() -> Non
     )
     with pytest.raises(ValueError, match="不支持的指标"):
         indicator_series(frame([10, 11]), bad_operand)
+
+
+def test_roc_emits_no_future_warning_and_propagates_nan() -> None:
+    operand = Operand.model_validate(
+        {
+            "kind": "indicator",
+            "indicator": "ROC",
+            "field": "value",
+            "params": {"period": 1},
+        }
+    )
+    finite_df = frame([100.0, 110.0, 121.0])
+    nan_df = frame([100.0, np.nan, 110.0, 121.0])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        finite_roc = indicator_series(finite_df, operand)
+        nan_roc = indicator_series(nan_df, operand)
+
+    future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
+    assert not future_warnings
+    assert pd.isna(finite_roc.iloc[0])
+    assert finite_roc.iloc[1] == pytest.approx(10.0)
+    assert finite_roc.iloc[2] == pytest.approx(10.0)
+    # With fill_method=None, NaN is propagated rather than forward-filled to 0.0%.
+    assert pd.isna(nan_roc.iloc[0])
+    assert pd.isna(nan_roc.iloc[1])
+    assert pd.isna(nan_roc.iloc[2])
+    assert nan_roc.iloc[3] == pytest.approx(10.0)

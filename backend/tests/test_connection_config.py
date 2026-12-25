@@ -25,6 +25,21 @@ def local_settings(tmp_path: Path) -> Settings:
     return Settings(_env_file=None, investor_db_path=str(tmp_path / "investor.db"))
 
 
+def test_settings_ignores_legacy_alpaca_data_feed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("ALPACA_DATA_FEED=sip\n", encoding="utf-8")
+    monkeypatch.setenv("ALPACA_DATA_FEED", "iex")
+
+    from_env = Settings(_env_file=None, investor_db_path=str(tmp_path / "env.db"))
+    from_file = Settings(_env_file=env_file, investor_db_path=str(tmp_path / "file.db"))
+
+    assert "alpaca_data_feed" not in Settings.model_fields
+    assert not hasattr(from_env, "alpaca_data_feed")
+    assert not hasattr(from_file, "alpaca_data_feed")
+
+
 def test_credentials_are_encrypted_with_a_local_sidecar_key(tmp_path: Path) -> None:
     settings = local_settings(tmp_path)
     secret = "paper-secret-not-in-database"

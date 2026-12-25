@@ -18,7 +18,6 @@ class Settings(BaseSettings):
 
     apca_api_key_id: str = ""
     apca_api_secret_key: str = ""
-    alpaca_data_feed: str = "iex"
     alpaca_connect_timeout_seconds: float = Field(default=5.0, ge=1.0, le=30.0)
     alpaca_trading_read_timeout_seconds: float = Field(default=6.0, ge=2.0, le=60.0)
     alpaca_data_read_timeout_seconds: float = Field(default=45.0, ge=5.0, le=300.0)

@@ -79,7 +79,6 @@ docker compose up -d
 ```env
 APCA_API_KEY_ID=你的模拟盘Key
 APCA_API_SECRET_KEY=你的模拟盘Secret
-ALPACA_DATA_FEED=iex
 ```
 
 Docker 默认将 `10000` 端口发布到 `0.0.0.0`，可通过 `HTTP + IP` 直接访问，也可由 Nginx/Caddy 提供 `HTTPS + 域名/IP`。默认 `QUANTPILOT_COOKIE_SECURE=false` 兼容两种入口；公网 HTTP 会明文传输密码和会话，不应在不可信网络使用。仅允许 HTTPS 访问时可设置 `QUANTPILOT_COOKIE_SECURE=true`。网页只会在该用户没有策略归属持仓、未结 QuantPilot 订单、待对账订单意图和活动执行隔离时允许更换券商、账户或 Alpaca 凭据；更新成功后引擎进入安全暂停状态，需在“自动交易”页面确认后重新启动。管理员网页配置优先于 `.env`；普通用户没有共享的 `.env` 后备凭据。

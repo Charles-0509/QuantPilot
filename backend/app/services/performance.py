@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -325,14 +324,6 @@ def _load_signals(db: Session, user_id: int, signal_ids: set[str]) -> dict[str, 
         ).all():
             signals[row.id] = row
     return signals
-
-
-def _max_drawdown(values: Iterable[float]) -> float:
-    peak, worst = 0.0, 0.0
-    for value in values:
-        peak = max(peak, value)
-        worst = min(worst, value - peak)
-    return worst
 
 
 def strategy_performance(

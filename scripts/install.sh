@@ -212,7 +212,6 @@ write_default_env() {
         return
     fi
     cat > "$directory/.env" <<'EOF'
-ALPACA_DATA_FEED=iex
 # Alpaca 网络可靠性参数均为可选项；下面是程序默认值。
 # ALPACA_CONNECT_TIMEOUT_SECONDS=5
 # ALPACA_TRADING_READ_TIMEOUT_SECONDS=6

@@ -1,7 +1,6 @@
 import type {
   ConnectionState,
   ConnectionStatus,
-  DataAvailability,
   EngineOperationalStatus,
   EngineStatus,
 } from './types'
@@ -161,15 +160,6 @@ export function enginePresentation(
     strategyTone: 'neutral',
     active: false,
   }
-}
-
-export function dataAvailable(
-  value: DataAvailability | undefined,
-  fallback: boolean,
-): boolean {
-  if (value === false || value === 'unavailable') return false
-  if (value === true || value === 'fresh' || value === 'stale') return true
-  return fallback
 }
 
 function brokerDisplayName(broker?: string | null): string | null {

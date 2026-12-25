@@ -770,8 +770,6 @@ export type StrategyPerformanceDetail = StrategyPerformanceSummary & {
   first_trade_at: string | null
 }
 
-export type StrategyPerformance = StrategyPerformanceDetail
-
 export type StrategyDraft = {
   definition: RuleDefinition
   explanation: string

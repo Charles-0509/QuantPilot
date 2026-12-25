@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   connectionPresentation,
-  dataAvailable,
   enginePresentation,
   errorCategoryLabel,
 } from './status'
@@ -100,11 +99,6 @@ describe('enginePresentation', () => {
 })
 
 describe('status helpers', () => {
-  it('treats explicit unavailable data as unavailable even when fallback data exists', () => {
-    expect(dataAvailable('unavailable', true)).toBe(false)
-    expect(dataAvailable('stale', false)).toBe(true)
-  })
-
   it('renders known error categories in broker-neutral or broker-specific Chinese', () => {
     expect(errorCategoryLabel('tls')).toBe('TLS 安全连接')
     expect(errorCategoryLabel('authentication')).toBe('身份验证')

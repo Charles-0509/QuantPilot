@@ -94,7 +94,7 @@ def test_release_workflow_image_metadata_and_attestations() -> None:
         assert f"dist/release/{asset}" in release_attest["with"]["subject-path"]
 
 
-def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
+def test_verify_version_parity_step_passes_and_fails_accurately(tmp_path: Path) -> None:
     workflow = load_workflow()
     verify_steps = workflow["jobs"]["verify"]["steps"]
     parity_step = next(
@@ -110,7 +110,7 @@ def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
     assert match is not None
     current_version = match.group(1)
 
-    # Matching tag succeeds
+    # Matching tag succeeds and prints all four versions
     env = os.environ.copy()
     env["RELEASE_TAG"] = f"v{current_version}"
     ok = subprocess.run(
@@ -122,6 +122,10 @@ def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
         check=False,
     )
     assert ok.returncode == 0, ok.stderr
+    assert "Git tag version:" in ok.stdout
+    assert "Backend __version__:" in ok.stdout
+    assert "Frontend package.json:" in ok.stdout
+    assert "pyproject.toml version:" in ok.stdout
 
     # Mismatched tag fails and prints all versions
     env["RELEASE_TAG"] = "v9.9.9"
@@ -136,6 +140,42 @@ def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
     assert mismatch.returncode != 0
     assert "9.9.9" in mismatch.stderr
     assert current_version in mismatch.stderr
+    assert f"pyproject={current_version}" in mismatch.stderr
+
+    # Mismatched pyproject.toml fails even when tag, backend, and frontend match
+    (tmp_path / "backend" / "app").mkdir(parents=True)
+    (tmp_path / "frontend").mkdir()
+    shutil.copy2(
+        ROOT / "backend" / "app" / "__init__.py",
+        tmp_path / "backend" / "app" / "__init__.py",
+    )
+    shutil.copy2(
+        ROOT / "frontend" / "package.json",
+        tmp_path / "frontend" / "package.json",
+    )
+    pyproject_text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    drifted_pyproject = re.sub(
+        r'^(version\s*=\s*")[^"]+(")',
+        r"\g<1>0.0.1\g<2>",
+        pyproject_text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    assert drifted_pyproject != pyproject_text
+    (tmp_path / "pyproject.toml").write_text(drifted_pyproject, encoding="utf-8")
+
+    env["RELEASE_TAG"] = f"v{current_version}"
+    pyproject_mismatch = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert pyproject_mismatch.returncode != 0
+    assert "pyproject=0.0.1" in pyproject_mismatch.stderr
+    assert f"tag={current_version}" in pyproject_mismatch.stderr
 
     # Malformed tag fails
     for bad_tag in ("1.7.1", "v1.7.1-rc1", "v1.7", "v1.7.1; echo pwned"):
@@ -149,6 +189,73 @@ def test_verify_version_parity_step_passes_and_fails_accurately() -> None:
             check=False,
         )
         assert bad.returncode != 0, f"Expected {bad_tag!r} to fail"
+
+
+def test_release_workflow_verify_runs_shell_checks() -> None:
+    workflow = load_workflow()
+    verify_steps = workflow["jobs"]["verify"]["steps"]
+
+    for step in verify_steps:
+        assert not step.get("continue-on-error"), (
+            f"verify step {step.get('name')!r} must not set continue-on-error"
+        )
+
+    syntax_step = next(s for s in verify_steps if s.get("name") == "Check shell script syntax")
+    shellcheck_step = next(
+        s for s in verify_steps if s.get("name") == "Lint shell scripts with ShellCheck"
+    )
+
+    for script_path in ("scripts/install.sh", "scripts/quan", "scripts/docker_smoke_test.sh"):
+        assert f"bash -n {script_path}" in syntax_step["run"]
+        assert script_path in shellcheck_step["run"]
+    assert "shellcheck" in shellcheck_step["run"]
+
+
+def test_release_workflow_verify_runs_docker_smoke_test() -> None:
+    workflow = load_workflow()
+    verify_steps = workflow["jobs"]["verify"]["steps"]
+
+    buildx_idx, _ = next(
+        (i, s)
+        for i, s in enumerate(verify_steps)
+        if s.get("uses", "").startswith("docker/setup-buildx-action@")
+    )
+    build_idx, build_step = next(
+        (i, s)
+        for i, s in enumerate(verify_steps)
+        if s.get("uses", "").startswith("docker/build-push-action@")
+    )
+    metadata_idx, metadata_step = next(
+        (i, s) for i, s in enumerate(verify_steps) if s.get("name") == "Verify container metadata"
+    )
+    smoke_idx, smoke_step = next(
+        (i, s)
+        for i, s in enumerate(verify_steps)
+        if "./scripts/docker_smoke_test.sh" in s.get("run", "")
+    )
+
+    assert buildx_idx < build_idx < metadata_idx < smoke_idx
+
+    build_with = build_step["with"]
+    assert build_with["file"] == "./Dockerfile"
+    assert build_with["load"] is True
+    assert build_with["push"] is False
+    assert build_with["cache-from"] == "type=gha"
+    assert "type=gha" in build_with["cache-to"]
+    image_tag = build_with["tags"]
+    assert isinstance(image_tag, str) and image_tag
+
+    assert metadata_step["env"]["EXPECTED_RELEASE"] == "${{ github.ref_name }}"
+    assert metadata_step["env"]["EXPECTED_REVISION"] == "${{ github.sha }}"
+    metadata_run = metadata_step["run"]
+    assert image_tag in metadata_run
+    assert "org.opencontainers.image.version" in metadata_run
+    assert "org.opencontainers.image.revision" in metadata_run
+    assert "org.opencontainers.image.source" in metadata_run
+    assert "org.opencontainers.image.created" in metadata_run
+    assert "Expected non-root user" in metadata_run
+
+    assert f"./scripts/docker_smoke_test.sh {image_tag}" in smoke_step["run"]
 
 
 def test_package_release_assets_and_sha256sums_step(tmp_path: Path) -> None:

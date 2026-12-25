@@ -6,6 +6,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -239,7 +240,8 @@ def protected_openapi() -> dict:
     return schema
 
 
-app.openapi = protected_openapi
+app_any: Any = app
+app_any.openapi = protected_openapi
 
 
 @app.websocket("/ws/events")

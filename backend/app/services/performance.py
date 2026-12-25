@@ -50,7 +50,8 @@ EXIT_LABELS = {
 
 def _order_payload(record: OrderRecord) -> dict[str, Any]:
     raw = record.raw or {}
-    return raw.get("order") if isinstance(raw.get("order"), dict) else raw
+    order = raw.get("order")
+    return order if isinstance(order, dict) else raw
 
 
 def _fill_time(record: OrderRecord) -> datetime:
@@ -243,7 +244,8 @@ def mark_to_market(
     realized = 0.0
     active_by_symbol: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
 
-    curve, missing = [], set()
+    curve: list[dict[str, Any]] = []
+    missing: set[str] = set()
     for day in dates:
         while exit_idx < num_exits and exits_by_day[exit_idx][0] <= day:
             realized += exits_by_day[exit_idx][1]
@@ -358,7 +360,7 @@ def strategy_performance(
     position_stmt = select(StrategyPosition).where(StrategyPosition.user_id == user_id)
     if strategy_id is not None:
         position_stmt = position_stmt.where(StrategyPosition.strategy_id == strategy_id)
-    owned = defaultdict(float)
+    owned: defaultdict[tuple[str, str], float] = defaultdict(float)
     for row in db.scalars(position_stmt).all():
         owned[(row.strategy_id, row.symbol.upper())] += abs(row.qty)
 
@@ -388,7 +390,10 @@ def strategy_performance(
     for record in sorted(
         records, key=lambda row: (_fill_time(row), bool(order_state.parent_id(row)), row.id)
     ):
-        key = (record.strategy_id, record.symbol.upper())
+        if record.strategy_id is None:
+            continue
+        strategy_key = record.strategy_id
+        key = (strategy_key, record.symbol.upper())
         price = as_float(record.filled_avg_price)
         if price <= 0 and record.order_type not in ("option_expiration", "option_exercise"):
             continue
@@ -428,7 +433,7 @@ def strategy_performance(
             qty = min(lot["qty"], remaining)
             fees = qty * (lot.get("fee_per_unit", 0.0) + exit_fee_per_unit)
             pnl = (price - lot["price"]) * qty * sign * size - fees
-            trades[record.strategy_id].append(
+            trades[strategy_key].append(
                 {
                     "symbol": record.symbol.upper(),
                     "qty": qty,
@@ -457,7 +462,7 @@ def strategy_performance(
             if lot["qty"] <= 1e-9:
                 lots[key].remove(lot)
         if remaining > 1e-9:
-            unmatched_sells[record.strategy_id] += remaining
+            unmatched_sells[strategy_key] += remaining
 
     open_by_strategy: dict[str, list[dict[str, Any]]] = defaultdict(list)
     cleared_by_strategy: dict[str, float] = defaultdict(float)
@@ -511,8 +516,8 @@ def strategy_performance(
         cumulative = 0.0
         peak = 0.0
         realized_drawdown = 0.0
-        for row in rows:
-            cumulative += row["pnl"]
+        for trade in rows:
+            cumulative += trade["pnl"]
             peak = max(peak, cumulative)
             realized_drawdown = min(realized_drawdown, cumulative - peak)
         current_complete = not unpriced_by_strategy.get(sid) and all(
@@ -529,7 +534,7 @@ def strategy_performance(
             "symbols": (strategy.definition or {}).get("symbols", []) if strategy else [],
             "realized_pnl": realized,
             "unrealized_pnl": unrealized,
-            "total_pnl": realized + unrealized if current_complete and reconciled else None,
+            "total_pnl": realized + unrealized if unrealized is not None and reconciled else None,
             "trades": len(rows),
             "wins": len(wins),
             "losses": len(losses),
@@ -545,10 +550,10 @@ def strategy_performance(
             result.append(item)
             continue
         by_exit: dict[str, dict[str, float]] = {}
-        for row in rows:
-            bucket = by_exit.setdefault(row["exit_label"], {"count": 0, "pnl": 0.0})
+        for trade in rows:
+            bucket = by_exit.setdefault(trade["exit_label"], {"count": 0, "pnl": 0.0})
             bucket["count"] += 1
-            bucket["pnl"] += row["pnl"]
+            bucket["pnl"] += trade["pnl"]
         ordered_trades = list(reversed(rows))
         total_trades = len(ordered_trades)
         if page is not None and page_size is not None:

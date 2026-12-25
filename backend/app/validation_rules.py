@@ -1,6 +1,7 @@
 """Deliberately high-trigger Paper validation rules, not return-seeking strategies."""
 
 from datetime import datetime
+from typing import Any
 
 from app.schemas import RuleDefinition
 
@@ -107,7 +108,7 @@ def validation_definitions(run_id: str, expires_at: datetime):
     }
     result = []
     for symbol, (name, entry, exit_) in rules.items():
-        order = {"type": "market", "time_in_force": "day"}
+        order: dict[str, Any] = {"type": "market", "time_in_force": "day"}
         if symbol == "GOOGL":
             order.update(
                 stop_loss={"mode": "percent", "value": 1},

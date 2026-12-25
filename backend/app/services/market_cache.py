@@ -204,7 +204,7 @@ class MarketCache:
                 return self._view(entry, limit)
         with self._lock_for(key):
             entry = self._entries.get(key)
-            if self._fresh(entry, timeframe):
+            if entry is not None and self._fresh(entry, timeframe):
                 return self._view(entry, limit)
             stale = False
             try:

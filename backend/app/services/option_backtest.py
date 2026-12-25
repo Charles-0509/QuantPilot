@@ -222,6 +222,8 @@ def run_option_backtest(
         for candidate in rank_contracts(contracts, spot, relaxed, today)[:LISTING_CANDIDATES]:
             symbol = str(candidate["symbol"]).upper()
             parsed = parse_option_symbol(symbol)
+            if parsed is None:
+                continue
             bars = _option_frame(
                 history.bars(
                     symbol,
@@ -316,6 +318,8 @@ def run_option_backtest(
         # Premium stop/take-profit, pre-expiry close and expiration settlement.
         for underlying, position in list(positions.items()):
             parsed = parse_option_symbol(position.symbol)
+            if parsed is None:
+                continue
             seen = position.bars[position.bars.index <= timestamp]
             if not seen.empty:
                 marks[position.symbol] = float(seen.iloc[-1]["close"])

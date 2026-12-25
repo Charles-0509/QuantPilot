@@ -202,7 +202,9 @@ def remaining_lots(
         if record.side == "buy":
             if order_state.parent_id(record) or record.client_order_id.startswith("qp-c-"):
                 return []
-            payload = signals.get(record.signal_id) or {}
+            payload = (
+                signals.get(record.signal_id) if record.signal_id is not None else None
+            ) or {}
             lots.append(
                 ProtectedLot(
                     record, record.filled_qty, payload.get("stop_price"), payload.get("take_price")

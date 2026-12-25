@@ -4,6 +4,7 @@ The legacy ``runtime.alpaca`` attribute holds either adapter. Broker responses
 use the same normalized order/position fields; broker order IDs remain namespaced.
 """
 
+from datetime import date
 from typing import Any, Protocol
 
 from app.config import Settings
@@ -29,9 +30,43 @@ class BrokerService(Protocol):
     def get_latest_quotes(self, symbols: list[str]) -> dict[str, Any]: ...
     def get_bars(self, symbols, timeframe, start, end, limit=None, use_cache=False): ...
     def recent_bars(self, symbols, timeframe, bars=300): ...
-    def submit_entry_order(self, **kwargs) -> dict[str, Any]: ...
-    def submit_exit_order(self, symbol, qty, client_order_id) -> dict[str, Any]: ...
-    def submit_trailing_stop(self, **kwargs) -> dict[str, Any]: ...
+    def get_option_contracts(
+        self,
+        underlying: str,
+        *,
+        right: str,
+        expiration_gte: date,
+        expiration_lte: date,
+        strike_gte: float | None = None,
+        strike_lte: float | None = None,
+        include_expired: bool = False,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]: ...
+    def get_option_contract(self, symbol: str) -> dict[str, Any]: ...
+    def get_option_quotes(self, symbols: list[str]) -> dict[str, Any]: ...
+    def submit_entry_order(
+        self,
+        *,
+        symbol: str,
+        qty: float | None,
+        notional: float | None,
+        order_type: str,
+        time_in_force: str,
+        client_order_id: str,
+        limit_price: float | None = None,
+        stop_price: float | None = None,
+        take_price: float | None = None,
+        side: str = "buy",
+    ) -> dict[str, Any]: ...
+    def submit_exit_order(
+        self, symbol: str, qty: float, client_order_id: str, side: str = "sell"
+    ) -> dict[str, Any]: ...
+    def submit_trailing_stop(
+        self, symbol: str, qty: float, mode: str, value: float, client_order_id: str
+    ) -> dict[str, Any]: ...
+    def submit_protection_order(
+        self, symbol: str, qty: float, stop_price: float, take_price: float, client_order_id: str
+    ) -> dict[str, Any]: ...
     def cancel_order(self, order_id): ...
     def cancel_all_orders(self): ...
     def close_all_positions(self): ...

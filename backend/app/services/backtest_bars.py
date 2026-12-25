@@ -44,10 +44,10 @@ def extract_artifact_bars(content: bytes, symbol: str) -> list[dict[str, Any]]:
     if any(col not in col_idx for col in required):
         raise ValueError("实验快照缺少 OHLCV 字段")
 
-    attrs = entry.get("attrs") if isinstance(entry.get("attrs"), dict) else {}
-    feed_by_symbol = (
-        bundle.get("feed_by_symbol") if isinstance(bundle.get("feed_by_symbol"), dict) else {}
-    )
+    raw_attrs = entry.get("attrs")
+    attrs = raw_attrs if isinstance(raw_attrs, dict) else {}
+    raw_feed_by_symbol = bundle.get("feed_by_symbol")
+    feed_by_symbol = raw_feed_by_symbol if isinstance(raw_feed_by_symbol, dict) else {}
     feed = str(
         attrs.get("data_feed") or feed_by_symbol.get(normalized) or bundle.get("data_feed") or ""
     )

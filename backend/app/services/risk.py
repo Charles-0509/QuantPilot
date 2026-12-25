@@ -36,8 +36,10 @@ class RiskManager:
         if not math.isfinite(equity) or equity <= 0 or account.get("trading_blocked"):
             return RiskDecision(False, "账户净值无效或账户禁止交易")
         self.update_equity_state(account=account, state=state)
-        loss = (1 - equity / state.day_start_equity) * 100
-        drawdown = (1 - equity / state.daily_high_equity) * 100
+        day_start = state.day_start_equity if state.day_start_equity is not None else equity
+        daily_high = state.daily_high_equity if state.daily_high_equity is not None else equity
+        loss = (1 - equity / day_start) * 100
+        drawdown = (1 - equity / daily_high) * 100
         if loss + 1e-9 >= (settings.max_daily_loss_pct or 3.0):
             return RiskDecision(False, f"单日亏损达到 {loss:.2f}%", True)
         if drawdown + 1e-9 >= (settings.max_intraday_drawdown_pct or 5.0):

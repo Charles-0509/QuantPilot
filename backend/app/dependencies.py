@@ -6,8 +6,8 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from .database import get_db
-from .services.alpaca_service import AlpacaService
 from .services.auth import AuthenticatedSession
+from .services.broker_service import BrokerService
 from .services.engine import TradingEngine
 from .services.runtime import UserRuntime, UserRuntimeManager
 
@@ -38,6 +38,7 @@ def current_user_id(session: AuthSession) -> int:
 
 
 CurrentUserId = Annotated[int, Depends(current_user_id)]
+OptionalCurrentUserId = Annotated[int | None, Depends(current_user_id)]
 
 
 async def get_runtime(
@@ -49,13 +50,15 @@ async def get_runtime(
 
 
 ActiveRuntime = Annotated[UserRuntime, Depends(get_runtime)]
+OptionalActiveRuntime = Annotated[UserRuntime | None, Depends(get_runtime)]
 
 
-def get_alpaca(runtime: ActiveRuntime) -> AlpacaService:
+def get_alpaca(runtime: ActiveRuntime) -> BrokerService:
     return runtime.alpaca
 
 
-AlpacaClient = Annotated[AlpacaService, Depends(get_alpaca)]
+AlpacaClient = Annotated[BrokerService, Depends(get_alpaca)]
+OptionalAlpacaClient = Annotated[BrokerService | None, Depends(get_alpaca)]
 
 
 def get_engine(runtime: ActiveRuntime) -> TradingEngine:
@@ -63,3 +66,4 @@ def get_engine(runtime: ActiveRuntime) -> TradingEngine:
 
 
 ActiveEngine = Annotated[TradingEngine, Depends(get_engine)]
+OptionalActiveEngine = Annotated[TradingEngine | None, Depends(get_engine)]

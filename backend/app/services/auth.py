@@ -96,24 +96,41 @@ def issue_session(db: Session, user: AuthUser, settings: Settings) -> IssuedSess
 
 def set_session_cookies(response: Response, session: IssuedSession, settings: Settings) -> None:
     max_age = max(0, int((session.expires_at - utcnow()).total_seconds()))
-    common = {
-        "secure": settings.quantpilot_cookie_secure,
-        "samesite": "strict",
-        "path": "/",
-        "max_age": max_age,
-    }
-    response.set_cookie(SESSION_COOKIE, session.access_token, httponly=True, **common)
-    response.set_cookie(CSRF_COOKIE, session.csrf_token, httponly=False, **common)
+    response.set_cookie(
+        SESSION_COOKIE,
+        session.access_token,
+        httponly=True,
+        secure=settings.quantpilot_cookie_secure,
+        samesite="strict",
+        path="/",
+        max_age=max_age,
+    )
+    response.set_cookie(
+        CSRF_COOKIE,
+        session.csrf_token,
+        httponly=False,
+        secure=settings.quantpilot_cookie_secure,
+        samesite="strict",
+        path="/",
+        max_age=max_age,
+    )
 
 
 def clear_session_cookies(response: Response, settings: Settings) -> None:
-    common = {
-        "secure": settings.quantpilot_cookie_secure,
-        "samesite": "strict",
-        "path": "/",
-    }
-    response.delete_cookie(SESSION_COOKIE, httponly=True, **common)
-    response.delete_cookie(CSRF_COOKIE, httponly=False, **common)
+    response.delete_cookie(
+        SESSION_COOKIE,
+        httponly=True,
+        secure=settings.quantpilot_cookie_secure,
+        samesite="strict",
+        path="/",
+    )
+    response.delete_cookie(
+        CSRF_COOKIE,
+        httponly=False,
+        secure=settings.quantpilot_cookie_secure,
+        samesite="strict",
+        path="/",
+    )
 
 
 def request_token(request: Request) -> tuple[str | None, bool]:

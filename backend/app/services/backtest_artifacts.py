@@ -276,12 +276,12 @@ def replay_experiment(content: bytes):
     if "intrabar" in bundle or "intrabar_sha256" in bundle:
         if not bundle.get("intrabar"):
             raise ValueError("回测分钟线快照校验失败")
-        digest = hashlib.sha256(
+        intrabar_digest = hashlib.sha256(
             json.dumps(
                 bundle["intrabar"], sort_keys=True, separators=(",", ":"), allow_nan=False
             ).encode()
         ).hexdigest()
-        if digest != bundle.get("intrabar_sha256"):
+        if intrabar_digest != bundle.get("intrabar_sha256"):
             raise ValueError("回测分钟线快照校验失败")
     minute_frames = {
         symbol: frame_from_json(split) for symbol, split in (bundle.get("intrabar") or {}).items()

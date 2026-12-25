@@ -77,7 +77,7 @@ def _extract_json(text: str) -> dict[str, Any]:
 def review_warnings(definition: RuleDefinition) -> list[str]:
     warnings = []
     if definition.is_option:
-        if not definition.option.stop_loss_pct:
+        if definition.option is None or not definition.option.stop_loss_pct:
             warnings.append("期权没有设置权利金止损，最多可能亏掉全部权利金。")
         warnings.append(
             "期权回测使用免费 indicative 数据（非交易所实际报价），只能从 2024 年 2 月开始。"
@@ -166,7 +166,8 @@ async def complete(
         detail = ""
         try:
             error = response.json().get("error")
-            detail = (error.get("message") if isinstance(error, dict) else str(error or ""))[:200]
+            raw_message = error.get("message") if isinstance(error, dict) else error
+            detail = str(raw_message or "")[:200]
         except ValueError:
             pass
         raise StrategyAIError(

@@ -29,6 +29,12 @@ repos:
         entry: bash -c 'for f in "$@"; do bash -n "$f" || exit 1; done' --
         language: system
         files: ^scripts/(install\.sh|quan)$
+      - id: backend-typecheck
+        name: Backend Python typecheck (mypy)
+        entry: uv run mypy backend/app
+        language: system
+        files: ^backend/app/
+        pass_filenames: false
       - id: frontend-typecheck
         name: Frontend TypeScript typecheck
         entry: bash -c 'cd frontend && npx --no-install tsc --noEmit -p tsconfig.app.json'

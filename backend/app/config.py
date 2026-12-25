@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
@@ -48,7 +49,9 @@ class Settings(BaseSettings):
     def parse_symbols(cls, value: object) -> list[str]:
         if isinstance(value, str):
             return [item.strip().upper() for item in value.split(",") if item.strip()]
-        return list(value or [])
+        if isinstance(value, Iterable):
+            return [str(item) for item in value]
+        return []
 
     @property
     def database_url(self) -> str:

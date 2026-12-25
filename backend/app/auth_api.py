@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordRequestForm
@@ -48,11 +48,15 @@ def prevent_token_caching(response: Response) -> None:
     response.headers["Pragma"] = "no-cache"
 
 
+def _role_literal(role: str) -> Literal["admin", "user"]:
+    return "admin" if role == "admin" else "user"
+
+
 def user_read(user: AuthUser, db: Session | None = None) -> AuthUserRead:
     return AuthUserRead(
         id=user.id,
         username=user.username,
-        role=user.role,
+        role=_role_literal(user.role),
         is_active=user.is_active,
         alpaca_configured=(
             (
@@ -114,7 +118,7 @@ def setup_admin(
     return OAuthTokenRead(
         access_token=session.access_token,
         expires_in=settings.quantpilot_session_hours * 3600,
-        scope=user.role,
+        scope=_role_literal(user.role),
     )
 
 
@@ -134,7 +138,7 @@ def oauth_token(
     return OAuthTokenRead(
         access_token=session.access_token,
         expires_in=settings.quantpilot_session_hours * 3600,
-        scope=user.role,
+        scope=_role_literal(user.role),
     )
 
 
@@ -179,6 +183,8 @@ def change_password(
     if payload.current_password == payload.new_password:
         raise HTTPException(status_code=422, detail="新密码不能与当前密码相同")
     user = db.get(AuthUser, session.user.id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
     user.password_hash = hash_password(payload.new_password)
     db.commit()
     revoke_all_sessions(db, user.id)

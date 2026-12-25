@@ -44,6 +44,12 @@ import { useUrlTab } from '../components/urlTab'
 import { parseSymbols } from '../symbols'
 import { shanghaiDateOffset } from '../time'
 import {
+  BACKTEST_ADVANCED_RULES,
+  hasErrors,
+  numberInputAttrs,
+  validateBacktestAdvanced,
+} from '../validation'
+import {
   DecisionsTable,
   FeedComparisonCard,
   IntrabarScenarios,
@@ -374,6 +380,26 @@ export default function Backtests() {
     [available],
   )
 
+  const advancedErrors = useMemo(
+    () =>
+      validateBacktestAdvanced({
+        initial_cash: capital,
+        slippage_bps: slippage,
+        commission,
+      }),
+    [capital, slippage, commission],
+  )
+  const hasAdvancedErrors = hasErrors(advancedErrors)
+
+  const [prevHasAdvancedErrors, setPrevHasAdvancedErrors] =
+    useState(hasAdvancedErrors)
+  if (hasAdvancedErrors !== prevHasAdvancedErrors) {
+    setPrevHasAdvancedErrors(hasAdvancedErrors)
+    if (hasAdvancedErrors) {
+      setAdvancedOpen(true)
+    }
+  }
+
   if (strategies.isLoading) return <Loading label="正在载入策略" />
   if (strategies.error) {
     return (
@@ -388,16 +414,11 @@ export default function Backtests() {
   }
 
   const submit = () => {
-    if (
-      !selectedStrategy ||
-      symbolError ||
-      !start ||
-      !end ||
-      start >= end ||
-      capital <= 0 ||
-      slippage < 0 ||
-      commission < 0
-    )
+    if (hasAdvancedErrors) {
+      setAdvancedOpen(true)
+      return
+    }
+    if (!selectedStrategy || symbolError || !start || !end || start >= end)
       return
     run.mutate()
   }
@@ -508,13 +529,11 @@ export default function Backtests() {
                   <Button
                     disabled={
                       !selectedStrategy ||
-                      commission < 0 ||
                       Boolean(symbolError) ||
                       !start ||
                       !end ||
                       start >= end ||
-                      capital <= 0 ||
-                      slippage < 0 ||
+                      (hasAdvancedErrors && advancedOpen) ||
                       run.isPending
                     }
                     onClick={submit}
@@ -561,7 +580,7 @@ export default function Backtests() {
                 </div>
                 <button
                   type="button"
-                  className="advanced-toggle"
+                  className={`advanced-toggle${hasAdvancedErrors ? ' has-error' : ''}`}
                   aria-expanded={advancedOpen}
                   onClick={() => setAdvancedOpen((open) => !open)}
                 >
@@ -569,6 +588,9 @@ export default function Backtests() {
                     高级参数 · {dataFeed.toUpperCase()} / $
                     {capital.toLocaleString()} / {slippage} bps
                   </span>
+                  {hasAdvancedErrors && (
+                    <span className="advanced-toggle-error">参数有误</span>
+                  )}
                   <ChevronDown size={14} />
                 </button>
               </div>
@@ -616,35 +638,46 @@ export default function Backtests() {
                       </span>
                     </label>
                   </Field>
-                  <Field label="初始资金">
+                  <Field label="初始资金" error={advancedErrors.initial_cash}>
                     <input
                       aria-label="初始资金"
+                      aria-invalid={Boolean(advancedErrors.initial_cash)}
                       type="number"
-                      min="1"
+                      {...numberInputAttrs(
+                        BACKTEST_ADVANCED_RULES.initial_cash,
+                      )}
                       value={capital}
                       onChange={(event) =>
                         setCapital(Number(event.target.value))
                       }
                     />
                   </Field>
-                  <Field label="滑点（基点）">
+                  <Field
+                    label="滑点（基点）"
+                    error={advancedErrors.slippage_bps}
+                  >
                     <input
                       aria-label="滑点（基点）"
+                      aria-invalid={Boolean(advancedErrors.slippage_bps)}
                       type="number"
-                      min="0"
-                      max="1000"
+                      {...numberInputAttrs(
+                        BACKTEST_ADVANCED_RULES.slippage_bps,
+                      )}
                       value={slippage}
                       onChange={(event) =>
                         setSlippage(Number(event.target.value))
                       }
                     />
                   </Field>
-                  <Field label="每笔佣金（美元）">
+                  <Field
+                    label="每笔佣金（美元）"
+                    error={advancedErrors.commission}
+                  >
                     <input
                       aria-label="每笔佣金（美元）"
+                      aria-invalid={Boolean(advancedErrors.commission)}
                       type="number"
-                      min="0"
-                      step="0.01"
+                      {...numberInputAttrs(BACKTEST_ADVANCED_RULES.commission)}
                       value={commission}
                       onChange={(event) =>
                         setCommission(Number(event.target.value))

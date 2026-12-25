@@ -12,6 +12,20 @@ import {
 import { api, formatTime } from '../api'
 import { formatErrorMessage } from '../errors'
 import { cashSweepStateLabel, orderStatusLabel } from '../labels'
+import {
+  formatShanghaiDateTimeInput,
+  formatUtcTimeShort,
+  parseShanghaiDateTimeInput,
+} from '../time'
+import {
+  CASH_SWEEP_RULES,
+  RISK_LIMIT_RULES,
+  hasErrors,
+  numberInputAttrs,
+  validateCashSweep,
+  validateRiskLimits,
+  type RiskLimitFieldKey,
+} from '../validation'
 import type {
   CashSweepStatus,
   EngineStatus,
@@ -204,6 +218,15 @@ export default function Risk() {
   }
   if (query.isLoading || !form) return <Loading label="正在加载风险闸门" />
 
+  const limitErrors = validateRiskLimits(form)
+  const hasLimitErrors = hasErrors(limitErrors)
+  const cashErrors = validateCashSweep(form)
+  const hasCashErrors = hasErrors(cashErrors)
+  const pausedUtcShort = formatUtcTimeShort(form.cash_sweep_paused_until)
+  const pausedHint = pausedUtcShort
+    ? `按北京时间 (UTC+8) 保存 · 对应 UTC ${pausedUtcShort}`
+    : '按北京时间 (UTC+8) 保存'
+
   return (
     <>
       <PageHeader
@@ -267,8 +290,9 @@ export default function Risk() {
                     <p>{accountLabel} · 仓位百分比按当前账户净值计算。</p>
                   </div>
                   <Button
-                    disabled={saveLimits.isPending}
+                    disabled={saveLimits.isPending || hasLimitErrors}
                     onClick={() => {
+                      if (hasLimitErrors) return
                       setLimitsNotice('')
                       saveLimits.mutate()
                     }}
@@ -286,6 +310,7 @@ export default function Risk() {
                     label="单只股票最大仓位 %"
                     keyName="max_symbol_pct"
                     form={form}
+                    error={limitErrors.max_symbol_pct}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -295,6 +320,7 @@ export default function Risk() {
                     label="总持仓最大暴露 %"
                     keyName="max_total_exposure_pct"
                     form={form}
+                    error={limitErrors.max_total_exposure_pct}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -304,6 +330,7 @@ export default function Risk() {
                     label="最大同时持仓只数"
                     keyName="max_positions"
                     form={form}
+                    error={limitErrors.max_positions}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -313,6 +340,7 @@ export default function Risk() {
                     label="单日最大亏损 %"
                     keyName="max_daily_loss_pct"
                     form={form}
+                    error={limitErrors.max_daily_loss_pct}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -322,6 +350,7 @@ export default function Risk() {
                     label="日内高点最大回撤 %"
                     keyName="max_intraday_drawdown_pct"
                     form={form}
+                    error={limitErrors.max_intraday_drawdown_pct}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -331,6 +360,7 @@ export default function Risk() {
                     label="行情过期阈值（秒）"
                     keyName="stale_data_seconds"
                     form={form}
+                    error={limitErrors.stale_data_seconds}
                     setForm={(next) => {
                       setLimitsNotice('')
                       setForm(next)
@@ -403,8 +433,9 @@ export default function Risk() {
                 </p>
               </div>
               <Button
-                disabled={saveCash.isPending}
+                disabled={saveCash.isPending || hasCashErrors}
                 onClick={() => {
+                  if (hasCashErrors) return
                   setCashNotice('')
                   saveCash.mutate()
                 }}
@@ -432,9 +463,14 @@ export default function Risk() {
                 }}
               />
               <div className="form-grid-responsive">
-                <Field label="现金管理标的 (默认 SGOV)">
+                <Field
+                  label="现金管理标的 (默认 SGOV)"
+                  error={cashErrors.cash_sweep_symbol}
+                >
                   <input
                     type="text"
+                    maxLength={16}
+                    aria-invalid={Boolean(cashErrors.cash_sweep_symbol)}
                     value={form.cash_sweep_symbol}
                     onChange={(e) => {
                       setCashNotice('')
@@ -446,25 +482,39 @@ export default function Risk() {
                     disabled={!form.cash_sweep_enabled}
                   />
                 </Field>
-                <Field label="暂停自动买入至（北京时间，留空为不暂停）">
+                <Field
+                  label="暂停自动买入至（北京时间，留空为不暂停）"
+                  hint={pausedHint}
+                >
                   <input
                     type="datetime-local"
-                    value={toLocalInput(form.cash_sweep_paused_until)}
+                    value={formatShanghaiDateTimeInput(
+                      form.cash_sweep_paused_until,
+                    )}
                     onChange={(e) => {
                       setCashNotice('')
                       setForm({
                         ...form,
-                        cash_sweep_paused_until: e.target.value
-                          ? new Date(e.target.value).toISOString()
-                          : null,
+                        cash_sweep_paused_until: parseShanghaiDateTimeInput(
+                          e.target.value,
+                        ),
                       })
                     }}
                     disabled={!form.cash_sweep_enabled}
                   />
                 </Field>
-                <Field label="买入/赎回后冷却（分钟）">
+                <Field
+                  label="买入/赎回后冷却（分钟）"
+                  error={cashErrors.cash_sweep_cooldown_minutes}
+                >
                   <input
                     type="number"
+                    {...numberInputAttrs(
+                      CASH_SWEEP_RULES.cash_sweep_cooldown_minutes,
+                    )}
+                    aria-invalid={Boolean(
+                      cashErrors.cash_sweep_cooldown_minutes,
+                    )}
                     value={form.cash_sweep_cooldown_minutes}
                     onChange={(e) => {
                       setCashNotice('')
@@ -476,9 +526,16 @@ export default function Risk() {
                     disabled={!form.cash_sweep_enabled}
                   />
                 </Field>
-                <Field label="最小买入金额（USD）">
+                <Field
+                  label="最小买入金额（USD）"
+                  error={cashErrors.cash_sweep_min_trade_usd}
+                >
                   <input
                     type="number"
+                    {...numberInputAttrs(
+                      CASH_SWEEP_RULES.cash_sweep_min_trade_usd,
+                    )}
+                    aria-invalid={Boolean(cashErrors.cash_sweep_min_trade_usd)}
                     value={form.cash_sweep_min_trade_usd}
                     onChange={(e) => {
                       setCashNotice('')
@@ -490,9 +547,16 @@ export default function Risk() {
                     disabled={!form.cash_sweep_enabled}
                   />
                 </Field>
-                <Field label="赎回缓冲超额 % (默认 2%)">
+                <Field
+                  label="赎回缓冲超额 % (默认 2%)"
+                  error={cashErrors.cash_sweep_buffer_pct}
+                >
                   <input
                     type="number"
+                    {...numberInputAttrs(
+                      CASH_SWEEP_RULES.cash_sweep_buffer_pct,
+                    )}
+                    aria-invalid={Boolean(cashErrors.cash_sweep_buffer_pct)}
                     value={form.cash_sweep_buffer_pct}
                     onChange={(e) => {
                       setCashNotice('')
@@ -613,6 +677,7 @@ function RiskGauge({
   value: number
   icon: React.ReactNode
 }) {
+  const clamped = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
   return (
     <Card className="risk-gauge">
       <div className="stat-topline">
@@ -621,7 +686,7 @@ function RiskGauge({
       </div>
       <div className="stat-value">{value}%</div>
       <div className="risk-bar">
-        <span style={{ width: `${Math.min(100, value)}%` }} />
+        <span style={{ width: `${clamped}%` }} />
       </div>
     </Card>
   )
@@ -631,16 +696,20 @@ function RiskField({
   keyName,
   form,
   setForm,
+  error,
 }: {
   label: string
-  keyName: keyof RiskSettings
+  keyName: RiskLimitFieldKey
   form: RiskSettings
   setForm: (value: RiskSettings) => void
+  error?: string
 }) {
   return (
-    <Field label={label}>
+    <Field label={label} error={error}>
       <input
         type="number"
+        {...numberInputAttrs(RISK_LIMIT_RULES[keyName])}
+        aria-invalid={Boolean(error)}
         value={form[keyName] as number}
         onChange={(e) =>
           setForm({ ...form, [keyName]: Number(e.target.value) })
@@ -648,12 +717,4 @@ function RiskField({
       />
     </Field>
   )
-}
-
-function toLocalInput(value: string | null) {
-  if (!value) return ''
-  const date = new Date(value)
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16)
 }

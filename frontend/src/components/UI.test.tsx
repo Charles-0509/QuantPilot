@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Callout, ToggleSwitch } from './UI'
+import { Callout, Field, ToggleSwitch } from './UI'
 
 afterEach(cleanup)
 
@@ -32,5 +32,21 @@ describe('UI semantic primitives', () => {
     expect(toggle).not.toHaveClass('on')
     fireEvent.click(toggle)
     expect(onChange).toHaveBeenCalledWith(true)
+  })
+
+  it('renders Field with inline error alert and field-invalid class', () => {
+    const { container } = render(
+      <Field
+        label="冷却时间"
+        hint="默认 60 分钟"
+        error="冷却时间须在 0 至 1440 分钟之间"
+      >
+        <input type="number" defaultValue={2000} />
+      </Field>,
+    )
+    expect(container.querySelector('.field')).toHaveClass('field-invalid')
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('冷却时间须在 0 至 1440 分钟之间')
+    expect(screen.queryByText('默认 60 分钟')).not.toBeInTheDocument()
   })
 })

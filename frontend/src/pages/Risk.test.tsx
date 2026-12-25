@@ -345,4 +345,133 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     expect(submitted.max_symbol_pct).toBe(15)
     expect(submitted.cash_sweep_enabled).toBe(false)
   })
+
+  it('converts cash-sweep pause input in Asia/Shanghai UTC+8 and ignores invalid timestamps safely', async () => {
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'ctx-1',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          status: 'ok',
+          source: 'alpaca',
+          paper: true,
+          as_of: '2026-12-21T00:00:00Z',
+          errors: [],
+          checks: [],
+          account: { equity: 100000 },
+        })
+      if (path === '/api/risk-settings' && init?.method === 'PUT')
+        return Promise.resolve(JSON.parse(String(init.body)))
+      if (path === '/api/risk-settings')
+        return Promise.resolve({
+          ...baseRisk,
+          cash_sweep_paused_until: 'not-a-valid-date',
+        })
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({
+          state: 'ready',
+          reason: '可执行',
+          until: null,
+          last_rotation_at: null,
+          min_trade_usd: 1000,
+        })
+      return Promise.resolve([])
+    })
+
+    renderRisk('/risk?tab=cash')
+    const pauseInput = (await screen.findByLabelText(
+      /暂停自动买入至（北京时间，留空为不暂停）/,
+    )) as HTMLInputElement
+    expect(pauseInput.value).toBe('')
+    expect(screen.getByText('按北京时间 (UTC+8) 保存')).toBeInTheDocument()
+
+    fireEvent.change(pauseInput, { target: { value: '2026-12-25T09:30' } })
+    expect(pauseInput.value).toBe('2026-12-25T09:30')
+    expect(
+      screen.getByText('按北京时间 (UTC+8) 保存 · 对应 UTC 01:30'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存现金管理设置' }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/risk-settings',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    )
+    const putCall = api.mock.calls.find(
+      ([path, init]) => path === '/api/risk-settings' && init?.method === 'PUT',
+    )
+    const submitted = JSON.parse(String(putCall?.[1]?.body))
+    expect(submitted.cash_sweep_paused_until).toBe('2026-12-25T01:30:00.000Z')
+  })
+
+  it('shows inline Chinese errors, blocks PUT /api/risk-settings, and clamps RiskGauge for out-of-range values', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'ctx-1',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          status: 'ok',
+          source: 'alpaca',
+          paper: true,
+          as_of: '2026-12-21T00:00:00Z',
+          errors: [],
+          checks: [],
+          account: { equity: 100000 },
+        })
+      if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({
+          state: 'ready',
+          reason: '可执行',
+          until: null,
+          last_rotation_at: null,
+          min_trade_usd: 1000,
+        })
+      return Promise.resolve([])
+    })
+
+    const { container } = renderRisk('/risk')
+    const maxSymbolInput = await screen.findByLabelText('单只股票最大仓位 %')
+    fireEvent.change(maxSymbolInput, { target: { value: '-10' } })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/单只股票最大仓位/)
+    const saveLimitsBtn = screen.getByRole('button', { name: '保存风控参数' })
+    expect(saveLimitsBtn).toBeDisabled()
+    fireEvent.click(saveLimitsBtn)
+    expect(
+      api.mock.calls.filter(
+        ([path, init]) =>
+          path === '/api/risk-settings' && init?.method === 'PUT',
+      ),
+    ).toHaveLength(0)
+
+    const gaugeBar = container.querySelector('.risk-bar span') as HTMLElement
+    expect(gaugeBar.style.width).toBe('0%')
+
+    fireEvent.click(screen.getByRole('tab', { name: '现金管理' }))
+    fireEvent.change(await screen.findByLabelText('买入/赎回后冷却（分钟）'), {
+      target: { value: '2000' },
+    })
+    fireEvent.change(screen.getByLabelText('赎回缓冲超额 % (默认 2%)'), {
+      target: { value: '25' },
+    })
+
+    const alerts = screen.getAllByRole('alert').map((el) => el.textContent)
+    expect(alerts).toContain('冷却时间须在 0 至 1440 分钟之间')
+    expect(alerts).toContain('缓冲比例须在 0% 至 20% 之间')
+    expect(
+      screen.getByRole('button', { name: '保存现金管理设置' }),
+    ).toBeDisabled()
+  })
 })

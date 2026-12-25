@@ -371,13 +371,20 @@ export function Empty({
 export function Field({
   label,
   hint,
+  error,
   children,
-}: PropsWithChildren<{ label: string; hint?: string }>) {
+}: PropsWithChildren<{ label: string; hint?: string; error?: string | null }>) {
   return (
-    <label className="field">
+    <label className={`field${error ? ' field-invalid' : ''}`}>
       <span className="field-label">{label}</span>
       {children}
-      {hint && <span className="field-hint">{hint}</span>}
+      {error ? (
+        <span className="field-error" role="alert">
+          {error}
+        </span>
+      ) : (
+        hint && <span className="field-hint">{hint}</span>
+      )}
     </label>
   )
 }

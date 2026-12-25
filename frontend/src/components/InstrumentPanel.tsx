@@ -7,6 +7,11 @@ import {
   withTradeKind,
   type TradeKind,
 } from './instrumentHelpers'
+import {
+  OPTION_RULES,
+  numberInputAttrs,
+  validateOptionConfig,
+} from '../validation'
 
 const KIND_HINT: Record<TradeKind, string> = {
   long: '条件成立时买入，离场条件成立时卖出。',
@@ -27,6 +32,7 @@ export default function InstrumentPanel({
 }) {
   const kind = tradeKind(definition)
   const option = definition.option ?? DEFAULT_OPTION
+  const optionErrors = kind === 'option' ? validateOptionConfig(option) : {}
   const setOption = (patch: Partial<OptionConfig>) =>
     onChange({ ...definition, option: { ...option, ...patch } })
   const number = (value: string) => (value === '' ? 0 : Number(value))
@@ -69,21 +75,23 @@ export default function InstrumentPanel({
                 <option value="put">看跌期权（Put）</option>
               </select>
             </Field>
-            <Field label="最短到期天数">
+            <Field label="最短到期天数" error={optionErrors.min_dte}>
               <input
                 aria-label="最短到期天数"
+                aria-invalid={Boolean(optionErrors.min_dte)}
                 type="number"
-                min={1}
+                {...numberInputAttrs(OPTION_RULES.min_dte)}
                 value={option.min_dte}
                 disabled={disabled}
                 onChange={(e) => setOption({ min_dte: number(e.target.value) })}
               />
             </Field>
-            <Field label="最长到期天数">
+            <Field label="最长到期天数" error={optionErrors.max_dte}>
               <input
                 aria-label="最长到期天数"
+                aria-invalid={Boolean(optionErrors.max_dte)}
                 type="number"
-                min={1}
+                {...numberInputAttrs(OPTION_RULES.max_dte)}
                 value={option.max_dte}
                 disabled={disabled}
                 onChange={(e) => setOption({ max_dte: number(e.target.value) })}
@@ -109,11 +117,12 @@ export default function InstrumentPanel({
                 <option value="itm_pct">实值（按现价百分比）</option>
               </select>
             </Field>
-            <Field label="行权价偏移 %">
+            <Field label="行权价偏移 %" error={optionErrors.strike_offset_pct}>
               <input
                 aria-label="行权价偏移"
+                aria-invalid={Boolean(optionErrors.strike_offset_pct)}
                 type="number"
-                step="0.5"
+                {...numberInputAttrs(OPTION_RULES.strike_offset_pct)}
                 value={option.strike_offset_pct}
                 disabled={disabled || option.strike_mode === 'atm'}
                 onChange={(e) =>
@@ -121,11 +130,16 @@ export default function InstrumentPanel({
                 }
               />
             </Field>
-            <Field label="到期前几天平仓" hint="必须小于最短到期天数">
+            <Field
+              label="到期前几天平仓"
+              hint="必须小于最短到期天数"
+              error={optionErrors.close_dte}
+            >
               <input
                 aria-label="到期前几天平仓"
+                aria-invalid={Boolean(optionErrors.close_dte)}
                 type="number"
-                min={0}
+                {...numberInputAttrs(OPTION_RULES.close_dte)}
                 value={option.close_dte}
                 disabled={disabled}
                 onChange={(e) =>
@@ -133,10 +147,16 @@ export default function InstrumentPanel({
                 }
               />
             </Field>
-            <Field label="权利金止损 %" hint="留空表示不止损">
+            <Field
+              label="权利金止损 %"
+              hint="留空表示不止损"
+              error={optionErrors.stop_loss_pct}
+            >
               <input
                 aria-label="权利金止损"
+                aria-invalid={Boolean(optionErrors.stop_loss_pct)}
                 type="number"
+                {...numberInputAttrs(OPTION_RULES.stop_loss_pct)}
                 value={option.stop_loss_pct ?? ''}
                 disabled={disabled}
                 onChange={(e) =>
@@ -147,10 +167,16 @@ export default function InstrumentPanel({
                 }
               />
             </Field>
-            <Field label="权利金止盈 %" hint="留空表示不止盈">
+            <Field
+              label="权利金止盈 %"
+              hint="留空表示不止盈"
+              error={optionErrors.take_profit_pct}
+            >
               <input
                 aria-label="权利金止盈"
+                aria-invalid={Boolean(optionErrors.take_profit_pct)}
                 type="number"
+                {...numberInputAttrs(OPTION_RULES.take_profit_pct)}
                 value={option.take_profit_pct ?? ''}
                 disabled={disabled}
                 onChange={(e) =>
@@ -161,10 +187,12 @@ export default function InstrumentPanel({
                 }
               />
             </Field>
-            <Field label="最大买卖价差 %">
+            <Field label="最大买卖价差 %" error={optionErrors.max_spread_pct}>
               <input
                 aria-label="最大买卖价差"
+                aria-invalid={Boolean(optionErrors.max_spread_pct)}
                 type="number"
+                {...numberInputAttrs(OPTION_RULES.max_spread_pct)}
                 value={option.max_spread_pct}
                 disabled={disabled}
                 onChange={(e) =>
@@ -172,11 +200,15 @@ export default function InstrumentPanel({
                 }
               />
             </Field>
-            <Field label="最小持仓量（张）">
+            <Field
+              label="最小持仓量（张）"
+              error={optionErrors.min_open_interest}
+            >
               <input
                 aria-label="最小持仓量"
+                aria-invalid={Boolean(optionErrors.min_open_interest)}
                 type="number"
-                min={0}
+                {...numberInputAttrs(OPTION_RULES.min_open_interest)}
                 value={option.min_open_interest}
                 disabled={disabled}
                 onChange={(e) =>

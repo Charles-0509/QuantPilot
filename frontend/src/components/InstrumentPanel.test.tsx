@@ -79,4 +79,35 @@ describe('InstrumentPanel', () => {
     fireEvent.click(screen.getByRole('radio', { name: '股票做空' }))
     expect(onChange.mock.calls.at(-1)?.[0].direction).toBe('short')
   })
+
+  it('enforces HTML bounds and renders inline Chinese errors for inconsistent DTE windows', () => {
+    const baseOption = withTradeKind(base, 'option')
+    const invalidDef: RuleDefinition = {
+      ...baseOption,
+      option: {
+        ...baseOption.option!,
+        min_dte: 30,
+        max_dte: 14,
+        close_dte: 30,
+        strike_mode: 'otm_pct',
+        strike_offset_pct: 60,
+        max_spread_pct: 0,
+      },
+    }
+    render(<InstrumentPanel definition={invalidDef} onChange={vi.fn()} />)
+
+    expect(screen.getByLabelText('最短到期天数')).toHaveAttribute('max', '365')
+    expect(screen.getByLabelText('最长到期天数')).toHaveAttribute('max', '730')
+    expect(screen.getByLabelText('行权价偏移')).toHaveAttribute('min', '0')
+    expect(screen.getByLabelText('行权价偏移')).toHaveAttribute('max', '50')
+    expect(screen.getByLabelText('最大买卖价差')).toHaveAttribute('max', '100')
+
+    const alerts = screen.getAllByRole('alert').map((el) => el.textContent)
+    expect(alerts).toContain('期权最长到期天数不能小于最短到期天数')
+    expect(alerts).toContain(
+      '到期前平仓天数必须小于最短到期天数，否则买入后会立即平仓',
+    )
+    expect(alerts.some((msg) => msg?.includes('0% 至 50%'))).toBe(true)
+    expect(alerts.some((msg) => msg?.includes('最大买卖价差'))).toBe(true)
+  })
 })

@@ -12,6 +12,10 @@ import {
   Loading,
   PageHeader,
 } from '../components/UI'
+import {
+  resolveEffectiveTradingMode,
+  useTradingMode,
+} from '../components/shellContext'
 import type {
   StrategyPerformanceDetail,
   StrategyPerformanceSummary,
@@ -39,6 +43,7 @@ function minutes(value: number | null) {
 export default function Performance() {
   const [searchParams] = useSearchParams()
   const linkedStrategy = searchParams.get('strategy') || ''
+  const tradingMode = useTradingMode()
   const query = useQuery({
     queryKey: ['performance'],
     queryFn: () =>
@@ -79,7 +84,13 @@ export default function Performance() {
     enabled: Boolean(currentId),
     placeholderData: keepPreviousData,
   })
-  if (query.isLoading) return <Loading label="正在按策略汇总模拟盘成交" />
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    query.data?.paper,
+    query.data?.broker,
+  )
+  if (query.isLoading)
+    return <Loading label={effectiveMode.copy.performanceLoadingLabel} />
   if (query.error)
     return <ErrorPanel message={(query.error as Error).message} />
   const total = rows.some((row) => row.total_pnl == null)
@@ -89,11 +100,7 @@ export default function Performance() {
   return (
     <>
       <PageHeader
-        eyebrow={
-          query.data?.paper === false
-            ? 'LIVE ACCOUNT ATTRIBUTION'
-            : 'PAPER ATTRIBUTION'
-        }
+        eyebrow={effectiveMode.copy.performanceEyebrow}
         title="策略绩效"
         description="按当前账户的策略成交计算盈亏，扣除已回报的佣金。保护单优先匹配原开仓批次，普通离场按先进先出计算。手动持仓和现金管理单独核对。"
       />
@@ -223,7 +230,7 @@ export default function Performance() {
         ) : (
           <Empty
             title="还没有策略成交"
-            detail="策略在模拟盘成交后，这里会自动出现。"
+            detail={effectiveMode.copy.performanceEmptyDetail}
           />
         )}
       </Card>

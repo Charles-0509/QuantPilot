@@ -16,6 +16,7 @@ import {
   Square,
 } from 'lucide-react'
 import { api, formatTime, money, number } from '../api'
+import { formatErrorMessage } from '../errors'
 import type {
   BacktestDecision,
   BacktestRun,
@@ -41,6 +42,8 @@ import {
   SubTabs,
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { useTradingMode } from '../components/shellContext'
 import { parseSymbols } from '../symbols'
 import { shanghaiDateOffset } from '../time'
 import {
@@ -96,6 +99,9 @@ export default function Backtests() {
   const linkedStrategy = searchParams.get('strategy') || ''
   const linkedSymbol = searchParams.get('symbol') || ''
   const queryClient = useQueryClient()
+  const tradingMode = useTradingMode()
+  const [enableConfirmOpen, setEnableConfirmOpen] = useState(false)
+  const [enableConfirmError, setEnableConfirmError] = useState('')
   const strategies = useQuery({
     queryKey: ['strategies'],
     queryFn: () => api<Strategy[]>('/api/strategies'),
@@ -748,14 +754,22 @@ export default function Backtests() {
                               resultStrategy.enabled ? 'danger' : 'primary'
                             }
                             disabled={toggleStrategy.isPending}
-                            onClick={() =>
+                            onClick={() => {
+                              if (
+                                !resultStrategy.enabled &&
+                                tradingMode.isLive
+                              ) {
+                                setEnableConfirmError('')
+                                setEnableConfirmOpen(true)
+                                return
+                              }
                               toggleStrategy.mutate({
                                 id: resultStrategy.id,
                                 action: resultStrategy.enabled
                                   ? 'disable'
                                   : 'enable',
                               })
-                            }
+                            }}
                           >
                             {resultStrategy.enabled ? (
                               <Square size={13} />
@@ -763,8 +777,8 @@ export default function Backtests() {
                               <Play size={13} />
                             )}
                             {resultStrategy.enabled
-                              ? '停止模拟交易'
-                              : '启用模拟交易'}
+                              ? tradingMode.copy.disableTradingButton
+                              : tradingMode.copy.enableTradingButton}
                           </Button>
                         )}
                         <Link to={`/trading?strategy=${result.strategy_id}`}>
@@ -786,12 +800,58 @@ export default function Backtests() {
                         </a>
                       </div>
                     </div>
-                    {toggleStrategy.error && (
+                    {toggleStrategy.error && !enableConfirmOpen && (
                       <div style={{ marginTop: 12 }}>
                         <ErrorPanel error={toggleStrategy.error} />
                       </div>
                     )}
                   </Card>
+                  {resultStrategy && !resultStrategy.is_template && (
+                    <ConfirmDialog
+                      open={enableConfirmOpen}
+                      onClose={() => {
+                        if (!toggleStrategy.isPending) {
+                          setEnableConfirmOpen(false)
+                          setEnableConfirmError('')
+                        }
+                      }}
+                      onConfirm={() => {
+                        setEnableConfirmError('')
+                        toggleStrategy.mutate(
+                          { id: resultStrategy.id, action: 'enable' },
+                          {
+                            onSuccess: () => setEnableConfirmOpen(false),
+                            onError: (err) =>
+                              setEnableConfirmError(
+                                formatErrorMessage(
+                                  err,
+                                  '启用实盘策略失败，请稍后重试',
+                                ),
+                              ),
+                          },
+                        )
+                      }}
+                      tier="standard"
+                      tone="danger"
+                      title="确认启用实盘策略"
+                      badge={{ label: tradingMode.accountName, tone: 'danger' }}
+                      description={`启用策略“${resultStrategy.name}”后，当交易引擎运行且触发信号时，系统将向 ${tradingMode.accountName} 提交真实资金委托。`}
+                      scopeItems={[
+                        {
+                          label: '目标账户',
+                          value: tradingMode.accountName,
+                        },
+                        {
+                          label: '策略与标的',
+                          value: `${resultStrategy.name}（${resultStrategy.definition.symbols.join(' · ')}）`,
+                        },
+                      ]}
+                      confirmLabel="确认启用实盘交易"
+                      pendingLabel="正在启用..."
+                      pending={toggleStrategy.isPending}
+                      error={enableConfirmError}
+                    />
+                  )}
                   <Card>
                     <SubTabs
                       variant="inner"

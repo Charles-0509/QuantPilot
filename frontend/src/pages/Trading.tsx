@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { api, formatTime, money } from '../api'
+import { formatErrorMessage } from '../errors'
 import {
   actionLabel,
   actionTone,
@@ -37,12 +38,18 @@ import {
 } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ExecutionIncidents from '../components/ExecutionIncidents'
+import LiveAccountBanner from '../components/LiveAccountBanner'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
+import {
+  resolveEffectiveTradingMode,
+  useTradingMode,
+} from '../components/shellContext'
 
 export default function Trading() {
   const [searchParams] = useSearchParams()
   const linkedStrategy = searchParams.get('strategy') || ''
   const client = useQueryClient()
+  const tradingMode = useTradingMode()
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
@@ -97,6 +104,8 @@ export default function Trading() {
   })
   const [cancelModalOpen, setCancelModalOpen] = useState(false)
   const [cancelError, setCancelError] = useState('')
+  const [resumeModalOpen, setResumeModalOpen] = useState(false)
+  const [resumeError, setResumeError] = useState('')
   const accountCancel = () => {
     const context = engine.data?.control_context
     if (
@@ -171,18 +180,23 @@ export default function Trading() {
     engineView.operationalStatus === 'paused'
       ? engine.data?.reason
       : engine.data?.operational_reason || engine.data?.reason
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    engine.data?.paper,
+    engine.data?.broker,
+  )
 
   return (
     <>
       <PageHeader
-        eyebrow={
-          engine.data?.paper === false
-            ? 'AUTONOMOUS EXECUTION / LIVE'
-            : 'AUTONOMOUS EXECUTION / PAPER'
-        }
+        eyebrow={effectiveMode.copy.tradingEyebrow}
         title="自动交易"
         description="后台引擎使用已完成K线评估策略，通过唯一信号键、风险闸门和订单对账保证交易可追踪。"
         actions={<Badge tone={engineView.tone}>{engineView.label}</Badge>}
+      />
+      <LiveAccountBanner
+        isLive={effectiveMode.isLive}
+        broker={effectiveMode.broker}
       />
       <Card className="engine-hero">
         <div className="engine-visual">
@@ -200,15 +214,20 @@ export default function Trading() {
         <div className="engine-actions">
           <Button
             disabled={running || action.isPending || activeIncidents.length > 0}
-            onClick={() =>
+            onClick={() => {
+              if (effectiveMode.isLive) {
+                setResumeError('')
+                setResumeModalOpen(true)
+                return
+              }
               action.mutate({
                 path: 'resume',
                 reason: '用户从自动交易页面开启',
               })
-            }
+            }}
           >
             <Play size={15} />
-            启动引擎
+            {effectiveMode.copy.startEngineButton}
           </Button>
           <Button
             variant="secondary"
@@ -297,7 +316,7 @@ export default function Trading() {
       )}
       <ExecutionIncidents incidents={engine.data?.execution_incidents} />
       <RiskActions limit={5} />
-      {action.error && (
+      {action.error && !cancelModalOpen && !resumeModalOpen && (
         <div style={{ marginTop: 16 }}>
           <ErrorPanel error={action.error} />
         </div>
@@ -507,6 +526,50 @@ export default function Trading() {
         pendingLabel="正在撤销订单..."
         pending={action.isPending}
         error={cancelError}
+      />
+      <ConfirmDialog
+        open={resumeModalOpen}
+        onClose={() => {
+          if (!action.isPending) {
+            setResumeModalOpen(false)
+            setResumeError('')
+          }
+        }}
+        onConfirm={() => {
+          setResumeError('')
+          action.mutate(
+            {
+              path: 'resume',
+              reason: '用户确认启动实盘引擎',
+            },
+            {
+              onSuccess: () => setResumeModalOpen(false),
+              onError: (err) =>
+                setResumeError(
+                  formatErrorMessage(err, '启动实盘引擎失败，请稍后重试'),
+                ),
+            },
+          )
+        }}
+        tier="standard"
+        tone="danger"
+        title="确认启动实盘自动交易"
+        badge={{ label: effectiveMode.accountName, tone: 'danger' }}
+        description={`恢复运行实盘引擎后，系统将根据已完成K线信号自动向 ${effectiveMode.accountName} 提交真实资金委托。请确认当前风控阈值与仓位上限设置无误。`}
+        scopeItems={[
+          {
+            label: '目标账户',
+            value: effectiveMode.accountName,
+          },
+          {
+            label: '已启用策略',
+            value: `${enabled.length} 个实盘策略`,
+          },
+        ]}
+        confirmLabel="确认启动实盘引擎"
+        pendingLabel="正在启动实盘引擎..."
+        pending={action.isPending}
+        error={resumeError}
       />
     </>
   )

@@ -9,6 +9,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Backtests from './Backtests'
 import { MemoryRouter, useLocation } from 'react-router-dom'
+import {
+  TradingModeContext,
+  createTradingModeValue,
+  type TradingModeContextValue,
+} from '../components/shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
@@ -65,15 +70,36 @@ function LocationSpy() {
   return <div data-testid="location-search">{location.search}</div>
 }
 
-function renderPage(url = '/backtests') {
+const PAPER_MODE = createTradingModeValue({
+  broker: 'alpaca',
+  configured: true,
+  connected: true,
+  paper: true,
+})
+
+const LIVE_MODE = createTradingModeValue({
+  broker: 'ibkr',
+  configured: true,
+  connected: true,
+  paper: false,
+})
+
+const UNKNOWN_MODE = createTradingModeValue(null)
+
+function renderPage(
+  url = '/backtests',
+  tradingMode: TradingModeContextValue = PAPER_MODE,
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={client}>
-        <Backtests />
-        <LocationSpy />
+        <TradingModeContext.Provider value={tradingMode}>
+          <Backtests />
+          <LocationSpy />
+        </TradingModeContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
   )
@@ -473,5 +499,95 @@ describe('Backtests', () => {
     expect(
       await screen.findByRole('button', { name: /停止模拟交易/ }),
     ).toBeInTheDocument()
+  })
+
+  it('uses live labels and requires ConfirmDialog before enabling a strategy in live mode', async () => {
+    let enabled = false
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/strategies')
+        return Promise.resolve([{ ...strategy, enabled }])
+      if (path === '/api/backtests')
+        return Promise.resolve([
+          {
+            id: 'run-done',
+            strategy_id: 'strategy-1',
+            status: 'completed',
+            parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+            metrics: { total_return_pct: 18.42 },
+            error: null,
+            created_at: '2026-07-10T00:00:00Z',
+            completed_at: '2026-07-10T00:01:00Z',
+          },
+        ])
+      if (path === '/api/backtests/run-done')
+        return Promise.resolve({
+          ...completedRun,
+          trades: [],
+          decisions: [],
+        })
+      if (
+        path === '/api/strategies/strategy-1/enable' &&
+        init?.method === 'POST'
+      ) {
+        enabled = true
+        return Promise.resolve({ ...strategy, enabled: true })
+      }
+      if (path === '/api/research/studies') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+
+    renderPage('/backtests', LIVE_MODE)
+    const enableBtn = await screen.findByRole('button', {
+      name: /启用实盘交易/,
+    })
+    expect(screen.queryByText(/模拟交易|模拟盘/)).not.toBeInTheDocument()
+
+    fireEvent.click(enableBtn)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText('确认启用实盘策略')).toBeInTheDocument()
+    expect(api).not.toHaveBeenCalledWith(
+      '/api/strategies/strategy-1/enable',
+      expect.anything(),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启用实盘交易' }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/strategies/strategy-1/enable',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
+    expect(
+      await screen.findByRole('button', { name: /停止实盘交易/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('falls back to neutral account copy when connection mode is unknown', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/strategies') return Promise.resolve([strategy])
+      if (path === '/api/backtests')
+        return Promise.resolve([
+          {
+            id: 'run-done',
+            strategy_id: 'strategy-1',
+            status: 'completed',
+            parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+            metrics: { total_return_pct: 18.42 },
+            error: null,
+            created_at: '2026-07-10T00:00:00Z',
+            completed_at: '2026-07-10T00:01:00Z',
+          },
+        ])
+      if (path === '/api/backtests/run-done')
+        return Promise.resolve({ ...completedRun, trades: [], decisions: [] })
+      if (path === '/api/research/studies') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+
+    renderPage('/backtests', UNKNOWN_MODE)
+    expect(
+      await screen.findByRole('button', { name: /启用当前账户交易/ }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/模拟交易|模拟盘/)).not.toBeInTheDocument()
   })
 })

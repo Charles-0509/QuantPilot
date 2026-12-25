@@ -34,6 +34,7 @@ import {
   ToggleSwitch,
 } from '../components/UI'
 import { useToast } from '../components/toastContext'
+import { useTradingMode } from '../components/shellContext'
 import { parseSymbols } from '../symbols'
 
 function serializeDefinition(def: RuleDefinition, symbols: string[]) {
@@ -110,6 +111,7 @@ export default function StrategyEditor() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const toast = useToast()
+  const tradingMode = useTradingMode()
   const strategy = useQuery({
     queryKey: ['strategy', id],
     queryFn: () => api<Strategy>(`/api/strategies/${id}`),
@@ -675,7 +677,7 @@ export default function StrategyEditor() {
               {definition.position.allow_pyramiding && (
                 <Field
                   label="最大建仓次数（含首次建仓）"
-                  hint="例如 3 表示首次建仓后最多再加仓 2 次；回测与模拟盘按同一规则计数。"
+                  hint={tradingMode.copy.editorPyramidingHint}
                 >
                   <input
                     type="number"
@@ -699,7 +701,7 @@ export default function StrategyEditor() {
                 <div className="form-grid">
                   <Field
                     label="多个标的同时触发时"
-                    hint="资金或持仓名额不够时决定谁先成交；回测与模拟盘使用同一顺序，落选原因会写入逐笔决策。"
+                    hint={tradingMode.copy.editorAllocationHint}
                   >
                     <select
                       disabled={readOnly}

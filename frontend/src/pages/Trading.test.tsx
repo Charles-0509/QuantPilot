@@ -1,8 +1,19 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Trading from './Trading'
+import {
+  TradingModeContext,
+  createTradingModeValue,
+  type TradingModeContextValue,
+} from '../components/shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
@@ -11,14 +22,19 @@ vi.mock('../api', () => ({
   money: (value: unknown) => String(value),
 }))
 
-function renderPage(url = '/trading') {
+function renderPage(
+  url = '/trading',
+  tradingMode: TradingModeContextValue = createTradingModeValue(null),
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={client}>
-        <Trading />
+        <TradingModeContext.Provider value={tradingMode}>
+          <Trading />
+        </TradingModeContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
   )
@@ -209,5 +225,108 @@ describe('Trading operational status', () => {
     renderPage('/trading')
     const emptyLink = await screen.findByRole('link', { name: '前往策略库' })
     expect(emptyLink).toHaveAttribute('href', '/strategies')
+  })
+
+  it('shows LiveAccountBanner and gates live engine resume behind ConfirmDialog', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: '手动暂停',
+          broker: 'ibkr',
+          paper: false,
+          last_heartbeat: '2026-07-15T01:05:00Z',
+        })
+      if (path === '/api/strategies')
+        return Promise.resolve([
+          {
+            id: 's1',
+            name: 'Alpha-Momentum',
+            enabled: true,
+            is_template: false,
+            definition: { symbols: ['SPY'], timeframe: '15Min' },
+          },
+        ])
+      if (path.startsWith('/api/signals')) return Promise.resolve([])
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({
+          status: 'ok',
+          as_of: 'now',
+          source: 'ibkr',
+          paper: false,
+          errors: [],
+          checks: [],
+          orders: [],
+        })
+      if (path === '/api/engine/resume') return Promise.resolve({ ok: true })
+      return Promise.resolve([])
+    })
+
+    const liveMode = createTradingModeValue({
+      broker: 'ibkr',
+      configured: true,
+      connected: true,
+      paper: false,
+    })
+    renderPage('/trading', liveMode)
+
+    expect(
+      await screen.findByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
+    ).toBeInTheDocument()
+    const startBtn = screen.getByRole('button', { name: '启动实盘引擎' })
+    fireEvent.click(startBtn)
+
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText('确认启动实盘自动交易')).toBeInTheDocument()
+    expect(screen.getByText('1 个实盘策略')).toBeInTheDocument()
+    expect(api).not.toHaveBeenCalledWith(
+      '/api/engine/resume',
+      expect.anything(),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启动实盘引擎' }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/engine/resume',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
+  })
+
+  it('keeps one-click engine resume without confirmation in paper mode', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: '手动暂停',
+          broker: 'alpaca',
+          paper: true,
+          last_heartbeat: '2026-07-15T01:05:00Z',
+        })
+      if (path === '/api/engine/resume') return Promise.resolve({ ok: true })
+      return Promise.resolve([])
+    })
+
+    const paperMode = createTradingModeValue({
+      broker: 'alpaca',
+      configured: true,
+      connected: true,
+      paper: true,
+    })
+    renderPage('/trading', paperMode)
+
+    const startBtn = await screen.findByRole('button', { name: '启动引擎' })
+    expect(screen.queryByText(/策略下单将影响真实资金/)).not.toBeInTheDocument()
+
+    fireEvent.click(startBtn)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/engine/resume',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
   })
 })

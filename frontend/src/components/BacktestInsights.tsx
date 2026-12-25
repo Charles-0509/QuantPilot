@@ -8,6 +8,7 @@ import type {
   ScenarioSummary,
 } from '../types'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading } from './UI'
+import { useTradingMode } from './shellContext'
 
 const STATUS_LABELS: Record<string, string> = {
   partially_filled: '部分成交',
@@ -42,6 +43,7 @@ export function DecisionsTable({
   selectedDecisionKey?: string | null
   onSelectDecision?: (decision: BacktestDecision, key: string) => void
 }) {
+  const tradingMode = useTradingMode()
   const [page, setPage] = useState(0)
   const [onlyRejected, setOnlyRejected] = useState(false)
   const rows = onlyRejected
@@ -56,7 +58,7 @@ export function DecisionsTable({
         <div>
           <h2>逐笔决策</h2>
           <p>
-            每个信号的申请数量、风控结论和成交；超限的入场整单拒绝，与模拟盘规则相同
+            {tradingMode.copy.backtestDecisionsHint}
             {onSelectDecision ? ' · 点击任意行同步定位上方 K 线图表' : ''}
           </p>
         </div>
@@ -322,6 +324,7 @@ export function FeedComparisonCard({ report }: { report?: FeedComparison }) {
 }
 
 export function PaperComparisonPanel({ runId }: { runId: string }) {
+  const tradingMode = useTradingMode()
   const [enabled, setEnabled] = useState(false)
   const [filter, setFilter] = useState<'all' | 'different' | 'pending'>('all')
   const [page, setPage] = useState(0)
@@ -347,15 +350,14 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
     <Card>
       <div className="card-header">
         <div>
-          <h2>与模拟盘逐笔对照</h2>
-          <p>
-            按“行情 → 信号 → 风控 → 委托 →
-            成交”找出回测与模拟盘第一次不一致的环节
-          </p>
+          <h2>{tradingMode.copy.comparisonTitle}</h2>
+          <p>{tradingMode.copy.comparisonSubtitle}</p>
         </div>
         {!enabled && <Button onClick={() => setEnabled(true)}>生成对照</Button>}
       </div>
-      {query.isLoading && <Loading label="正在匹配模拟盘信号与成交" />}
+      {query.isLoading && (
+        <Loading label={tradingMode.copy.comparisonLoadingLabel} />
+      )}
       {query.error && (
         <div className="card-pad">
           <ErrorPanel message={(query.error as Error).message} />
@@ -365,8 +367,9 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
         <div className="card-pad stack">
           <p>
             {report.summary.total} 个信号：一致 {report.summary.matched}，仅回测{' '}
-            {report.summary.backtest_only}，仅模拟盘 {report.summary.paper_only}
-            ； 差异环节：信号 {report.summary.by_stage.signal}、版本{' '}
+            {report.summary.backtest_only}，
+            {tradingMode.copy.comparisonOnlyLabel} {report.summary.paper_only}；
+            差异环节：信号 {report.summary.by_stage.signal}、版本{' '}
             {report.summary.by_stage.version ?? 0}、风控{' '}
             {report.summary.by_stage.risk}、数量{' '}
             {report.summary.by_stage.quantity}、成交{' '}
@@ -433,7 +436,7 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
                     <th>代码</th>
                     <th>动作</th>
                     <th>回测</th>
-                    <th>模拟盘</th>
+                    <th>{tradingMode.copy.comparisonColumnLabel}</th>
                     <th>差异环节</th>
                   </tr>
                 </thead>

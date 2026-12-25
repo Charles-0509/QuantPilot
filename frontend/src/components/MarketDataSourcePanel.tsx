@@ -89,7 +89,7 @@ export default function MarketDataSourcePanel({
             盘中实时：{info.data.live}；历史与日线：{info.data.history}。
           </Callout>
         )}
-        {save.error && <ErrorPanel message={(save.error as Error).message} />}
+        {save.error && <ErrorPanel error={save.error} />}
       </div>
     </Card>
   )

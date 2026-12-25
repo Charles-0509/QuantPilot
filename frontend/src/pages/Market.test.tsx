@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -118,5 +118,61 @@ describe('Market unconfigured broker prompt', () => {
     expect(
       screen.queryByText('连接券商账户后即可查看实时行情与 K 线'),
     ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
+
+  it('recovers watchlist and chart after timeout errors via retry buttons', async () => {
+    const timeoutErr = new Error('signal timed out')
+    timeoutErr.name = 'TimeoutError'
+    let groupCalls = 0
+    let barCalls = 0
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '已连接',
+        })
+      }
+      if (path === '/api/watchlist/groups') {
+        groupCalls += 1
+        if (groupCalls === 1) return Promise.reject(timeoutErr)
+        return Promise.resolve([
+          { id: 1, name: '核心自选', position: 0, symbols: ['SPY'] },
+        ])
+      }
+      if (path.startsWith('/api/market/bars')) {
+        barCalls += 1
+        if (barCalls === 1) return Promise.reject(timeoutErr)
+        return Promise.resolve([
+          {
+            timestamp: '2026-12-22T15:00:00Z',
+            open: 500,
+            high: 502,
+            low: 499,
+            close: 501,
+            volume: 1000,
+          },
+        ])
+      }
+      if (path.startsWith('/api/market/watch-quotes')) {
+        return Promise.resolve({ as_of: '2026-12-22T15:00:00Z', quotes: [] })
+      }
+      return Promise.resolve(null)
+    })
+
+    renderPage()
+    const retryButtons = await screen.findAllByRole('button', { name: '重试' })
+    expect(retryButtons).toHaveLength(2)
+    expect(screen.getAllByText('请求超时，请检查服务连接后重试')).toHaveLength(
+      2,
+    )
+
+    retryButtons.forEach((btn) => fireEvent.click(btn))
+    expect(await screen.findByText('chart')).toBeInTheDocument()
+    expect(await screen.findByText('核心自选')).toBeInTheDocument()
   })
 })

@@ -47,8 +47,15 @@ export default function Dashboard() {
     refetchInterval: 10000,
   })
   if (query.isLoading) return <Loading label="正在同步券商账户" />
-  if (query.error)
-    return <ErrorPanel message={(query.error as Error).message} />
+  if (query.error) {
+    return (
+      <ErrorPanel
+        error={query.error}
+        onRetry={() => query.refetch()}
+        retrying={query.isFetching}
+      />
+    )
+  }
   const data = query.data!
   const portfolio = data.portfolio
   const ready = portfolioReady(portfolio)

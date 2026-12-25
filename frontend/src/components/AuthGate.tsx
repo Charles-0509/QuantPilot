@@ -5,13 +5,21 @@ import {
   type SubmitEvent,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Eye, EyeOff, LockKeyhole, Orbit, ShieldCheck } from 'lucide-react'
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  LockKeyhole,
+  Orbit,
+  ShieldCheck,
+} from 'lucide-react'
 import { api, apiForm, ApiError } from '../api'
 import type { AuthStatus, OAuthToken } from '../types'
 import { Button, Field, Loading } from './UI'
 
 export default function AuthGate({ children }: PropsWithChildren) {
   const client = useQueryClient()
+  const [sessionExpired, setSessionExpired] = useState(false)
   const auth = useQuery({
     queryKey: ['auth-status'],
     queryFn: () => api<AuthStatus>('/api/auth/status'),
@@ -21,6 +29,7 @@ export default function AuthGate({ children }: PropsWithChildren) {
 
   useEffect(() => {
     const handleUnauthorized = () => {
+      setSessionExpired(true)
       client.removeQueries({
         predicate: (query) => query.queryKey[0] !== 'auth-status',
       })
@@ -41,7 +50,11 @@ export default function AuthGate({ children }: PropsWithChildren) {
     return (
       <AuthPage
         setup={Boolean(auth.data?.setup_required)}
-        onSuccess={() => auth.refetch()}
+        sessionExpired={sessionExpired}
+        onSuccess={() => {
+          setSessionExpired(false)
+          void auth.refetch()
+        }}
       />
     )
   }
@@ -50,9 +63,11 @@ export default function AuthGate({ children }: PropsWithChildren) {
 
 function AuthPage({
   setup,
+  sessionExpired,
   onSuccess,
 }: {
   setup: boolean
+  sessionExpired: boolean
   onSuccess: () => void
 }) {
   const [username, setUsername] = useState('')
@@ -127,6 +142,12 @@ function AuthPage({
             ? '这是首次启动。创建初始管理员后，公开初始化入口将永久关闭。'
             : '登录后进入你自己的策略、账户、行情和自动交易空间。'}
         </p>
+        {sessionExpired && !setup && (
+          <div className="warning-callout auth-expired-banner" role="alert">
+            <AlertTriangle size={15} />
+            <span>当前登录会话已过期，请重新登录以继续使用 QuantPilot。</span>
+          </div>
+        )}
         <form className="auth-form" onSubmit={submit}>
           <Field
             label={setup ? '管理员用户名' : '用户名'}

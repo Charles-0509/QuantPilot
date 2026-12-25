@@ -259,8 +259,17 @@ export interface ErrorPanelAction {
   onClick?: () => void
 }
 
+export interface ErrorPanelProps {
+  error: unknown
+  title?: string
+  onRetry?: () => void
+  retryLabel?: string
+  retrying?: boolean
+  secondaryAction?: ErrorPanelAction
+  layout?: 'inline' | 'centered'
+}
+
 export function ErrorPanel({
-  message,
   error,
   title = '暂时无法完成请求',
   onRetry,
@@ -268,18 +277,9 @@ export function ErrorPanel({
   retrying = false,
   secondaryAction,
   layout,
-}: {
-  message?: string
-  error?: unknown
-  title?: string
-  onRetry?: () => void
-  retryLabel?: string
-  retrying?: boolean
-  secondaryAction?: ErrorPanelAction
-  layout?: 'inline' | 'centered'
-}) {
+}: ErrorPanelProps) {
   const inRouter = useInRouterContext()
-  const formatted = formatErrorMessage(error !== undefined ? error : message)
+  const formatted = formatErrorMessage(error)
   const centered =
     layout === 'centered' ||
     (layout !== 'inline' && Boolean(onRetry || secondaryAction))

@@ -148,21 +148,50 @@ describe('AuthGate', () => {
     )
   })
 
-  it('returns to the login gate after a business API reports 401', async () => {
-    mocks.api.mockResolvedValue({
-      setup_required: false,
-      authenticated: true,
-      user: {
-        username: 'charles',
-        created_at: '2026-07-10T00:00:00Z',
-        last_login_at: null,
-      },
+  it('returns to the login gate with an expiry banner after 401 and clears it on sign-in', async () => {
+    let authenticated = true
+    mocks.api.mockImplementation((path: string) => {
+      if (path === '/api/auth/status') {
+        return Promise.resolve({
+          setup_required: false,
+          authenticated,
+          user: authenticated
+            ? {
+                username: 'charles',
+                created_at: '2026-07-10T00:00:00Z',
+                last_login_at: null,
+              }
+            : null,
+        })
+      }
+      return Promise.resolve({})
+    })
+    mocks.apiForm.mockImplementation(() => {
+      authenticated = true
+      return Promise.resolve({
+        access_token: 'opaque-token',
+        token_type: 'bearer',
+      })
     })
     renderGate()
     expect(await screen.findByText('受保护控制台')).toBeInTheDocument()
+
+    authenticated = false
     window.dispatchEvent(new CustomEvent('quantpilot:unauthorized'))
     expect(
       await screen.findByRole('heading', { name: '欢迎回来' }),
     ).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('当前登录会话已过期')
+
+    fireEvent.change(screen.getByLabelText('用户名'), {
+      target: { value: 'charles' },
+    })
+    fireEvent.change(screen.getByLabelText('密码'), {
+      target: { value: 'correct-horse-battery' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '登录 QuantPilot' }))
+
+    expect(await screen.findByText('受保护控制台')).toBeInTheDocument()
+    expect(screen.queryByText(/当前登录会话已过期/)).not.toBeInTheDocument()
   })
 })

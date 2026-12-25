@@ -166,6 +166,73 @@ describe('Shell connection status', () => {
     expect(sockets).toHaveLength(2)
   })
 
+  it('renders live WS status and an idempotent manual reconnect button in the desktop sidebar footer', async () => {
+    vi.useFakeTimers()
+    renderShell()
+
+    const footer = document.querySelector('.sidebar-footer') as HTMLElement
+    expect(footer).toBeTruthy()
+    expect(within(footer).getByText('实时连接重连中...')).toBeInTheDocument()
+    expect(
+      within(footer).getByRole('button', { name: '重新连接' }),
+    ).toBeInTheDocument()
+
+    // Connected state hides manual reconnect button
+    act(() => {
+      sockets[0].onopen?.()
+    })
+    expect(
+      within(footer).getByText('实时连接已建立 · LIVE'),
+    ).toBeInTheDocument()
+    expect(
+      within(footer).queryByRole('button', { name: '重新连接' }),
+    ).not.toBeInTheDocument()
+
+    // Non-4401 close reveals reconnect button and updates footer status
+    act(() => {
+      sockets[0].onclose?.({ code: 1006 } as CloseEvent)
+    })
+    expect(within(footer).getByText('实时连接重连中...')).toBeInTheDocument()
+    const reconnectBtn = within(footer).getByRole('button', {
+      name: '重新连接',
+    })
+
+    // Rapid clicks only open one new socket while connecting
+    fireEvent.click(reconnectBtn)
+    fireEvent.click(reconnectBtn)
+    fireEvent.click(reconnectBtn)
+    expect(sockets).toHaveLength(2)
+
+    act(() => {
+      sockets[1].onopen?.()
+    })
+    expect(
+      within(footer).getByText('实时连接已建立 · LIVE'),
+    ).toBeInTheDocument()
+    expect(
+      within(footer).queryByRole('button', { name: '重新连接' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('dispatches quantpilot:unauthorized when /ws/events closes with code 4401', () => {
+    const onUnauthorized = vi.fn()
+    window.addEventListener('quantpilot:unauthorized', onUnauthorized)
+    try {
+      renderShell()
+      act(() => {
+        sockets[0].onclose?.({ code: 4401 } as CloseEvent)
+      })
+      expect(onUnauthorized).toHaveBeenCalledTimes(1)
+      const footer = document.querySelector('.sidebar-footer') as HTMLElement
+      expect(within(footer).getByText('实时连接已断开')).toBeInTheDocument()
+      expect(
+        within(footer).getByRole('button', { name: '重新连接' }),
+      ).toBeInTheDocument()
+    } finally {
+      window.removeEventListener('quantpilot:unauthorized', onUnauthorized)
+    }
+  })
+
   it('toggles the mobile navigation drawer with all 9 routes and closes on Escape, backdrop, route change, or desktop resize', async () => {
     Object.defineProperty(window, 'innerWidth', {
       writable: true,

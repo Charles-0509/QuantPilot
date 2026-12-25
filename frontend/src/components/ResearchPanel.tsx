@@ -129,6 +129,14 @@ export default function ResearchPanel({
     evaluate.error ||
     list.error ||
     study.error
+  const handleRetry = () => {
+    if (create.error) create.reset()
+    if (neighbors.error) neighbors.reset()
+    if (freeze.error) freeze.reset()
+    if (evaluate.error) evaluate.reset()
+    if (list.error) void list.refetch()
+    if (study.error) void study.refetch()
+  }
   const names = new Map(strategies.map((item) => [item.id, item.name]))
 
   const activeStrategy = usable.find((item) => item.id === strategyId)
@@ -215,7 +223,13 @@ export default function ResearchPanel({
             </Button>
           </div>
         </div>
-        {error && <ErrorPanel message={(error as Error).message} />}
+        {error && (
+          <ErrorPanel
+            error={error}
+            onRetry={handleRetry}
+            retrying={list.isFetching || study.isFetching}
+          />
+        )}
       </div>
       {list.data?.length ? (
         <div
@@ -254,7 +268,7 @@ export default function ResearchPanel({
       )}
       {data && (
         <div className="card-pad stack">
-          {data.error && <ErrorPanel message={data.error} />}
+          {data.error && <ErrorPanel error={data.error} />}
           <div
             style={{
               display: 'flex',

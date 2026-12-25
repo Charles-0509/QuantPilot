@@ -114,7 +114,7 @@ export default function StrategyAssistant({
         )}
         {draft.error && (
           <div style={{ marginTop: 12 }}>
-            <ErrorPanel message={(draft.error as Error).message} />
+            <ErrorPanel error={draft.error} />
           </div>
         )}
         {draft.data && (

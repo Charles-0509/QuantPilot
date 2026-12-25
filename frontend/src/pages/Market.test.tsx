@@ -1,17 +1,47 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Market from './Market'
 
-const { api } = vi.hoisted(() => ({ api: vi.fn() }))
+const { api, renderCounts } = vi.hoisted(() => ({
+  api: vi.fn(),
+  renderCounts: { chart: 0, watchlist: 0, detail: 0 },
+}))
 vi.mock('../api', () => ({
   api,
   formatTime: (value?: string | null) => value || '—',
 }))
 vi.mock('../components/market/MarketChart', () => ({
-  default: () => <div>chart</div>,
+  default: () => {
+    renderCounts.chart += 1
+    return <div>chart</div>
+  },
 }))
+vi.mock('../components/market/WatchlistPanel', async () => {
+  const actual = await vi.importActual<{
+    default: React.ComponentType<Record<string, unknown>>
+  }>('../components/market/WatchlistPanel')
+  const RealWatchlistPanel = actual.default
+  return {
+    default: (props: Record<string, unknown>) => {
+      renderCounts.watchlist += 1
+      return <RealWatchlistPanel {...props} />
+    },
+  }
+})
+vi.mock('../components/market/SymbolDetailPanel', async () => {
+  const actual = await vi.importActual<{
+    default: React.ComponentType<Record<string, unknown>>
+  }>('../components/market/SymbolDetailPanel')
+  const RealSymbolDetailPanel = actual.default
+  return {
+    default: (props: Record<string, unknown>) => {
+      renderCounts.detail += 1
+      return <RealSymbolDetailPanel {...props} />
+    },
+  }
+})
 
 function renderPage() {
   const client = new QueryClient({
@@ -31,6 +61,9 @@ describe('Market unconfigured broker prompt', () => {
 
   beforeEach(() => {
     api.mockReset()
+    renderCounts.chart = 0
+    renderCounts.watchlist = 0
+    renderCounts.detail = 0
     localStorage.setItem('qp-market-view', JSON.stringify({ symbol: 'SPY' }))
   })
 
@@ -118,5 +151,86 @@ describe('Market unconfigured broker prompt', () => {
     expect(
       screen.queryByText('连接券商账户后即可查看实时行情与 K 线'),
     ).not.toBeInTheDocument()
+  })
+
+  it('does not re-render MarketChart, WatchlistPanel, or SymbolDetailPanel on search keystrokes', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '已连接',
+        })
+      }
+      if (path === '/api/watchlist/groups') {
+        return Promise.resolve([
+          { id: 1, name: '自选', position: 0, symbols: ['SPY'] },
+        ])
+      }
+      if (path.startsWith('/api/market/watch-quotes')) {
+        return Promise.resolve({
+          as_of: '2026-12-22T02:00:00Z',
+          quotes: [
+            {
+              symbol: 'SPY',
+              price: 501,
+              change: 1,
+              change_pct: 0.2,
+              session: 'regular',
+            },
+          ],
+        })
+      }
+      if (path.startsWith('/api/market/detail')) {
+        return Promise.resolve({
+          symbol: 'SPY',
+          name: 'SPDR S&P 500 ETF',
+          exchange: 'ARCA',
+          price: 501,
+          change: 1,
+          change_pct: 0.2,
+        })
+      }
+      if (path.startsWith('/api/market/bars')) {
+        return Promise.resolve({
+          symbol: 'SPY',
+          timeframe: '15Min',
+          feed: 'iex',
+          fetched_at: '2026-12-22T02:00:00Z',
+          stale: false,
+          bars: [
+            {
+              timestamp: '2026-12-22T01:45:00Z',
+              open: 500,
+              high: 502,
+              low: 499,
+              close: 501,
+              volume: 1000,
+            },
+          ],
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    renderPage()
+
+    expect(await screen.findByText('chart')).toBeInTheDocument()
+    expect(
+      await screen.findByText('SPDR S&P 500 ETF · ARCA'),
+    ).toBeInTheDocument()
+
+    const before = { ...renderCounts }
+    const input = screen.getByLabelText('查看股票')
+    fireEvent.change(input, { target: { value: 'N' } })
+    fireEvent.change(input, { target: { value: 'NV' } })
+    fireEvent.change(input, { target: { value: 'NVD' } })
+    fireEvent.change(input, { target: { value: 'NVDA' } })
+
+    expect(input).toHaveValue('NVDA')
+    expect(renderCounts).toEqual(before)
   })
 })

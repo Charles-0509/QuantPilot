@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createChart,
   ColorType,
@@ -32,7 +32,7 @@ function compact(value: number) {
   return value.toFixed(0)
 }
 
-export default function MarketChart({
+function MarketChart({
   bars,
   viewKey,
   visibleMa,
@@ -52,29 +52,28 @@ export default function MarketChart({
   } | null>(null)
   const fittedKey = useRef('')
   const [hoverIndex, setHoverIndex] = useState<number | null>(null)
-  const averages = useMemo(
-    () =>
-      Object.fromEntries(
-        MA_LINES.map(({ period }) => [
-          period,
-          sma(
-            bars.map((bar) => bar.close),
-            period,
-          ),
-        ]),
-      ),
-    [bars],
-  )
-  const indexByTime = useMemo(
-    () => new Map(bars.map((bar, index) => [toTime(bar), index])),
-    [bars],
-  )
-  const indexRef = useRef(indexByTime)
+  const prepared = useMemo(() => {
+    const times = new Array<UTCTimestamp>(bars.length)
+    const closes = new Array<number>(bars.length)
+    const indexByTime = new Map<UTCTimestamp, number>()
+    for (let index = 0; index < bars.length; index += 1) {
+      const bar = bars[index]
+      const time = toTime(bar)
+      times[index] = time
+      closes[index] = bar.close
+      indexByTime.set(time, index)
+    }
+    const averages = Object.fromEntries(
+      MA_LINES.map(({ period }) => [period, sma(closes, period)]),
+    ) as Record<number, Array<number | null>>
+    return { times, indexByTime, averages }
+  }, [bars])
+  const indexRef = useRef(prepared.indexByTime)
   const dailyRef = useRef(daily)
   useEffect(() => {
-    indexRef.current = indexByTime
+    indexRef.current = prepared.indexByTime
     dailyRef.current = daily
-  }, [indexByTime, daily])
+  }, [prepared.indexByTime, daily])
 
   useEffect(() => {
     if (!container.current) return
@@ -160,9 +159,10 @@ export default function MarketChart({
   useEffect(() => {
     const series = seriesRef.current
     if (!series) return
+    const { times, averages } = prepared
     series.candles.setData(
-      bars.map((bar) => ({
-        time: toTime(bar),
+      bars.map((bar, index) => ({
+        time: times[index],
         open: bar.open,
         high: bar.high,
         low: bar.low,
@@ -170,20 +170,23 @@ export default function MarketChart({
       })),
     )
     series.volume.setData(
-      bars.map((bar) => ({
-        time: toTime(bar),
+      bars.map((bar, index) => ({
+        time: times[index],
         value: bar.volume,
         color: bar.close >= bar.open ? `${UP}66` : `${DOWN}66`,
       })),
     )
-    MA_LINES.forEach(({ period }) =>
-      series.ma[period].setData(
-        bars.flatMap((bar, index) => {
-          const value = averages[period][index]
-          return value == null ? [] : [{ time: toTime(bar), value }]
-        }),
-      ),
-    )
+    MA_LINES.forEach(({ period }) => {
+      const values = averages[period]
+      const points: Array<{ time: UTCTimestamp; value: number }> = []
+      for (let index = 0; index < bars.length; index += 1) {
+        const value = values[index]
+        if (value != null) {
+          points.push({ time: times[index], value })
+        }
+      }
+      series.ma[period].setData(points)
+    })
     if (bars.length && fittedKey.current !== viewKey) {
       // New symbol/timeframe: show the latest ~150 bars; refreshes keep the user's zoom.
       chartRef.current?.timeScale().setVisibleLogicalRange({
@@ -192,7 +195,7 @@ export default function MarketChart({
       })
       fittedKey.current = viewKey
     }
-  }, [bars, averages, viewKey])
+  }, [bars, prepared, viewKey])
 
   useEffect(() => {
     chartRef.current?.applyOptions({ timeScale: { timeVisible: !daily } })
@@ -257,7 +260,7 @@ export default function MarketChart({
                 <span key={period}>
                   MA{period}{' '}
                   <b style={{ color }}>
-                    {averages[period][index]?.toFixed(2) ?? '—'}
+                    {prepared.averages[period][index]?.toFixed(2) ?? '—'}
                   </b>
                 </span>
               ),
@@ -268,3 +271,5 @@ export default function MarketChart({
     </div>
   )
 }
+
+export default memo(MarketChart)

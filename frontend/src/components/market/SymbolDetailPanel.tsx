@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Link } from 'react-router-dom'
 import { BarChart3, Plus } from 'lucide-react'
 import { formatTime } from '../../api'
@@ -20,7 +21,7 @@ const SESSION: Record<string, string> = {
   closed: '已收盘',
 }
 
-export default function SymbolDetailPanel({
+function SymbolDetailPanel({
   detail,
   loading,
   error,
@@ -146,3 +147,5 @@ export default function SymbolDetailPanel({
     </section>
   )
 }
+
+export default memo(SymbolDetailPanel)

@@ -33,13 +33,23 @@ describe('monitoring reliability', () => {
     localStorage.setItem('qp-market-view', JSON.stringify({ symbol: 'SPY' }))
     api.mockImplementation((path: string) => {
       if (path.includes('/bars?symbol=SPY'))
-        return Promise.resolve([
-          {
-            timestamp: '2026-12-04T14:30:00Z',
-            fetched_at: '2026-12-04T14:46:00Z',
-            stale: true,
-          },
-        ])
+        return Promise.resolve({
+          symbol: 'SPY',
+          timeframe: '15Min',
+          feed: 'iex',
+          fetched_at: '2026-12-04T14:46:00Z',
+          stale: true,
+          bars: [
+            {
+              timestamp: '2026-12-04T14:30:00Z',
+              open: 500,
+              high: 501,
+              low: 499,
+              close: 500.5,
+              volume: 1000,
+            },
+          ],
+        })
       if (path.includes('/bars?symbol=QQQ')) return new Promise(() => {})
       if (path.includes('watchlist/groups')) return Promise.resolve([])
       if (path.includes('watch-quotes')) return Promise.resolve({ quotes: [] })
@@ -107,16 +117,23 @@ describe('monitoring reliability', () => {
           change_pct: 1,
         })
       if (path.startsWith('/api/market/bars'))
-        return Promise.resolve([
-          {
-            timestamp: '2026-11-04T18:30:00Z',
-            open: 100,
-            high: 102,
-            low: 99,
-            close: 101,
-            volume: 10,
-          },
-        ])
+        return Promise.resolve({
+          symbol: 'NVDA',
+          timeframe: '15Min',
+          feed: 'iex',
+          fetched_at: '2026-11-04T18:31:00Z',
+          stale: false,
+          bars: [
+            {
+              timestamp: '2026-11-04T18:30:00Z',
+              open: 100,
+              high: 102,
+              low: 99,
+              close: 101,
+              volume: 10,
+            },
+          ],
+        })
       return Promise.resolve(null)
     })
     localStorage.setItem('qp-market-view', JSON.stringify({ symbol: 'NVDA' }))

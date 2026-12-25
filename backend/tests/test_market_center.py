@@ -224,3 +224,91 @@ def test_market_bars_returns_409_when_broker_unconfigured(market_client):
     response = client.get("/api/market/bars?symbol=SPY&timeframe=15Min")
     assert response.status_code == 409
     assert response.json()["detail"] == "券商未配置"
+
+
+def test_market_bars_hoists_metadata_into_envelope(market_client):
+    client, _, broker = market_client
+    frame = daily(["2026-11-19", "2026-11-20"], [100.0, 101.0])
+    frame.attrs["data_feed"] = "iex"
+    frame.attrs["fetched_at"] = "2026-11-20T20:45:00+00:00"
+    frame.attrs["stale"] = True
+    broker.recent_bars = lambda symbols, timeframe, bars=300: {symbols[0]: frame}
+
+    response = client.get("/api/market/bars?symbol=spy&timeframe=15Min&limit=20")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["symbol"] == "SPY"
+    assert payload["timeframe"] == "15Min"
+    assert payload["feed"] == "iex"
+    assert payload["fetched_at"] == "2026-11-20T20:45:00+00:00"
+    assert payload["stale"] is True
+    assert len(payload["bars"]) == 2
+    for bar in payload["bars"]:
+        assert set(bar.keys()) == {"timestamp", "open", "high", "low", "close", "volume"}
+
+
+def test_market_bars_returns_empty_envelope_when_no_bars(market_client):
+    client, _, broker = market_client
+    empty_frame = pd.DataFrame()
+    empty_frame.attrs["data_feed"] = "iex"
+    empty_frame.attrs["fetched_at"] = "2026-11-20T20:45:00+00:00"
+    empty_frame.attrs["stale"] = False
+    broker.recent_bars = lambda symbols, timeframe, bars=300: {symbols[0]: empty_frame}
+
+    response = client.get("/api/market/bars?symbol=SPY&timeframe=15Min&limit=20")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "symbol": "SPY",
+        "timeframe": "15Min",
+        "feed": "iex",
+        "fetched_at": "2026-11-20T20:45:00+00:00",
+        "stale": False,
+        "bars": [],
+    }
+
+
+def test_market_bars_600_bar_compact_payload_size_reduction(market_client):
+    import json
+
+    client, _, broker = market_client
+    index = pd.date_range("2026-11-01T14:30:00+00:00", periods=600, freq="15min")
+    frame = pd.DataFrame(
+        {
+            "open": [500.12 + (i % 7) * 0.11 for i in range(600)],
+            "high": [501.45 + (i % 7) * 0.11 for i in range(600)],
+            "low": [499.32 + (i % 7) * 0.11 for i in range(600)],
+            "close": [500.89 + (i % 7) * 0.11 for i in range(600)],
+            "volume": [123456.0 + i for i in range(600)],
+        },
+        index=index,
+    )
+    frame.attrs["data_feed"] = "iex"
+    frame.attrs["fetched_at"] = "2026-11-07T20:15:00.123456+00:00"
+    frame.attrs["stale"] = False
+    broker.recent_bars = lambda symbols, timeframe, bars=300: {symbols[0]: frame}
+
+    response = client.get("/api/market/bars?symbol=SPY&timeframe=15Min&limit=600")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert len(payload["bars"]) == 600
+
+    compact_envelope = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    legacy_flat = json.dumps(
+        [
+            {
+                **bar,
+                "feed": payload["feed"],
+                "symbol": payload["symbol"],
+                "timeframe": payload["timeframe"],
+                "fetched_at": payload["fetched_at"],
+                "stale": payload["stale"],
+            }
+            for bar in payload["bars"]
+        ],
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    reduction = 1 - (len(compact_envelope) / len(legacy_flat))
+    assert len(compact_envelope) < 82_000
+    assert len(legacy_flat) > 135_000
+    assert reduction > 0.44

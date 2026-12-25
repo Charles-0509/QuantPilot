@@ -443,13 +443,10 @@ export default function Risk() {
             <div className="form-section">
               <div className="form-section-title">
                 <div>
-                  <h3>
-                    <Coins
-                      size={16}
-                      style={{ verticalAlign: 'middle', marginRight: 6 }}
-                    />
-                    闲置资金自动收益管理
-                  </h3>
+                  <h3 className="section-heading-inline">
+                  <Coins size={16} aria-hidden="true" />
+                  闲置资金自动收益管理
+                </h3>
                   <p>{effectiveMode.copy.riskCashSweepSubtitle}</p>
                 </div>
                 <Button

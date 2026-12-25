@@ -658,6 +658,7 @@ body::before {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(310px, 0.75fr);
   gap: 16px;
+  align-items: start;
 }
 .stack {
   display: grid;
@@ -826,6 +827,36 @@ select {
   outline: none;
   transition: 0.16s ease;
 }
+select {
+  padding-right: 32px;
+}
+.readonly-field {
+  min-height: 40px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(119, 150, 190, 0.22);
+  background: rgba(14, 24, 39, 0.54);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.readonly-field-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.readonly-field-icon {
+  color: var(--cyan);
+  flex: 0 0 auto;
+}
+.readonly-field-lock {
+  color: var(--muted);
+  flex: 0 0 auto;
+}
 input:disabled,
 textarea:disabled,
 select:disabled {
@@ -883,7 +914,7 @@ select option {
   display: flex;
   align-items: center;
 }
-.input-with-unit input {
+.input-with-unit input:not([type='checkbox']):not([type='radio']) {
   padding-right: 48px;
 }
 .input-unit {
@@ -914,6 +945,14 @@ select option {
   margin: 0 0 5px;
   font-size: 14px;
 }
+.section-heading-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.section-heading-inline svg {
+  flex: 0 0 auto;
+}
 .form-section-title p {
   margin: 0;
   color: var(--muted);
@@ -922,7 +961,7 @@ select option {
 .input-with-action {
   position: relative;
 }
-.input-with-action input {
+.input-with-action input:not([type='checkbox']):not([type='radio']) {
   padding-right: 48px;
 }
 .input-action {
@@ -1511,11 +1550,11 @@ select option {
   border-radius: 12px;
 }
 .condition-row > .icon-button {
-  margin-top: 20px;
+  margin-top: 23px;
 }
 .operand-editor {
   display: grid;
-  grid-template-columns: minmax(88px, 0.8fr) minmax(0, 1fr);
+  grid-template-columns: minmax(112px, 0.95fr) minmax(0, 1fr);
   gap: 7px;
   min-width: 0;
 }
@@ -1575,6 +1614,9 @@ select option {
     grid-column: 2;
     grid-row: 1;
     align-self: start;
+  }
+  .operand-editor {
+    grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
   }
 }
 .json-preview {
@@ -1739,7 +1781,9 @@ select option {
 
 .backtest-form-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns:
+    minmax(180px, 1.35fr) repeat(3, minmax(135px, 1fr))
+    auto;
   gap: 15px;
   align-items: end;
 }
@@ -1749,6 +1793,11 @@ select option {
 }
 .backtest-submit .button {
   width: 100%;
+}
+.backtest-form-grid .backtest-submit .button {
+  min-height: 40px;
+  padding: 0 18px;
+  white-space: nowrap;
 }
 .symbol-presets {
   display: flex;
@@ -1768,12 +1817,24 @@ select option {
   color: #8293aa;
   background: rgba(255, 255, 255, 0.02);
   font-size: 10px;
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease;
 }
-.symbol-presets button:hover,
+.symbol-presets button:hover:not(:disabled),
 .symbol-presets button.active {
   color: var(--cyan);
   border-color: rgba(61, 246, 222, 0.35);
   background: rgba(61, 246, 222, 0.07);
+}
+.symbol-presets button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.symbol-presets button:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
 }
 .backtest-progress {
   padding: 24px 28px;
@@ -1873,10 +1934,13 @@ select option {
   display: flex;
   align-items: center;
   gap: 20px;
+  min-width: 0;
+  flex: 1;
 }
 .reactor {
   width: 78px;
   height: 78px;
+  flex: 0 0 auto;
   border-radius: 50%;
   border: 1px solid rgba(61, 246, 222, 0.35);
   position: relative;
@@ -1905,6 +1969,9 @@ select option {
   animation-direction: reverse;
   animation-duration: 8s;
 }
+.engine-copy {
+  min-width: 0;
+}
 .engine-copy h2 {
   margin: 0 0 7px;
   font-size: 20px;
@@ -1913,12 +1980,20 @@ select option {
   margin: 0;
   color: var(--muted);
   font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.engine-copy .field-hint {
+  margin-top: 6px;
+  color: #7c90a8;
+  font-size: 11px;
+  overflow-wrap: anywhere;
 }
 .engine-actions {
   display: flex;
   gap: 9px;
   flex-wrap: wrap;
   justify-content: flex-end;
+  flex-shrink: 0;
 }
 
 .risk-gauge {
@@ -2159,6 +2234,9 @@ select option {
   }
   .backtest-form-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .backtest-form-grid .backtest-submit {
+    grid-column: 1 / -1;
   }
   .users-layout {
     grid-template-columns: 1fr;

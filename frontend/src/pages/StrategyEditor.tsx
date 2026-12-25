@@ -4,10 +4,12 @@ import {
   ArrowLeft,
   BarChart3,
   Bot,
+  Clock,
   Code2,
   Copy,
   FlaskConical,
   LoaderCircle,
+  Lock,
   Play,
   Save,
   ShieldCheck,
@@ -519,23 +521,8 @@ export default function StrategyEditor() {
                       setSymbolsText(e.target.value.toUpperCase())
                     }
                   />
-                  <div
-                    style={{
-                      display: 'flex',
-                      gap: 6,
-                      marginTop: 6,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontSize: 11,
-                        color: '#657891',
-                        alignSelf: 'center',
-                      }}
-                    >
-                      常用组合:
-                    </span>
+                  <div className="symbol-presets" aria-label="常用股票池组合">
+                    <span>常用组合:</span>
                     {[
                       { label: '标普ETF (SPY)', symbols: 'SPY' },
                       { label: '纳指ETF (QQQ)', symbols: 'QQQ' },
@@ -548,24 +535,22 @@ export default function StrategyEditor() {
                         symbols: 'SPY, QQQ, DIA',
                       },
                       { label: '高息红利 (SCHD,VYM)', symbols: 'SCHD, VYM' },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        disabled={readOnly}
-                        className="badge badge-neutral"
-                        style={{
-                          cursor: readOnly ? 'not-allowed' : 'pointer',
-                          opacity: readOnly ? 0.5 : 1,
-                          fontSize: 11,
-                          padding: '2px 8px',
-                          border: 'none',
-                        }}
-                        onClick={() => setSymbolsText(preset.symbols)}
-                      >
-                        +{preset.label}
-                      </button>
-                    ))}
+                    ].map((preset) => {
+                      const active =
+                        parseSymbols(symbolsText).join(', ') ===
+                        parseSymbols(preset.symbols).join(', ')
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          disabled={readOnly}
+                          className={active ? 'active' : undefined}
+                          onClick={() => setSymbolsText(preset.symbols)}
+                        >
+                          +{preset.label}
+                        </button>
+                      )
+                    })}
                   </div>
                 </Field>
               </div>
@@ -615,7 +600,24 @@ export default function StrategyEditor() {
                   />
                 </Field>
                 <Field label="交易时段">
-                  <input value="美股常规交易时段" disabled />
+                  <div
+                    className="readonly-field"
+                    aria-label="交易时段：美股常规交易时段"
+                  >
+                    <span className="readonly-field-value">
+                      <Clock
+                        size={15}
+                        className="readonly-field-icon"
+                        aria-hidden="true"
+                      />
+                      <span>美股常规交易时段</span>
+                    </span>
+                    <Lock
+                      size={14}
+                      className="readonly-field-lock"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </Field>
               </div>
             </div>

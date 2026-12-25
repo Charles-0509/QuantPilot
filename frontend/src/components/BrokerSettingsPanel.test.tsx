@@ -404,4 +404,12 @@ describe('IBKR real-account consent', () => {
       screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
     ).not.toBeInTheDocument()
   })
+
+  it('wraps the primary broker save button in .settings-actions', async () => {
+    renderPanel()
+    const saveButton = await screen.findByRole('button', {
+      name: '保存券商与账户',
+    })
+    expect(saveButton.closest('.settings-actions')).not.toBeNull()
+  })
 })

@@ -42,6 +42,29 @@ describe('RuleBuilder layout', () => {
     expect(rule('.condition-row > .icon-button', body)).toMatch(
       /grid-column:\s*2/,
     )
+    expect(rule('.operand-editor', body)).toMatch(
+      /grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(128px,\s*100%\),\s*1fr\)\)/,
+    )
+  })
+
+  it('aligns condition rows to the top and preserves shared layout & form clearance rules', () => {
+    expect(rule('.condition-row')).toMatch(/align-items:\s*start/)
+    expect(rule('.operand-editor')).toMatch(
+      /grid-template-columns:\s*minmax\(112px,\s*0\.95fr\)\s+minmax\(0,\s*1fr\)/,
+    )
+    expect(rule('.dashboard-grid')).toMatch(/align-items:\s*start/)
+    expect(
+      rule(
+        ".input-with-action input:not([type='checkbox']):not([type='radio'])",
+      ),
+    ).toMatch(/padding-right:\s*48px/)
+    expect(
+      rule(".input-with-unit input:not([type='checkbox']):not([type='radio'])"),
+    ).toMatch(/padding-right:\s*48px/)
+    expect(css).toMatch(/(?:^|\n)select\s*\{[^}]*padding-right:\s*32px/)
+    expect(rule('.backtest-form-grid')).toMatch(
+      /grid-template-columns:[\s\S]*auto/,
+    )
   })
 
   it('renders delete buttons as direct children of condition rows so the narrow layout applies', () => {

@@ -422,6 +422,30 @@ describe('StrategyEditor', () => {
     expect(await screen.findByText('回测实验室页')).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
+
+  it('renders symbol presets as .symbol-presets pills and trading session as read-only metadata', () => {
+    const { container } = renderEditor('/strategies/new')
+
+    const presetsWrap = container.querySelector('.symbol-presets')
+    expect(presetsWrap).not.toBeNull()
+    const presetButtons = presetsWrap!.querySelectorAll('button')
+    expect(presetButtons.length).toBeGreaterThanOrEqual(5)
+    presetButtons.forEach((btn) => {
+      expect(btn).not.toHaveClass('badge-neutral')
+    })
+
+    const qqqBtn = screen.getByRole('button', { name: '+纳指ETF (QQQ)' })
+    fireEvent.click(qqqBtn)
+    expect(screen.getByLabelText('股票池')).toHaveValue('QQQ')
+    expect(qqqBtn).toHaveClass('active')
+
+    const readonlySession = container.querySelector('.readonly-field')
+    expect(readonlySession).not.toBeNull()
+    expect(readonlySession).toHaveTextContent('美股常规交易时段')
+    expect(
+      container.querySelector('input[value="美股常规交易时段"]'),
+    ).toBeNull()
+  })
 })
 
 const existingStrategy = {

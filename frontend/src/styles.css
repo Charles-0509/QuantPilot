@@ -4036,3 +4036,290 @@ select option {
   gap: 10px;
   padding-top: 2px;
 }
+
+/* ─── Table Toolbar & Pagination ─── */
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: rgba(8, 14, 25, 0.55);
+}
+.table-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+}
+.table-toolbar-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 190px;
+  max-width: 280px;
+  flex: 1 1 200px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(5, 9, 18, 0.72);
+  color: var(--muted);
+  transition: border-color 0.16s ease;
+}
+.table-toolbar-search:focus-within {
+  border-color: var(--line-bright);
+  color: var(--text);
+}
+.table-toolbar-search input {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+.table-toolbar-search input:focus {
+  border: 0;
+  box-shadow: none;
+}
+.table-toolbar-search input::placeholder {
+  color: var(--muted);
+}
+.table-toolbar-select {
+  width: auto;
+  min-width: 116px;
+  max-width: 210px;
+  height: 34px;
+  padding: 0 28px 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(5, 9, 18, 0.78);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.table-toolbar-select:focus {
+  outline: none;
+  border-color: var(--line-bright);
+}
+.research-study-item {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.table-toolbar-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.table-toolbar-dir-btn {
+  height: 34px;
+  min-width: 34px;
+  padding: 0 8px;
+}
+.table-toolbar-export {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 13px;
+  gap: 6px;
+}
+.table-toolbar-summary {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.table-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--line);
+}
+.history-pagination-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ─── Backtest History Split Workspace & Comparison ─── */
+.backtest-history-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(320px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.backtest-history-main {
+  min-width: 0;
+}
+.backtest-compare-panel {
+  min-width: 0;
+  position: sticky;
+  top: 16px;
+}
+.history-name-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+  padding: 0;
+  text-align: left;
+  transition: color 0.15s ease;
+}
+.history-name-btn:hover {
+  color: var(--cyan);
+}
+.history-symbol-list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.history-symbol-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(119, 150, 190, 0.08);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
+}
+.history-symbol-pill:hover {
+  border-color: var(--line-bright);
+  color: var(--cyan);
+}
+.history-status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.history-status-inline.completed {
+  color: var(--success);
+}
+.history-status-inline.running {
+  color: var(--cyan);
+}
+.history-status-inline.failed {
+  color: var(--danger);
+}
+.compare-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.compare-table th,
+.compare-table td {
+  font-size: 12px;
+  padding: 8px 10px;
+}
+.compare-delta-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(61, 246, 222, 0.05);
+  font-size: 13px;
+}
+.compare-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.handoff-override-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+/* ─── Research Panel Toolbar ─── */
+.research-list-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+/* ─── Event Filter Chips ─── */
+.event-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.filter-chip-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(119, 150, 190, 0.06);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
+}
+.filter-chip:hover {
+  color: var(--text);
+  border-color: rgba(119, 150, 190, 0.35);
+}
+.filter-chip.active {
+  color: var(--cyan);
+  border-color: rgba(61, 246, 222, 0.45);
+  background: rgba(61, 246, 222, 0.12);
+}
+
+/* ─── Cross-Page Symbol Links & Market Inline Validation ─── */
+.symbol-link {
+  color: var(--text);
+  font-weight: 600;
+  transition: color 0.15s ease;
+}
+.symbol-link:hover {
+  color: var(--cyan);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.market-search-error {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+@media (max-width: 1120px) {
+  .backtest-history-workspace {
+    grid-template-columns: 1fr;
+  }
+  .backtest-compare-panel {
+    position: static;
+  }
+}

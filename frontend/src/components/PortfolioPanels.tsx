@@ -1,3 +1,5 @@
+import { Fragment } from 'react'
+import { Link } from 'react-router-dom'
 import { formatTime, money, number } from '../api'
 import { orderStatusLabel, orderTypeLabel } from '../labels'
 import type {
@@ -103,7 +105,16 @@ export function PositionsTable({
           {positions.map((position) => (
             <tr key={position.symbol}>
               <td className="symbol-cell">
-                {position.symbol}
+                <Link
+                  className="symbol-link"
+                  to={`/market?symbol=${encodeURIComponent(
+                    position.instrument === 'option' && position.underlying
+                      ? position.underlying
+                      : position.symbol,
+                  )}`}
+                >
+                  {position.symbol}
+                </Link>
                 {position.instrument === 'option' && (
                   <div className="field-hint">
                     {position.underlying}{' '}
@@ -122,11 +133,20 @@ export function PositionsTable({
                 {position.instrument === 'option' ? ' 张' : ''}
               </td>
               <td>
-                {position.owners
-                  .map(
-                    (owner) => `${owner.strategy_name} ${number(owner.qty, 4)}`,
-                  )
-                  .join('；') || '—'}
+                {position.owners.length
+                  ? position.owners.map((owner, index) => (
+                      <Fragment key={`${owner.strategy_id}-${index}`}>
+                        {index > 0 ? '；' : ''}
+                        <Link
+                          className="strategy-inline-link"
+                          to={`/strategies/${owner.strategy_id}`}
+                        >
+                          {owner.strategy_name}
+                        </Link>{' '}
+                        {number(owner.qty, 4)}
+                      </Fragment>
+                    ))
+                  : '—'}
                 {!!position.cash_management_qty && (
                   <div className="field-hint">
                     现金管理 {number(position.cash_management_qty, 4)}
@@ -245,7 +265,14 @@ export function OrdersTable({
         <tbody>
           {orders.map((order) => (
             <tr key={order.id}>
-              <td className="symbol-cell">{order.symbol}</td>
+              <td className="symbol-cell">
+                <Link
+                  className="symbol-link"
+                  to={`/market?symbol=${encodeURIComponent(order.symbol)}`}
+                >
+                  {order.symbol}
+                </Link>
+              </td>
               <td>
                 <Badge tone={order.side === 'buy' ? 'success' : 'warning'}>
                   {order.side === 'buy' ? '买入' : '卖出'}
@@ -274,7 +301,18 @@ export function OrdersTable({
                     : '市价'}
               </td>
               <td>{orderStatusLabel(order.status)}</td>
-              <td>{order.strategy_name || '手动/未归属'}</td>
+              <td>
+                {order.strategy_id ? (
+                  <Link
+                    className="strategy-inline-link"
+                    to={`/strategies/${order.strategy_id}`}
+                  >
+                    {order.strategy_name || order.strategy_id}
+                  </Link>
+                ) : (
+                  order.strategy_name || '手动/未归属'
+                )}
+              </td>
               <td>{formatTime(order.submitted_at)}</td>
               {onCancelOrder && (
                 <td className="actions-col">

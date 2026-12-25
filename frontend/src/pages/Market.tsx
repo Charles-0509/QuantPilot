@@ -7,7 +7,7 @@ import {
 } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlugZap, RefreshCw, Search } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, formatTime } from '../api'
 import { connectionPresentation } from '../status'
 import type {
@@ -39,34 +39,7 @@ const TIMEFRAMES: Array<[Timeframe, string]> = [
 const STORE = 'qp-market-view'
 const EMPTY_GROUPS: WatchlistGroup[] = []
 
-function SymbolSearchForm({
-  symbol,
-  onSelect,
-}: {
-  symbol: string
-  onSelect: (next: string) => void
-}) {
-  const [search, setSearch] = useState('')
-  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const next = search.trim().toUpperCase()
-    if (/^[A-Z][A-Z0-9.-]{0,14}$/.test(next)) {
-      onSelect(next)
-      setSearch('')
-    }
-  }
-  return (
-    <form className="market-search" onSubmit={showSymbol}>
-      <Search size={14} />
-      <input
-        aria-label="查看股票"
-        placeholder={symbol}
-        value={search}
-        onChange={(event) => setSearch(event.target.value.toUpperCase())}
-      />
-    </form>
-  )
-}
+const SYMBOL_PATTERN = /^[A-Z][A-Z0-9.-]{0,14}$/
 
 function isUnconfiguredError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
@@ -90,12 +63,38 @@ function loadView() {
 
 export default function Market() {
   const client = useQueryClient()
+  const [searchParams, setSearchParams] = useSearchParams()
   const initial = useMemo(() => loadView(), [])
-  const [symbol, setSymbol] = useState<string>(initial.symbol)
+  const rawQuerySymbol = (searchParams.get('symbol') || '').trim().toUpperCase()
+  const querySymbol = SYMBOL_PATTERN.test(rawQuerySymbol) ? rawQuerySymbol : ''
+  const [symbol, setSymbol] = useState<string>(querySymbol || initial.symbol)
+  const [prevQuerySymbol, setPrevQuerySymbol] = useState(querySymbol)
+  if (querySymbol !== prevQuerySymbol) {
+    setPrevQuerySymbol(querySymbol)
+    if (querySymbol) {
+      setSymbol(querySymbol)
+    }
+  }
   const [timeframe, setTimeframe] = useState<Timeframe>(initial.timeframe)
   const [visibleMa, setVisibleMa] = useState<Record<number, boolean>>(
     initial.ma,
   )
+  const [search, setSearch] = useState('')
+  const [searchError, setSearchError] = useState('')
+  const selectSymbol = (next: string) => {
+    const normalized = next.trim().toUpperCase()
+    if (!SYMBOL_PATTERN.test(normalized)) return
+    setSearchError('')
+    setSymbol(normalized)
+    setSearchParams(
+      (prev) => {
+        const updated = new URLSearchParams(prev)
+        updated.set('symbol', normalized)
+        return updated
+      },
+      { replace: true },
+    )
+  }
   useEffect(() => {
     writeJson(STORE, { symbol, timeframe, ma: visibleMa })
   }, [symbol, timeframe, visibleMa])
@@ -195,12 +194,40 @@ export default function Market() {
     () => (selectedDetail ? { ...selectedDetail, ...current } : undefined),
     [selectedDetail, current],
   )
+  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const next = search.trim().toUpperCase()
+    if (!next) {
+      setSearchError('请输入股票或 ETF 代码，例如 SPY、AAPL')
+      return
+    }
+    if (SYMBOL_PATTERN.test(next)) {
+      selectSymbol(next)
+      setSearch('')
+    } else {
+      setSearchError(
+        `代码“${next}”格式无效，请输入字母开头的 1–15 位美股/ETF 代码（如 SPY、BRK.B）`,
+      )
+    }
+  }
 
   return (
     <div className="market-workspace">
       <section className="market-main" aria-label="K线图">
         <div className="market-toolbar">
-          <SymbolSearchForm symbol={symbol} onSelect={setSymbol} />
+          <form className="market-search" onSubmit={showSymbol}>
+            <Search size={14} />
+            <input
+              aria-label="查看股票"
+              aria-invalid={Boolean(searchError)}
+              placeholder={symbol}
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value.toUpperCase())
+                if (searchError) setSearchError('')
+              }}
+            />
+          </form>
           <div className="market-title">
             <h1>{symbol}</h1>
             {current?.price != null && (
@@ -259,6 +286,11 @@ export default function Market() {
             <RefreshCw size={15} className={bars.isFetching ? 'spin' : ''} />
           </button>
         </div>
+        {searchError && (
+          <div className="form-error market-search-error" role="alert">
+            {searchError}
+          </div>
+        )}
         <div className="market-chart-area">
           {barsUnconfigured && !bars.data ? (
             <div className="market-setup-prompt">
@@ -362,7 +394,7 @@ export default function Market() {
             groups={groups.data ?? EMPTY_GROUPS}
             quotes={quoteMap}
             selected={symbol}
-            onSelect={setSymbol}
+            onSelect={selectSymbol}
             error={
               brokerUnconfigured
                 ? undefined

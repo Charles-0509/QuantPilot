@@ -65,10 +65,18 @@ export default function EquityChart({
   equity,
   benchmark = EMPTY_BENCHMARK,
   benchmarkLabel = '基准',
+  primaryLabel = '策略净值',
+  compareEquity = EMPTY_BENCHMARK,
+  compareLabel = '对比策略',
+  height = 310,
 }: {
   equity: EquityPoint[]
   benchmark?: EquityPoint[]
   benchmarkLabel?: string
+  primaryLabel?: string
+  compareEquity?: Array<{ timestamp: string; equity: number }>
+  compareLabel?: string
+  height?: number
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<IChartApi | null>(null)

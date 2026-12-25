@@ -152,6 +152,9 @@ def test_study_workflow_enforces_freeze_before_one_evaluation(client) -> None:
     study = client.get(f"/api/research/studies/{study_id}").json()
     report = study["report"]
     assert study["status"] == "evaluated"
+    study_with_frozen = client.get(f"/api/research/studies/{study_id}?include_frozen=1").json()
+    assert isinstance(study_with_frozen.get("frozen_definition"), dict)
+    assert study_with_frozen["frozen_definition"]["symbols"] == ["AAA", "BBB"]
     assert report["trial_count"] == study["trial_count"]
     assert [row["label"] for row in report["stress"]][:3] == ["基准成本", "滑点 ×2", "滑点 ×3"]
     assert set(report["breakdown"]["answers"]) == {

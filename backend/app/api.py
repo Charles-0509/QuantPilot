@@ -1794,7 +1794,11 @@ research_lock = asyncio.Lock()
 
 
 def study_view(
-    study: ResearchStudy, *, full: bool = True, trial_count: int | None = None
+    study: ResearchStudy,
+    *,
+    full: bool = True,
+    trial_count: int | None = None,
+    include_frozen: bool = False,
 ) -> dict[str, Any]:
     trials = None if (not full and trial_count is not None) else (study.trials or [])
     count = int(trial_count) if trial_count is not None else len(trials or [])
@@ -1823,6 +1827,8 @@ def study_view(
         data["stability"] = research.stability(
             full_trials, (study.parameters or {}).get("base_trial_id")
         )
+        if include_frozen:
+            data["frozen_definition"] = study.frozen_definition
         data["report"] = study.report
     return data
 
@@ -1915,11 +1921,18 @@ def list_studies(
 
 
 @router.get("/research/studies/{study_id}")
-def get_study(study_id: str, db: DbSession, user_id: CurrentUserId) -> dict[str, Any]:
+def get_study(
+    study_id: str,
+    db: DbSession,
+    user_id: CurrentUserId,
+    include_frozen: bool = False,
+) -> dict[str, Any]:
+    deferred: list[Any] = [ResearchStudy.base_definition]
+    if not include_frozen:
+        deferred.append(ResearchStudy.frozen_definition)
     return study_view(
-        _owned_study(
-            db, study_id, user_id, ResearchStudy.base_definition, ResearchStudy.frozen_definition
-        )
+        _owned_study(db, study_id, user_id, *deferred),
+        include_frozen=include_frozen,
     )
 
 

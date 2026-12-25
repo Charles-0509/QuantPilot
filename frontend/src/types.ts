@@ -336,6 +336,7 @@ export type ResearchStudy = {
     neighbor_profitable_share?: number
     fragile?: boolean
   }
+  frozen_definition?: RuleDefinition | null
   report?: ResearchReport | null
 }
 
@@ -544,6 +545,7 @@ export type PortfolioOrder = {
   limit_price: string | number | null
   stop_price: string | number | null
   submitted_at: string | null
+  strategy_id?: string | null
   strategy_name: string | null
 }
 

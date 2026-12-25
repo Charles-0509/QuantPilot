@@ -13,6 +13,7 @@ import inspect
 import math
 import threading
 import time
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
@@ -41,6 +42,8 @@ class IBKRService:
     supports_short = False
     supports_options = False
     history_adjustment = "broker_default"
+    _CLIENT_ID_CACHE_MAX_SIZE = 2048
+    _CLIENT_ID_NEGATIVE_TTL = 60.0
 
     def __init__(
         self,
@@ -52,6 +55,7 @@ class IBKRService:
         verify_tls=True,
         authorization_guard=None,
         client_id_resolver=None,
+        client_id_batch_resolver=None,
         submission_attempted=None,
     ):
         target = normalize_target(
@@ -72,6 +76,8 @@ class IBKRService:
         self.source = "web"
         self._guard = authorization_guard
         self._resolver = client_id_resolver or (lambda reference: reference)
+        self._initial_resolver = self._resolver
+        self._batch_resolver = client_id_batch_resolver
         self._submission_attempted = submission_attempted or (lambda reference: False)
         self._session = requests.Session()
         self._session.trust_env = False
@@ -83,7 +89,8 @@ class IBKRService:
         self._inflight = {}
         self._cache_generation = {}
         self._contracts = {}
-        self._client_ids = {}
+        self._client_ids = OrderedDict()
+        self._client_id_negative_cache = OrderedDict()
         self._attempted = set()
         self._last_requests = {}
         self._last_success = None
@@ -678,6 +685,101 @@ class IBKRService:
             ttl=10,
         )
 
+    def _cache_client_id_locked(self, reference, client_order_id):
+        if not reference or not client_order_id:
+            return
+        self._client_id_negative_cache.pop(reference, None)
+        self._client_ids[reference] = client_order_id
+        self._client_ids.move_to_end(reference)
+        while len(self._client_ids) > self._CLIENT_ID_CACHE_MAX_SIZE:
+            self._client_ids.popitem(last=False)
+
+    def _cache_negative_client_id_locked(self, reference, value, now):
+        if not reference or reference in self._client_ids:
+            return
+        expires_at = now + self._CLIENT_ID_NEGATIVE_TTL
+        self._client_id_negative_cache[reference] = (value, expires_at)
+        self._client_id_negative_cache.move_to_end(reference)
+        while self._client_id_negative_cache:
+            oldest_key, (_, oldest_expiry) = next(iter(self._client_id_negative_cache.items()))
+            if (
+                oldest_expiry <= now
+                or len(self._client_id_negative_cache) > self._CLIENT_ID_CACHE_MAX_SIZE
+            ):
+                self._client_id_negative_cache.pop(oldest_key, None)
+            else:
+                break
+
+    def _lookup_cached_client_id_locked(self, reference, now):
+        mapped = self._client_ids.get(reference)
+        if mapped is not None:
+            self._client_ids.move_to_end(reference)
+            return True, mapped
+        negative = self._client_id_negative_cache.get(reference)
+        if negative is not None:
+            value, expires_at = negative
+            if now < expires_at:
+                self._client_id_negative_cache.move_to_end(reference)
+                return True, value
+            self._client_id_negative_cache.pop(reference, None)
+        return False, reference
+
+    def _resolve_references(self, references):
+        unique_refs = [ref for ref in dict.fromkeys(references) if ref]
+        if not unique_refs:
+            return {}
+        now = time.monotonic()
+        results = {}
+        missing = []
+        with self._state_lock:
+            for ref in unique_refs:
+                hit, value = self._lookup_cached_client_id_locked(ref, now)
+                if hit:
+                    results[ref] = value
+                else:
+                    missing.append(ref)
+        if not missing:
+            return results
+
+        use_batch = self._batch_resolver is not None and self._resolver is self._initial_resolver
+        positive_updates = {}
+        negative_updates = {}
+        if use_batch:
+            resolved_map = self._batch_resolver(missing) or {}
+            for ref in missing:
+                mapped = resolved_map.get(ref)
+                if mapped:
+                    positive_updates[ref] = mapped
+                    results[ref] = mapped
+                else:
+                    negative_updates[ref] = ref
+                    results[ref] = ref
+        else:
+            for ref in missing:
+                mapped = self._resolver(ref)
+                if mapped and mapped != ref:
+                    positive_updates[ref] = mapped
+                    results[ref] = mapped
+                else:
+                    value = mapped or ref
+                    negative_updates[ref] = value
+                    results[ref] = value
+
+        now = time.monotonic()
+        with self._state_lock:
+            for ref, value in positive_updates.items():
+                self._cache_client_id_locked(ref, value)
+            for ref, value in negative_updates.items():
+                self._cache_negative_client_id_locked(ref, value, now)
+        return results
+
+    def _prefetch_client_ids(self, raw_orders):
+        references = [
+            ref for x in raw_orders if (ref := str(x.get("order_ref") or x.get("cOID") or ""))
+        ]
+        if references:
+            self._resolve_references(references)
+
     def _reference(self, client_order_id):
         value = (
             client_order_id
@@ -685,7 +787,7 @@ class IBKRService:
             else "qp-" + hashlib.sha256(client_order_id.encode()).hexdigest()[:60]
         )
         with self._state_lock:
-            self._client_ids[value] = client_order_id
+            self._cache_client_id_locked(value, client_order_id)
         return value
 
     def _order_id(self, value):
@@ -694,9 +796,14 @@ class IBKRService:
     def _normalize_order(self, x):
         raw_id = x.get("orderId") or x.get("order_id")
         reference = str(x.get("order_ref") or x.get("cOID") or "")
-        with self._state_lock:
-            mapped = self._client_ids.get(reference)
-        client = mapped or self._resolver(reference) or reference
+        if not reference:
+            client = ""
+        else:
+            now = time.monotonic()
+            with self._state_lock:
+                hit, client = self._lookup_cached_client_id_locked(reference, now)
+            if not hit:
+                client = self._resolve_references([reference]).get(reference, reference)
         raw_status = (
             str(x.get("status") or x.get("order_status") or "")
             .lower()
@@ -750,11 +857,11 @@ class IBKRService:
             values = payload["orders"]
             if len(values) >= 1000:
                 raise IBKRError("IBKR近期订单达到响应上限，无法确认完整订单快照")
-            orders = [
-                self._normalize_order(x)
-                for x in values
-                if str(x.get("acct") or x.get("account") or "") == self.account_id
+            account_orders = [
+                x for x in values if str(x.get("acct") or x.get("account") or "") == self.account_id
             ]
+            self._prefetch_client_ids(account_orders)
+            orders = [self._normalize_order(x) for x in account_orders]
             self._link_bracket_orders(orders)
             return orders
 

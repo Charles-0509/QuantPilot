@@ -66,20 +66,58 @@ def build_ibkr(settings, saved):
             )
 
     def resolve(reference):
+        if not reference:
+            return ""
+        client_id_expr = Signal.payload["client_order_id"].as_string()
         with SessionLocal() as db:
-            payloads = db.scalars(select(Signal.payload).where(Signal.user_id == user_id)).all()
-        return next(
-            (p["client_order_id"] for p in payloads if p and p.get("client_order_id") == reference),
-            reference,
-        )
+            matched = db.scalar(
+                select(client_id_expr)
+                .where(
+                    Signal.user_id == user_id,
+                    client_id_expr == reference,
+                )
+                .limit(1)
+            )
+        return matched or reference
+
+    def resolve_batch(references):
+        unique_refs = [ref for ref in dict.fromkeys(references) if ref]
+        if not unique_refs:
+            return {}
+        client_id_expr = Signal.payload["client_order_id"].as_string()
+        resolved: dict[str, str] = {}
+        with SessionLocal() as db:
+            for start in range(0, len(unique_refs), 900):
+                chunk = unique_refs[start : start + 900]
+                rows = db.scalars(
+                    select(client_id_expr)
+                    .where(
+                        Signal.user_id == user_id,
+                        client_id_expr.in_(chunk),
+                    )
+                    .distinct()
+                ).all()
+                for cid in rows:
+                    if cid:
+                        resolved[cid] = cid
+        return resolved
 
     def attempted(reference):
+        if not reference:
+            return False
+        started_at_expr = Signal.payload["ibkr_submission_started_at"].as_string()
         with SessionLocal() as db:
-            payloads = db.scalars(select(Signal.payload).where(Signal.user_id == user_id)).all()
-        return any(
-            p and p.get("client_order_id") == reference and p.get("ibkr_submission_started_at")
-            for p in payloads
-        )
+            found = db.scalar(
+                select(Signal.id)
+                .where(
+                    Signal.user_id == user_id,
+                    Signal.payload["client_order_id"].as_string() == reference,
+                    started_at_expr.is_not(None),
+                    started_at_expr != "",
+                )
+                .limit(1)
+            )
+        return found is not None
 
     return IBKRService(
         settings,
@@ -89,6 +127,7 @@ def build_ibkr(settings, saved):
         verify_tls=saved.ibkr_verify_tls,
         authorization_guard=authorized,
         client_id_resolver=resolve,
+        client_id_batch_resolver=resolve_batch,
         submission_attempted=attempted,
     )
 

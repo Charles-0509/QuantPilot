@@ -84,12 +84,12 @@ if ! grep -iq '<!doctype html>' "$root_body" || ! grep -q '<div id="root">' "$ro
 fi
 
 echo "Verifying container runtime packaging parity and non-root execution..."
-uid_output="$(docker run --rm "$IMAGE" id -u)"
+uid_output="$(docker exec "$CONTAINER_NAME" id -u)"
 if [ "$uid_output" = "0" ]; then
   echo "Expected non-root container user, got uid 0." >&2
   exit 1
 fi
 
-docker run --rm "$IMAGE" python -c "import pathlib, app.main; assert pathlib.Path('/app/pyproject.toml').is_file()"
+docker exec "$CONTAINER_NAME" python -c "import pathlib, app.main; assert pathlib.Path('/app/pyproject.toml').is_file()"
 
 echo "Docker smoke test and packaging parity checks passed."

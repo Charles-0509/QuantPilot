@@ -225,6 +225,52 @@ describe('backtestChartUtils', () => {
     expect(text).toContain('GOOGL')
     expect(text).toContain('买入')
     expect(text).toContain('止盈')
+
+    const decisionText = formatFocusSummary({
+      kind: 'decision',
+      id: 'd1',
+      symbol: 'GOOGL',
+      signalTime: '2025-03-04T00:00:00Z',
+      signalPrice: 174.2,
+      action: 'short',
+      status: 'rejected',
+    })
+    expect(decisionText).toContain('GOOGL')
+    expect(decisionText).toContain('卖出开空')
+    expect(decisionText).toContain('风控拒绝')
+
+    const cancelledDecisionText = formatFocusSummary({
+      kind: 'decision',
+      id: 'd2',
+      symbol: 'GOOGL',
+      signalTime: '2025-03-05T00:00:00Z',
+      action: 'cover',
+      status: 'cancelled',
+    })
+    expect(cancelledDecisionText).toContain('买入平空')
+    expect(cancelledDecisionText).toContain('已撤单')
+
+    const emptyStatusMarkers = buildChartMarkers(
+      normalizeBars(makeBars(5)),
+      [],
+      [
+        {
+          symbol: 'GOOGL',
+          signal_time: '2025-03-02T00:00:00Z',
+          action: 'buy',
+          status: '' as BacktestDecision['status'],
+        },
+      ],
+      'GOOGL',
+      true,
+    )
+    expect(emptyStatusMarkers).toHaveLength(1)
+    expect(emptyStatusMarkers[0]).toMatchObject({
+      shape: 'circle',
+      color: '#f59e0b',
+      text: '未成交',
+    })
+
     expect(isOptionSymbol('GOOGL250321C00180000')).toBe(true)
     expect(isOptionSymbol('GOOGL')).toBe(false)
   })

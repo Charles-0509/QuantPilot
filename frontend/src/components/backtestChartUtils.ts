@@ -1,6 +1,7 @@
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import type { BacktestDecision } from '../types'
 import { formatTime, money } from '../api'
+import { actionLabel, backtestStatusLabel } from '../labels'
 import { parseUtcDate } from '../time'
 import type { Bar } from './market/indicators'
 
@@ -36,22 +37,6 @@ export type NormalizedBar = Bar & {
   unix: UTCTimestamp
   timeframe?: string
   symbol?: string
-}
-
-const ACTION_LABELS: Record<string, string> = {
-  buy: '买入',
-  sell: '卖出',
-  short: '开空',
-  cover: '平空',
-}
-
-const DECISION_STATUS_LABELS: Record<string, string> = {
-  filled: '已成交',
-  rejected: '风控拒绝',
-  expired: '限价单到期',
-  cancelled: '已撤销',
-  unfilled: '未执行',
-  pending: '等待执行',
 }
 
 const OCC_OPTION_RE = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
@@ -217,9 +202,9 @@ export function buildChartMarkers(
           position,
           shape: 'circle',
           color: isRejected ? '#f43f5e' : '#f59e0b',
-          text: isRejected
-            ? '风控拒绝'
-            : DECISION_STATUS_LABELS[decision.status] || '未成交',
+          text: decision.status?.trim()
+            ? backtestStatusLabel(decision.status)
+            : '未成交',
         },
       })
     }
@@ -285,10 +270,10 @@ export function formatFocusSummary(focus: ChartFocus): string {
     return `已定位: ${focus.symbol} ${entryAction} ${money(focus.entryPrice)} → ${exitLabel} ${money(focus.exitPrice)}${pnlPart}`
   }
 
-  const actionLabel = ACTION_LABELS[focus.action] || focus.action
-  const statusLabel = DECISION_STATUS_LABELS[focus.status] || focus.status
+  const actionText = actionLabel(focus.action)
+  const statusText = backtestStatusLabel(focus.status)
   const price = focus.fillPrice ?? focus.signalPrice
   const pricePart =
     price != null && Number.isFinite(price) ? ` ${money(price)}` : ''
-  return `已定位: ${focus.symbol} ${actionLabel}${pricePart} · ${statusLabel} (${formatTime(focus.fillTime || focus.signalTime)})`
+  return `已定位: ${focus.symbol} ${actionText}${pricePart} · ${statusText} (${formatTime(focus.fillTime || focus.signalTime)})`
 }

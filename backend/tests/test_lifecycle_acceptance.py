@@ -60,7 +60,6 @@ def record(
 
 
 # ----- short ------------------------------------------------------------------
-@pytest.mark.asyncio
 async def test_s1_short_rejected_without_borrow(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(direction="short", name="short spy"))
@@ -82,7 +81,6 @@ async def test_s1_short_rejected_without_borrow(env):
     )
 
 
-@pytest.mark.asyncio
 async def test_s2_partial_cover_keeps_remaining_short_and_pnl(env):
     engine, broker, sessions = env
     add_strategy(
@@ -276,7 +274,6 @@ def test_o2_no_print_between_signal_and_bar_means_no_fill():
     )
 
 
-@pytest.mark.asyncio
 async def test_o2_stale_live_quote_neither_enters_nor_stops(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy calls"))
@@ -308,7 +305,6 @@ async def test_o2_stale_live_quote_neither_enters_nor_stops(env):
     )
 
 
-@pytest.mark.asyncio
 async def test_o3_worthless_expiry_settles_instead_of_quarantine(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy calls", entry=condition("<", 0)))
@@ -377,7 +373,6 @@ async def test_o3_worthless_expiry_settles_instead_of_quarantine(env):
     )
 
 
-@pytest.mark.asyncio
 async def test_o4_exercise_closes_at_intrinsic_and_leaves_shares_unowned(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy calls", entry=condition("<", 0)))
@@ -471,7 +466,6 @@ async def test_o4_exercise_closes_at_intrinsic_and_leaves_shares_unowned(env):
     )
 
 
-@pytest.mark.asyncio
 async def test_o4_put_exercise_short_shares_are_quarantined(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy puts", entry=condition("<", 0)))

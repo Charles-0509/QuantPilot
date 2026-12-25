@@ -419,7 +419,6 @@ async def fill(engine, broker, client_prefix, qty, price, symbol=None):
     return order
 
 
-@pytest.mark.asyncio
 async def test_short_strategy_sells_to_open_and_buys_to_cover(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(direction="short", name="short spy"))
@@ -466,7 +465,6 @@ async def test_short_strategy_sells_to_open_and_buys_to_cover(env):
     assert ledger(sessions, "SPY") == 0
 
 
-@pytest.mark.asyncio
 async def test_short_is_blocked_for_hard_to_borrow_or_long_holdings(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(direction="short", name="short spy"))
@@ -484,7 +482,6 @@ async def test_short_is_blocked_for_hard_to_borrow_or_long_holdings(env):
     assert any("持有多头" in message for message in messages)
 
 
-@pytest.mark.asyncio
 async def test_cover_never_buys_more_than_the_actual_short(env):
     engine, broker, sessions = env
     broker.positions = [{"symbol": "SPY", "qty": "-4"}]
@@ -498,7 +495,6 @@ async def test_cover_never_buys_more_than_the_actual_short(env):
     await engine._verify_cover_capacity("SPY", 4, "qp-c-test")
 
 
-@pytest.mark.asyncio
 async def test_long_entry_rejected_while_symbol_is_short(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(name="long spy"))
@@ -507,7 +503,6 @@ async def test_long_entry_rejected_while_symbol_is_short(env):
     assert broker.entries == []
 
 
-@pytest.mark.asyncio
 async def test_option_strategy_buys_a_listed_contract_and_stops_on_premium(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy calls"))
@@ -550,7 +545,6 @@ async def test_option_strategy_buys_a_listed_contract_and_stops_on_premium(env):
     assert ledger(sessions, "SPY260814C00100000") == 0
 
 
-@pytest.mark.asyncio
 async def test_option_closes_before_expiry(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="spy calls", entry=condition("<", 0)))
@@ -563,7 +557,6 @@ async def test_option_closes_before_expiry(env):
     assert broker.exits and broker.exits[-1][:2] == (contract, 2.0)
 
 
-@pytest.mark.asyncio
 async def test_unsupported_broker_never_submits(env):
     engine, broker, sessions = env
     broker.supports_short = False
@@ -806,7 +799,6 @@ def test_performance_attributes_short_and_option_pnl(env):
     assert rows[0]["realized_pnl"] == pytest.approx(250.0)
 
 
-@pytest.mark.asyncio
 async def test_short_bracket_reconciles_without_false_quarantine(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(direction="short", name="short spy"))
@@ -881,7 +873,6 @@ VALIDATION = {
 }
 
 
-@pytest.mark.asyncio
 async def test_paper_validation_limits_short_entries_and_exits_at_deadline(env, monkeypatch):
     engine, broker, sessions = env
     add_strategy(
@@ -926,7 +917,6 @@ async def test_paper_validation_limits_short_entries_and_exits_at_deadline(env, 
         assert db.get(Strategy, "s1").enabled is False  # flat after the deadline: auto-disabled
 
 
-@pytest.mark.asyncio
 async def test_paper_validation_caps_option_contracts_and_premium(env):
     engine, broker, sessions = env
     add_strategy(sessions, option_definition(name="call check", paper_validation=VALIDATION))
@@ -954,7 +944,6 @@ async def test_paper_validation_caps_option_contracts_and_premium(env):
     assert len(broker.entries) == 1 and broker.entries[0]["qty"] == 1  # $210 premium <= $1,000 cap
 
 
-@pytest.mark.asyncio
 async def test_successful_retry_clears_the_error_shown_for_the_signal(env):
     engine, broker, sessions = env
     add_strategy(sessions, definition(name="long spy"))

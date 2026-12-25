@@ -4,7 +4,6 @@ from collections import Counter
 from datetime import UTC, datetime
 
 import pandas as pd
-import pytest
 from app.config import Settings
 from app.database import Base
 from app.models import (
@@ -226,7 +225,6 @@ def _add_strategies(sessions, count: int = 9) -> None:
         db.commit()
 
 
-@pytest.mark.asyncio
 async def test_nine_strategies_share_trading_snapshot_and_timeframe_bars(
     tmp_path, monkeypatch
 ) -> None:
@@ -255,7 +253,6 @@ async def test_nine_strategies_share_trading_snapshot_and_timeframe_bars(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_connection_failure_is_rate_limited_and_recovery_logged_once(
     tmp_path, monkeypatch
 ) -> None:
@@ -291,7 +288,6 @@ async def test_connection_failure_is_rate_limited_and_recovery_logged_once(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_first_trading_snapshot_failure_stops_later_calls(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
@@ -314,7 +310,6 @@ async def test_first_trading_snapshot_failure_stops_later_calls(tmp_path, monkey
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_auxiliary_degradation_does_not_block_engine_but_critical_failure_does(
     tmp_path, monkeypatch
 ) -> None:
@@ -339,7 +334,6 @@ async def test_auxiliary_degradation_does_not_block_engine_but_critical_failure_
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_failure(
     tmp_path, monkeypatch
 ) -> None:
@@ -370,7 +364,6 @@ async def test_closed_market_clock_success_does_not_hide_unrecovered_orders_fail
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_failed_bar_snapshot_does_not_consume_latest_bar(tmp_path, monkeypatch) -> None:
     database_engine, sessions = _sessions(tmp_path, monkeypatch)
     _add_strategies(sessions, count=1)
@@ -390,7 +383,6 @@ async def test_failed_bar_snapshot_does_not_consume_latest_bar(tmp_path, monkeyp
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     tmp_path, monkeypatch
 ) -> None:
@@ -469,7 +461,6 @@ async def test_intraday_bar_is_evaluated_only_after_its_interval_closes(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_insufficient_warmup_history_is_not_consumed_and_log_is_rate_limited(
     tmp_path, monkeypatch
 ) -> None:
@@ -527,7 +518,6 @@ async def test_insufficient_warmup_history_is_not_consumed_and_log_is_rate_limit
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_indicator_period_can_require_more_history_than_configured_warmup(
     tmp_path, monkeypatch
 ) -> None:
@@ -597,7 +587,6 @@ async def test_indicator_period_can_require_more_history_than_configured_warmup(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_evaluation_interval_is_fifteen_seconds_and_closed_market_is_sixty(
     tmp_path, monkeypatch
 ) -> None:
@@ -629,7 +618,6 @@ async def test_evaluation_interval_is_fifteen_seconds_and_closed_market_is_sixty
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_pending_reconciliation_reserves_exposure_and_recovers_idempotently(
     tmp_path, monkeypatch
 ) -> None:
@@ -708,7 +696,6 @@ async def test_pending_reconciliation_reserves_exposure_and_recovers_idempotentl
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_nested_bracket_sell_leg_fill_reduces_strategy_position_once(
     tmp_path, monkeypatch
 ) -> None:
@@ -797,7 +784,6 @@ async def test_nested_bracket_sell_leg_fill_reduces_strategy_position_once(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_dead_stream_is_restarted_even_when_symbol_signature_is_unchanged(
     tmp_path, monkeypatch
 ) -> None:
@@ -819,7 +805,6 @@ async def test_dead_stream_is_restarted_even_when_symbol_signature_is_unchanged(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_legacy_database_over_stream_limit_never_starts_partial_subscription(
     tmp_path, monkeypatch
 ) -> None:
@@ -861,7 +846,6 @@ async def test_legacy_database_over_stream_limit_never_starts_partial_subscripti
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_missing_ambiguous_order_unblocks_after_safe_reconciliation_window(
     tmp_path, monkeypatch
 ) -> None:
@@ -911,7 +895,6 @@ async def test_missing_ambiguous_order_unblocks_after_safe_reconciliation_window
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_evaluate_prepared_strategy_prefetches_state_and_skips_market_bars_writes(
     tmp_path, monkeypatch
 ) -> None:

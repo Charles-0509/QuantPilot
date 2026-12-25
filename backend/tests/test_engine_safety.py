@@ -138,7 +138,6 @@ def test_fill_deltas_create_strategy_owned_positions_idempotently(tmp_path, monk
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_untracked_manual_sell_is_quarantined_and_cancels_qp_sell_orders(
     tmp_path, monkeypatch
 ) -> None:
@@ -214,7 +213,6 @@ async def test_untracked_manual_sell_is_quarantined_and_cancels_qp_sell_orders(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_active_manual_sell_quarantine_blocks_resume_until_fresh_cancel_confirmed(
     tmp_path, monkeypatch
 ) -> None:
@@ -292,7 +290,6 @@ async def test_active_manual_sell_quarantine_blocks_resume_until_fresh_cancel_co
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_rest_reconciliation_detects_manual_sell_when_stream_was_missed(
     tmp_path, monkeypatch
 ) -> None:
@@ -370,7 +367,6 @@ async def test_rest_reconciliation_detects_manual_sell_when_stream_was_missed(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_pause_persists_hard_boundary_before_cancel_request(tmp_path, monkeypatch) -> None:
     database_engine = create_engine(f"sqlite:///{tmp_path / 'pause-boundary.db'}")
     Base.metadata.create_all(database_engine)
@@ -447,7 +443,6 @@ async def test_pause_persists_hard_boundary_before_cancel_request(tmp_path, monk
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_emergency_liquidation_holds_gate_until_close_request_finishes(
     tmp_path, monkeypatch
 ) -> None:
@@ -525,7 +520,6 @@ def test_inactive_bracket_children_do_not_reserve_unfilled_entry_quantity():
     assert TradingEngine._reserved_sell_qty([parent["legs"][0] | {"status": "held"}], "SPY") == 20
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "unsafe",
     ["open_sell", "short", "ownership", "pending", "pending_trailing", "unavailable", "safe"],
@@ -684,7 +678,6 @@ def test_reserved_cover_qty_parity_with_held_legs_exclusion_and_no_oco_capping()
     assert TradingEngine._reserved_cover_qty(sibling_legs, "SPY") == 10
 
 
-@pytest.mark.asyncio
 async def test_bracket_leg_stream_without_parent_id_preserves_strategy_ownership(
     tmp_path, monkeypatch
 ):
@@ -738,7 +731,6 @@ async def test_bracket_leg_stream_without_parent_id_preserves_strategy_ownership
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_prefixed_external_sell_and_manual_bracket_fills_require_verification(
     tmp_path, monkeypatch
 ):
@@ -775,7 +767,6 @@ async def test_prefixed_external_sell_and_manual_bracket_fills_require_verificat
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_leg_arrives_before_parent_is_bound_by_exact_leg_id(tmp_path, monkeypatch):
     db_engine = create_engine(f"sqlite:///{tmp_path / 'early-leg.db'}")
     Base.metadata.create_all(db_engine)
@@ -829,7 +820,6 @@ async def test_leg_arrives_before_parent_is_bound_by_exact_leg_id(tmp_path, monk
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_cancel_ack_with_order_still_open_defers_exit_without_quarantine(
     tmp_path, monkeypatch
 ):
@@ -865,7 +855,6 @@ async def test_cancel_ack_with_order_still_open_defers_exit_without_quarantine(
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_existing_manual_bracket_leg_is_not_inserted_again(tmp_path, monkeypatch):
     db_engine = create_engine(f"sqlite:///{tmp_path / 'manual-parent.db'}")
     Base.metadata.create_all(db_engine)

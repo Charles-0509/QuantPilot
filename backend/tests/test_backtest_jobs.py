@@ -13,7 +13,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 
-@pytest.mark.asyncio
 async def test_queued_backtest_releases_request_connection_before_background_work(tmp_path):
     from app.schemas import BacktestSummaryRead
     from fastapi import BackgroundTasks
@@ -72,7 +71,6 @@ def test_backtest_request_normalizes_override_symbols_and_benchmark() -> None:
     assert request.benchmark == "QQQ"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("compare", [False, True])
 async def test_background_job_batches_symbols_and_persists_result(
     monkeypatch, tmp_path, compare

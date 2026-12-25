@@ -1251,7 +1251,6 @@ def test_definite_client_order_lookup_clears_ambiguous_submit_health(
     )
 
 
-@pytest.mark.asyncio
 async def test_dead_stream_threads_are_detected_and_same_symbols_can_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1290,7 +1289,6 @@ async def test_dead_stream_threads_are_detected_and_same_symbols_can_restart(
     assert service._stream_threads == []
 
 
-@pytest.mark.asyncio
 async def test_stream_callbacks_are_dispatched_to_fastapi_main_loop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

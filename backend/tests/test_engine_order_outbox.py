@@ -326,7 +326,6 @@ async def _entry_intent(
     return signal
 
 
-@pytest.mark.asyncio
 async def test_restart_drains_intent_persisted_before_submit_once(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -356,7 +355,6 @@ async def test_restart_drains_intent_persisted_before_submit_once(tmp_path, monk
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_pause_during_entry_revalidation_blocks_the_final_post(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -408,7 +406,6 @@ async def test_pause_during_entry_revalidation_blocks_the_final_post(tmp_path, m
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_disable_during_entry_revalidation_is_rejected_until_execution_settles(
     tmp_path, monkeypatch
 ) -> None:
@@ -462,7 +459,6 @@ async def test_disable_during_entry_revalidation_is_rejected_until_execution_set
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_risk_change_after_revalidation_blocks_post_and_rechecks_next_cycle(
     tmp_path, monkeypatch
 ) -> None:
@@ -527,7 +523,6 @@ async def test_risk_change_after_revalidation_blocks_post_and_rechecks_next_cycl
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_final_sell_capacity_gate_blocks_oversell_with_manual_open_order(
     tmp_path, monkeypatch
 ) -> None:
@@ -600,7 +595,6 @@ async def test_final_sell_capacity_gate_blocks_oversell_with_manual_open_order(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_restart_after_remote_accept_reuses_client_id_without_duplicate(
     tmp_path, monkeypatch
 ) -> None:
@@ -656,7 +650,6 @@ async def test_restart_after_remote_accept_reuses_client_id_without_duplicate(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_exit_waits_until_every_strategy_order_is_cancelled(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -785,7 +778,6 @@ async def test_exit_waits_until_every_strategy_order_is_cancelled(tmp_path, monk
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("local_change", ["pause", "disable"])
 async def test_remote_order_is_recovered_even_if_engine_paused_or_strategy_disabled(
     tmp_path, monkeypatch, local_change
@@ -831,7 +823,6 @@ async def test_remote_order_is_recovered_even_if_engine_paused_or_strategy_disab
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_paused_engine_does_not_issue_new_post(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -857,7 +848,6 @@ async def test_paused_engine_does_not_issue_new_post(tmp_path, monkeypatch) -> N
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_disabled_strategy_without_remote_order_cancels_intent(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -883,7 +873,6 @@ async def test_disabled_strategy_without_remote_order_cancels_intent(tmp_path, m
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_risk_limit_change_and_price_jump_block_replayed_entry(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -916,7 +905,6 @@ async def test_risk_limit_change_and_price_jump_block_replayed_entry(tmp_path, m
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_non_closing_intraday_signal_expires_overnight(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -939,7 +927,6 @@ async def test_non_closing_intraday_signal_expires_overnight(tmp_path, monkeypat
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("timestamp", "timeframe", "next_open"),
     [
@@ -986,7 +973,6 @@ async def test_closing_and_daily_signals_carry_to_next_regular_session(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_nine_pending_intents_do_not_touch_sdk_while_circuit_is_open(
     tmp_path, monkeypatch
 ) -> None:
@@ -1017,7 +1003,6 @@ async def test_nine_pending_intents_do_not_touch_sdk_while_circuit_is_open(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_first_ambiguous_submit_stops_remaining_pending_orders(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     timestamp = datetime(2026, 7, 15, 14, 0, tzinfo=UTC)
@@ -1099,7 +1084,6 @@ def test_client_order_id_hashes_the_full_unique_identity(tmp_path) -> None:
     assert first.isascii() and second.isascii()
 
 
-@pytest.mark.asyncio
 async def test_strategy_edit_cannot_expand_persisted_intent(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -1128,7 +1112,6 @@ async def test_strategy_edit_cannot_expand_persisted_intent(tmp_path, monkeypatc
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_stale_quote_keeps_intent_waiting_without_post(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -1152,7 +1135,6 @@ async def test_stale_quote_keeps_intent_waiting_without_post(tmp_path, monkeypat
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_gap_open_fixed_notional_shrinks_quantity_and_reprices_bracket(
     tmp_path, monkeypatch
 ) -> None:
@@ -1201,7 +1183,6 @@ async def test_gap_open_fixed_notional_shrinks_quantity_and_reprices_bracket(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_newer_completed_bar_expires_carried_closing_signal(tmp_path, monkeypatch) -> None:
     database_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     timestamp = datetime(2026, 7, 14, 19, 55, tzinfo=UTC)
@@ -1227,7 +1208,6 @@ async def test_newer_completed_bar_expires_carried_closing_signal(tmp_path, monk
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_trailing_stop_intent_recovers_after_remote_accept_crash(
     tmp_path, monkeypatch
 ) -> None:
@@ -1277,7 +1257,6 @@ async def test_trailing_stop_intent_recovers_after_remote_accept_crash(
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_rest_reconciliation_backfills_missing_trailing_stop(tmp_path, monkeypatch) -> None:
     database_engine, sessions, _now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -1347,7 +1326,6 @@ async def test_rest_reconciliation_backfills_missing_trailing_stop(tmp_path, mon
     database_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_bracket_revalidation_keeps_whole_shares_after_quote_rises(tmp_path, monkeypatch):
     db_engine, sessions, _ = _sessions(tmp_path, monkeypatch)
     with sessions() as db:
@@ -1378,7 +1356,6 @@ async def test_bracket_revalidation_keeps_whole_shares_after_quote_rises(tmp_pat
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_quote_created_during_http_request_is_not_rejected_as_future(tmp_path, monkeypatch):
     db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -1405,7 +1382,6 @@ async def test_quote_created_during_http_request_is_not_rejected_as_future(tmp_p
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["expired", "quantity", "notional", "max_entries"])
 async def test_validation_limits_block_submission(tmp_path, monkeypatch, case):
     db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
@@ -1451,7 +1427,6 @@ async def test_validation_limits_block_submission(tmp_path, monkeypatch, case):
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_ibkr_attempt_marker_survives_crash_before_local_order_save(tmp_path, monkeypatch):
     db_engine, sessions, _ = _sessions(tmp_path, monkeypatch)
     alpaca = OutboxAlpaca()
@@ -1476,7 +1451,6 @@ async def test_ibkr_attempt_marker_survives_crash_before_local_order_save(tmp_pa
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_signal_and_trailing_retry_backoff_and_due_window_parity(tmp_path, monkeypatch):
     db_engine, sessions, now_ref = _sessions(tmp_path, monkeypatch)
     engine = _engine(tmp_path, OutboxAlpaca())
@@ -1533,7 +1507,6 @@ async def test_signal_and_trailing_retry_backoff_and_due_window_parity(tmp_path,
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_save_submitted_order_and_trailing_order_upsert_idempotently(tmp_path, monkeypatch):
     from app.services import execution_scope
 

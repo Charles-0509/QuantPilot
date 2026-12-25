@@ -113,7 +113,6 @@ def test_historical_backtest_bars_use_short_lived_cache(tmp_path: Path) -> None:
     assert second["SPY"].iloc[0]["open"] == 100
 
 
-@pytest.mark.asyncio
 async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -190,7 +189,6 @@ async def test_web_config_endpoint_persists_ciphertext_and_pauses_engine(
     session.close()
 
 
-@pytest.mark.asyncio
 async def test_web_config_change_is_blocked_while_strategy_owns_position(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

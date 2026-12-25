@@ -73,8 +73,8 @@ jobs:
             OCI_IMAGE_REVISION=${{ github.sha }}
             OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
             OCI_IMAGE_CREATED=${{ env.OCI_IMAGE_CREATED }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=ci-docker
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,scope=ci-docker,mode=max' || '' }}
       - name: Verify container metadata
         env:
           EXPECTED_RELEASE: ${{ github.sha }}

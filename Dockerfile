@@ -6,7 +6,7 @@ WORKDIR /frontend
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build:bundle
 
 FROM ${PYTHON_IMAGE} AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -23,15 +23,15 @@ RUN apt-get update \
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /uvx /usr/local/bin/
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
-COPY backend/ ./backend/
-COPY scripts/ ./scripts/
-COPY alembic.ini ./
-COPY --from=frontend-builder /frontend/dist ./frontend/dist
 RUN groupadd --gid 10001 quantpilot \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app --shell /usr/sbin/nologin quantpilot \
     && mkdir -p /app/data \
     && chown -R quantpilot:quantpilot /app/data \
     && chmod 0750 /app/data
+COPY backend/ ./backend/
+COPY scripts/ ./scripts/
+COPY alembic.ini ./
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
 ARG QUANTPILOT_RELEASE=dev
 ARG OCI_IMAGE_VERSION=${QUANTPILOT_RELEASE}
 ARG OCI_IMAGE_REVISION=${QUANTPILOT_RELEASE}

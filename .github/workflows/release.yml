@@ -285,8 +285,8 @@ jobs:
             QUANTPILOT_RELEASE=${{ github.ref_name }}
             OCI_IMAGE_REVISION=${{ github.sha }}
             OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=release-docker
+          cache-to: type=gha,scope=release-docker,mode=max
 
       - name: Attest container image build provenance
         uses: actions/attest-build-provenance@v2

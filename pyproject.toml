@@ -12,7 +12,7 @@ dependencies = [
     "pydantic-settings>=2.7,<3",
     "alpaca-py==0.43.5",
     "requests>=2.32,<3",
-    "pandas>=2.2,<3",
+    "pandas>=3.1.2,<4",
     "numpy>=2.0,<3",
     "exchange-calendars>=4.5,<5",
     "httpx>=0.28,<1",

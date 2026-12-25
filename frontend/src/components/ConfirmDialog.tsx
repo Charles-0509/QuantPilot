@@ -15,7 +15,8 @@ export type ConfirmDialogProps = {
   tier?: 'standard' | 'critical'
   tone?: 'danger' | 'warning' | 'default'
   title: string
-  description: ReactNode
+  description?: ReactNode
+  warningBanner?: ReactNode
   badge?: {
     label: string
     tone: 'danger' | 'warning' | 'info' | 'success' | 'neutral'
@@ -40,6 +41,7 @@ export default function ConfirmDialog({
   tone = tier === 'critical' ? 'danger' : 'danger',
   title,
   description,
+  warningBanner,
   badge,
   scopeItems,
   confirmPhrase,
@@ -117,7 +119,12 @@ export default function ConfirmDialog({
         </>
       }
     >
-      <div className={calloutClass}>{description}</div>
+      {warningBanner && (
+        <div className="warning-callout modal-impact-box" role="alert">
+          {warningBanner}
+        </div>
+      )}
+      {description && <div className={calloutClass}>{description}</div>}
 
       {!!scopeItems?.length && (
         <div className="modal-scope-grid">

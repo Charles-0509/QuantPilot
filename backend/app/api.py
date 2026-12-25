@@ -73,6 +73,8 @@ from .schemas import (
     ConnectionConfigUpdate,
     EngineAction,
     LlmSettingsUpdate,
+    OrderCancelAction,
+    PositionCloseAction,
     ResearchFreezeRequest,
     ResearchStudyCreate,
     ResearchTrialRequest,
@@ -2703,6 +2705,40 @@ async def cancel_orders(payload: AccountCancelAction, engine: ActiveEngine) -> A
         raise HTTPException(status_code=422, detail="账户级撤单会撤销手工单和保护单，需要明确确认")
     try:
         return await engine.cancel_all_orders(payload.reason, expected=payload.control_context)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise service_error(exc) from exc
+
+
+@router.post("/orders/{order_id}/cancel")
+async def cancel_single_order(
+    order_id: str,
+    payload: OrderCancelAction,
+    engine: ActiveEngine,
+) -> dict[str, Any]:
+    """Cancel a single open order without touching unrelated orders."""
+    try:
+        return await engine.cancel_single_order(
+            order_id, payload.reason, expected=payload.control_context
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise service_error(exc) from exc
+
+
+@router.post("/positions/{symbol}/close")
+async def close_single_position(
+    symbol: str,
+    payload: PositionCloseAction,
+    engine: ActiveEngine,
+) -> dict[str, Any]:
+    """Close a single open position and cancel open orders for that symbol only."""
+    try:
+        return await engine.close_single_position(
+            symbol, payload.reason, expected=payload.control_context
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:

@@ -22,10 +22,15 @@ import { enginePresentation } from '../status'
 import type {
   EngineStatus,
   EvaluationHealth,
+  PortfolioOrder,
   PortfolioSnapshot,
   Strategy,
 } from '../types'
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
+import {
+  CancelOrderDialog,
+  CancelStrategyEntriesDialog,
+} from '../components/InlinePortfolioDialogs'
 import {
   Badge,
   Button,
@@ -97,6 +102,10 @@ export default function Trading() {
   })
   const [cancelModalOpen, setCancelModalOpen] = useState(false)
   const [cancelError, setCancelError] = useState('')
+  const [cancelOrderTarget, setCancelOrderTarget] =
+    useState<PortfolioOrder | null>(null)
+  const [cancelStrategyTarget, setCancelStrategyTarget] =
+    useState<Strategy | null>(null)
   const accountCancel = () => {
     const context = engine.data?.control_context
     if (
@@ -347,6 +356,19 @@ export default function Trading() {
                     </p>
                   </div>
                   <div className="trading-strategy-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      className="table-action-btn"
+                      aria-label={`撤未成交单 ${strategy.name}`}
+                      disabled={
+                        portfolio.data?.status === 'suspect' ||
+                        portfolio.data?.status === 'unavailable'
+                      }
+                      onClick={() => setCancelStrategyTarget(strategy)}
+                    >
+                      撤未成交单
+                    </Button>
                     <Link
                       className="button button-ghost"
                       style={{
@@ -400,7 +422,14 @@ export default function Trading() {
               <div style={{ padding: '0 16px' }}>
                 <SnapshotNotice snapshot={portfolio.data} />
               </div>
-              <OrdersTable snapshot={portfolio.data} />
+              <OrdersTable
+                snapshot={portfolio.data}
+                onCancelOrder={(order) => setCancelOrderTarget(order)}
+                actionsDisabled={
+                  portfolio.data?.status !== 'ok' ||
+                  !engine.data?.control_context
+                }
+              />
             </>
           )}
         </Card>
@@ -507,6 +536,15 @@ export default function Trading() {
         pendingLabel="正在撤销订单..."
         pending={action.isPending}
         error={cancelError}
+      />
+      <CancelOrderDialog
+        order={cancelOrderTarget}
+        controlContext={engine.data?.control_context}
+        onClose={() => setCancelOrderTarget(null)}
+      />
+      <CancelStrategyEntriesDialog
+        strategy={cancelStrategyTarget}
+        onClose={() => setCancelStrategyTarget(null)}
       />
     </>
   )

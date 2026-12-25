@@ -143,7 +143,7 @@ def resolve_intrabar(
     for _, row in fine.sort_index().iterrows():
         high, low = float(row["high"]), float(row["low"])
         fill_bar = False
-        if not filled:
+        if not filled and entry_limit is not None:
             touched = high >= entry_limit if short else low <= entry_limit
             if not touched:
                 continue
@@ -414,9 +414,9 @@ def run_backtest(
             exits = [item for item in pending.items() if item[1].action == "exit"]
             entries = [item for item in pending.items() if item[1].action == "entry"]
             for symbol, action in exits:
-                bar_idx = active_bars.get(symbol)
-                if bar_idx is None or timestamp <= action.created_at:
+                if symbol not in active_bars or timestamp <= action.created_at:
                     continue
+                bar_idx = active_bars[symbol]
                 if symbol in positions:
                     close_position(
                         symbol,
@@ -454,9 +454,9 @@ def run_backtest(
                     ) - commission * len(ready)
                     budget_cap = max(0.0, available) / len(ready)
                 for rank, (symbol, action) in enumerate(entries, start=1):
-                    bar_idx = active_bars.get(symbol)
-                    if bar_idx is None or timestamp <= action.created_at:
+                    if symbol not in active_bars or timestamp <= action.created_at:
                         continue
+                    bar_idx = active_bars[symbol]
                     event = action.event if action.event is not None else {}
                     event["priority_rank"] = rank
                     if halted or not is_trading_weekday:
@@ -597,9 +597,9 @@ def run_backtest(
         # unknown, the ``intrabar`` mode decides (or finer bars resolve it).
         if positions:
             for symbol, position in list(positions.items()):
-                bar_idx = active_bars.get(symbol)
-                if bar_idx is None:
+                if symbol not in active_bars:
                     continue
+                bar_idx = active_bars[symbol]
                 data = symbol_data[symbol]
                 high = float(data.high[bar_idx])
                 low = float(data.low[bar_idx])
@@ -616,8 +616,14 @@ def run_backtest(
                     stop_level = position.stop_price
                     stop_hit = stop_level is not None and high >= stop_level
                     take_hit = position.take_price is not None and low <= position.take_price
-                    stop_fill = max(open_, stop_level) if stop_hit else None
-                    take_fill = min(open_, position.take_price) if take_hit else None
+                    stop_fill = (
+                        max(open_, stop_level) if stop_hit and stop_level is not None else None
+                    )
+                    take_fill = (
+                        min(open_, position.take_price)
+                        if take_hit and position.take_price is not None
+                        else None
+                    )
                     stop_label = "止损"
                 else:
                     candidates = [
@@ -628,8 +634,14 @@ def run_backtest(
                     stop_level = max(candidates) if candidates else None
                     stop_hit = stop_level is not None and low <= stop_level
                     take_hit = position.take_price is not None and high >= position.take_price
-                    stop_fill = min(open_, stop_level) if stop_hit else None
-                    take_fill = max(open_, position.take_price) if take_hit else None
+                    stop_fill = (
+                        min(open_, stop_level) if stop_hit and stop_level is not None else None
+                    )
+                    take_fill = (
+                        max(open_, position.take_price)
+                        if take_hit and position.take_price is not None
+                        else None
+                    )
                     stop_label = "止损/移动止损"
                 entry_bar_fill = position.entry_bar == timestamp and position.entry_intrabar
                 if entry_bar_fill and take_hit:
@@ -687,7 +699,7 @@ def run_backtest(
                             outcome = "stop" if stop_hit else "none"
                 elif gap_take and not gap_stop:
                     outcome = "take"
-                if outcome == "stop":
+                if outcome == "stop" and stop_fill is not None:
                     close_position(
                         symbol,
                         timestamp,
@@ -699,7 +711,7 @@ def run_backtest(
                     )
                     pending.pop(symbol, None)
                     continue
-                if outcome == "take":
+                if outcome == "take" and take_fill is not None:
                     close_position(
                         symbol,
                         timestamp,

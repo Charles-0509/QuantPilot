@@ -74,6 +74,8 @@ def _compute_indicator_series(
     cache: dict[Any, Any] | None = None,
 ) -> pd.Series:
     if operand.kind == "number":
+        if operand.value is None:
+            raise ValueError("number operand requires a numeric value")
         return pd.Series(float(operand.value), index=frame.index, dtype=float)
     if operand.kind == "price":
         return frame[str(operand.field)]

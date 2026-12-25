@@ -4,7 +4,7 @@ Canonical local verification commands for contributors and coding agents working
 
 ## Runtime & Tooling Baseline
 
-- Python: `3.12` (dependencies locked in `uv.lock`; Ruff and pytest configured in `pyproject.toml`)
+- Python: `3.12` (dependencies locked in `uv.lock`; Ruff, mypy, and pytest configured in `pyproject.toml`)
 - Node.js: `22` (frontend workspace in `frontend/`)
 - Pre-commit hooks: `.pre-commit-config.yaml` (`pre-commit install` / `pre-commit run --all-files`)
 
@@ -14,6 +14,7 @@ Canonical local verification commands for contributors and coding agents working
 uv sync --frozen
 uv run ruff check backend scripts
 uv run ruff format --check backend scripts
+uv run mypy backend/app
 uv export --frozen --no-hashes --no-emit-project > /tmp/requirements-audit.txt
 uvx pip-audit --no-deps -r /tmp/requirements-audit.txt
 rm -f /tmp/requirements-audit.txt
@@ -79,4 +80,4 @@ Release tags (`vX.Y.Z`) are validated in `.github/workflows/release.yml` before 
 ## Guardrails
 
 - Do not bypass pre-commit hooks (`--no-verify`) or add `continue-on-error` to CI checks.
-- Do not suppress ShellCheck, Ruff, or ESLint rules to hide warnings; fix the underlying issue instead.
+- Do not suppress ShellCheck, Ruff, mypy, or ESLint rules to hide warnings; fix the underlying issue instead.

@@ -23,8 +23,8 @@ def read_fills(broker, start: datetime, end: datetime) -> list[dict]:
         "after": start.astimezone(UTC).isoformat(),
         "until": end.astimezone(UTC).isoformat(),
     }
-    seen = {}
-    cursors = set()
+    seen: dict[Any, dict[str, Any]] = {}
+    cursors: set[Any] = set()
     for _page in range(1000):
         batch = broker.trading.get("/account/activities/FILL", data=params)
         if not isinstance(batch, list):
@@ -41,7 +41,12 @@ def read_fills(broker, start: datetime, end: datetime) -> list[dict]:
                 raise ValueError("同一成交编号返回不同内容")
             seen[key] = entry
         if len(batch) < 100:
-            return sorted(seen.values(), key=lambda entry: parse_time(entry["transaction_time"]))
+            return sorted(
+                seen.values(),
+                key=lambda entry: (
+                    parse_time(entry["transaction_time"]) or datetime.min.replace(tzinfo=UTC)
+                ),
+            )
         cursor = batch[-1]["id"]
         if cursor in cursors:
             raise ValueError("分页游标未前进，无法证明历史完整")
@@ -92,14 +97,17 @@ def audit_fills(
             raise ValueError("券商持仓快照缺项或冲突")
         broker_qty[symbol] = qty
     cash_ids = {str(item["id"]) for item in cash_history or []}
-    totals = defaultdict(Decimal)
-    classified = defaultdict(Decimal)
-    net = defaultdict(Decimal)
-    unidentified = set()
-    seen = {}
-    origins = defaultdict(set)
-    negative_cash_history = set()
-    for fill in sorted(fills, key=lambda item: parse_time(item["transaction_time"])):
+    totals: defaultdict[str, Decimal] = defaultdict(Decimal)
+    classified: defaultdict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    net: defaultdict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    unidentified: set[str] = set()
+    seen: dict[Any, dict[str, Any]] = {}
+    origins: defaultdict[str, set[str]] = defaultdict(set)
+    negative_cash_history: set[str] = set()
+    for fill in sorted(
+        fills,
+        key=lambda item: parse_time(item["transaction_time"]) or datetime.min.replace(tzinfo=UTC),
+    ):
         stamp = parse_time(fill.get("transaction_time"))
         if stamp is None or stamp < start or stamp > end:
             raise ValueError("成交不在指定核对时间内")

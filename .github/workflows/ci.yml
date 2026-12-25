@@ -40,6 +40,8 @@ jobs:
           trap 'rm -f "$req_file"' EXIT
           uv export --frozen --no-hashes --no-emit-project > "$req_file"
           uvx pip-audit --no-deps -r "$req_file"
+      - name: Mypy type check
+        run: uv run mypy backend/app
       - name: Tests
         run: uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 

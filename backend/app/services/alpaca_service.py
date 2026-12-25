@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as datetime_time
+from functools import partial
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -111,9 +112,11 @@ class _TimeoutSession(requests.Session):
                 self._sessions.add(session)
         return session
 
-    def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+    def request(
+        self, method: str, url: str | bytes, *args: Any, **kwargs: Any
+    ) -> requests.Response:
         kwargs.setdefault("timeout", self._default_timeout)
-        return self._thread_session().request(method, url, **kwargs)
+        return self._thread_session().request(method, url, *args, **kwargs)
 
     def refresh_current_thread(self) -> None:
         old_session = getattr(self._local, "session", None)
@@ -302,8 +305,9 @@ def _patch_alpaca_streams() -> None:
             finally:
                 await asyncio.sleep(0.05)
 
-    StockDataStream._run_forever = safe_data_run_forever
-    StockDataStream._quantpilot_patched = True
+    data_stream_cls: Any = StockDataStream
+    data_stream_cls._run_forever = safe_data_run_forever
+    data_stream_cls._quantpilot_patched = True
 
     if getattr(TradingStream, "_quantpilot_patched", False):
         return
@@ -340,8 +344,9 @@ def _patch_alpaca_streams() -> None:
             finally:
                 await asyncio.sleep(0.05)
 
-    TradingStream._run_forever = safe_trading_run_forever
-    TradingStream._quantpilot_patched = True
+    trading_stream_cls: Any = TradingStream
+    trading_stream_cls._run_forever = safe_trading_run_forever
+    trading_stream_cls._quantpilot_patched = True
 
 
 _patch_alpaca_streams()
@@ -1336,10 +1341,12 @@ class AlpacaService:
             )
         frame = response.df.copy()
         if frame.empty:
-            result = {symbol: pd.DataFrame() for symbol in normalized_symbols}
+            empty_result: dict[str, pd.DataFrame] = {
+                symbol: pd.DataFrame() for symbol in normalized_symbols
+            }
             if use_cache:
-                self._store_bars_cache(cache_key, result, config_gen)
-            return result
+                self._store_bars_cache(cache_key, empty_result, config_gen)
+            return empty_result
         if timeframe in {"1Hour", "1Day"}:
             self._ensure_calendar_closes(
                 start.astimezone(ET).date(),
@@ -1720,7 +1727,7 @@ class AlpacaService:
                 response = self._resilient_call(
                     "trading",
                     "option_contracts",
-                    lambda request=request, client=trading: client.get_option_contracts(request),
+                    partial(trading.get_option_contracts, request),
                     client=trading,
                 )
                 data = serialize_model(response) or {}
@@ -1970,7 +1977,10 @@ class AlpacaService:
                     "stop_loss": StopLossRequest(stop_price=round(stop_price, 2)),
                 }
             )
+        request: LimitOrderRequest | MarketOrderRequest
         if order_type == "limit":
+            if limit_price is None:
+                raise ValueError("limit order requires limit_price")
             request = LimitOrderRequest(limit_price=round(float(limit_price), 2), **common)
         else:
             request = MarketOrderRequest(**common)
@@ -2048,11 +2058,12 @@ class AlpacaService:
             client=trading,
         )
         for order in orders:
+
+            def _cancel_order(client: Any, order_id: Any = order.id) -> Any:
+                return client.cancel_order_by_id(order_id)
+
             try:
-                self._trading_mutation_once(
-                    "cancel_symbol_order",
-                    lambda client, order_id=order.id: client.cancel_order_by_id(order_id),
-                )
+                self._trading_mutation_once("cancel_symbol_order", _cancel_order)
             except Exception as exc:
                 logger.warning(
                     "Unable to cancel Alpaca order %s: %s",
@@ -2192,16 +2203,19 @@ class AlpacaService:
             if stream is None:
                 continue
 
-            def stop_one(target=stream) -> None:
+            def stop_one(target: Any = stream) -> None:
+                async def _await(value: Any) -> Any:
+                    return await value
+
                 try:
                     if hasattr(target, "stop"):
                         result = target.stop()
                         if inspect.isawaitable(result):
-                            asyncio.run(result)
+                            asyncio.run(_await(result))
                     elif hasattr(target, "stop_ws"):
                         result = target.stop_ws()
                         if inspect.isawaitable(result):
-                            asyncio.run(result)
+                            asyncio.run(_await(result))
                 except Exception:
                     logger.debug("Ignoring stream shutdown error", exc_info=True)
 

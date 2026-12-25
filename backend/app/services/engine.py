@@ -238,8 +238,8 @@ class TradingEngine:
                     symbol
                     for item in prepared
                     for symbol in item.definition.symbols
-                    if (bars.get(item.definition.timeframe) or {}).get(symbol) is None
-                    or (bars.get(item.definition.timeframe) or {}).get(symbol).empty
+                    if (frame := (bars.get(item.definition.timeframe) or {}).get(symbol)) is None
+                    or frame.empty
                 }
             )
         except Exception as exc:
@@ -1009,9 +1009,13 @@ class TradingEngine:
             position.entry_count = (
                 1 if abs(previous_qty) < 1e-9 else (position.entry_count or 0) + 1
             )
-            if not position.last_entry_bar or order_state.parse_time(
-                position.last_entry_bar
-            ) <= order_state.parse_time(signal.bar_timestamp):
+            last_entry_time = order_state.parse_time(position.last_entry_bar)
+            signal_bar_time = order_state.parse_time(signal.bar_timestamp)
+            if (
+                not position.last_entry_bar
+                or last_entry_time is None
+                or (signal_bar_time is not None and last_entry_time <= signal_bar_time)
+            ):
                 position.last_entry_bar = signal.bar_timestamp
                 position.last_entry_fill_at = record.execution_at or order_state.parse_time(
                     order.get("filled_at") or order.get("_execution_timestamp")
@@ -1116,13 +1120,15 @@ class TradingEngine:
             rows = state.option_positions_by_underlying.get(underlying.upper(), ())
             return {row.symbol.upper(): row.qty for row in rows if row.qty > 0}
         with SessionLocal() as db:
-            rows = db.scalars(
-                select(StrategyPosition).where(
-                    StrategyPosition.user_id == self.user_id,
-                    StrategyPosition.strategy_id == strategy_id,
-                    StrategyPosition.qty > 0,
-                )
-            ).all()
+            rows = list(
+                db.scalars(
+                    select(StrategyPosition).where(
+                        StrategyPosition.user_id == self.user_id,
+                        StrategyPosition.strategy_id == strategy_id,
+                        StrategyPosition.qty > 0,
+                    )
+                ).all()
+            )
         return {
             row.symbol.upper(): row.qty
             for row in rows
@@ -1132,7 +1138,7 @@ class TradingEngine:
     @staticmethod
     def _order_status_str(order: dict[str, Any]) -> str:
         raw = order.get("status")
-        if hasattr(raw, "value"):
+        if raw is not None and hasattr(raw, "value"):
             raw = raw.value
         val = str(raw or "").lower()
         if "." in val:
@@ -2539,14 +2545,14 @@ class TradingEngine:
                 )
                 .order_by(AuxiliaryIntent.created_at.desc())
             ).all()
-            review_by_owner = {}
+            review_by_owner: dict[tuple[str | None, str], AuxiliaryIntent] = {}
             for item in review:
                 key = (item.strategy_id, item.symbol)
                 review_by_owner.setdefault(key, item)
         for row in rows:
-            key = (row["strategy_id"], row["symbol"])
-            notice = self._protection_notices.get(key)
-            pending = review_by_owner.get(key)
+            owner_key = (row["strategy_id"], row["symbol"])
+            notice = self._protection_notices.get(owner_key)
+            pending = review_by_owner.get(owner_key)
             if pending and row["status"] in execution_scope.COVERAGE_PROBLEMS:
                 params = pending.details or {}
                 crossed = pending.status == auxiliary.REVIEW
@@ -2647,7 +2653,8 @@ class TradingEngine:
                 except Exception:
                     definition = None
                 if (
-                    definition is None
+                    strategy is None
+                    or definition is None
                     or not strategy.enabled
                     or definition.is_short
                     or definition.is_option
@@ -2688,13 +2695,13 @@ class TradingEngine:
                     results.append(outcome)
         for outcome in results:
             level = "info" if outcome["status"] == "submitted" else "warning"
-            key = (outcome["strategy_id"], outcome["symbol"], outcome["status"])
+            log_key = (outcome["strategy_id"], outcome["symbol"], outcome["status"])
             now = datetime.now(UTC)
             if outcome["status"] != "submitted" and now - self._protection_log_at.get(
-                key, datetime.min.replace(tzinfo=UTC)
+                log_key, datetime.min.replace(tzinfo=UTC)
             ) < timedelta(minutes=30):
                 continue
-            self._protection_log_at[key] = now
+            self._protection_log_at[log_key] = now
             await self.log(level, "risk", outcome["message"], outcome)
         return results
 
@@ -2717,7 +2724,9 @@ class TradingEngine:
             if owners.get(str(order.get("id") or "")) == strategy_id
             or owners.get(str(order.get("parent_order_id") or "")) == strategy_id
         ]
-        if mine or await asyncio.to_thread(self._has_pending_reconciliation, strategy_id, symbol):
+        if mine:
+            return None
+        if await asyncio.to_thread(self._has_pending_reconciliation, strategy_id, symbol):
             return None
         if any(order.get("_group_unknown") for order in live):
             return skip("保护订单组信息不完整，等待券商确认")
@@ -2937,7 +2946,7 @@ class TradingEngine:
             # Validate all remaining lots before sending even the first order.
             crossed = next((item for item in prepared if not item[1] < bid < item[2]), None)
             review = not existing and crossed is not None
-            if review:
+            if not existing and crossed is not None:
                 lot, stop, take, client_id = crossed
             params = {
                 "stop_price": stop,
@@ -2947,28 +2956,35 @@ class TradingEngine:
                 "quote_at": timestamp.isoformat(),
                 "entry_id": lot.entry.id,
             }
-            intent = await _run_db(
-                lambda db, _cid=client_id, _lot=lot, _params=params, _review=review: (
-                    auxiliary.reserve(
-                        db,
-                        client_id=_cid,
-                        user_id=self.user_id,
-                        account=account,
-                        strategy_id=strategy_id,
-                        signal_id=_lot.entry.signal_id,
-                        symbol=symbol,
-                        qty=_lot.quantity,
-                        purpose=execution_scope.ROLE_PROTECTIVE,
-                        details=_params,
-                        status=auxiliary.REVIEW if _review else auxiliary.UNCONFIRMED,
-                    )
+
+            def _reserve(
+                db: Any,
+                _cid: str = client_id,
+                _lot: Any = lot,
+                _params: dict[str, Any] = params,
+                _review: bool = review,
+            ) -> Any:
+                return auxiliary.reserve(
+                    db,
+                    client_id=_cid,
+                    user_id=self.user_id,
+                    account=account,
+                    strategy_id=strategy_id,
+                    signal_id=_lot.entry.signal_id,
+                    symbol=symbol,
+                    qty=_lot.quantity,
+                    purpose=execution_scope.ROLE_PROTECTIVE,
+                    details=_params,
+                    status=auxiliary.REVIEW if _review else auxiliary.UNCONFIRMED,
                 )
-            )
+
+            intent = await _run_db(_reserve)
             if review:
                 reason = "不高于止损价" if bid <= stop else "不低于止盈价"
                 return skip(
                     f"买价 {bid:g} {reason}，原保护区间 {stop:g}–{take:g}，需人工核对", **params
                 )
+            order: dict[str, Any] | None
             if existing:
                 await asyncio.to_thread(self._bind_auxiliary, client_id, existing)
                 order = existing
@@ -3421,12 +3437,12 @@ class TradingEngine:
             )
 
         result: dict[str, dict[str, pd.DataFrame]] = {}
-        for timeframe in sorted(symbols_by_timeframe):
-            result[timeframe] = await asyncio.to_thread(
+        for tf in sorted(symbols_by_timeframe):
+            result[tf] = await asyncio.to_thread(
                 self.alpaca.recent_bars,
-                sorted(symbols_by_timeframe[timeframe]),
-                timeframe,
-                bars_by_timeframe[timeframe],
+                sorted(symbols_by_timeframe[tf]),
+                tf,
+                bars_by_timeframe[tf],
             )
         return result
 
@@ -4046,7 +4062,7 @@ class TradingEngine:
                 )
                 .order_by(OrderRecord.submitted_at, OrderRecord.id)
             ).all()
-            expected = {}
+            expected: dict[str, float] = {}
             for record, signal in rows:
                 data = signal.payload or {}
                 direction = -1 if signal.action == "short" else 1
@@ -4148,12 +4164,14 @@ class TradingEngine:
                 rows = state.positions_by_symbol.get(target, ())
         else:
             with SessionLocal() as db:
-                rows = db.scalars(
-                    select(StrategyPosition).where(
-                        StrategyPosition.user_id == self.user_id,
-                        StrategyPosition.strategy_id == strategy_id,
-                    )
-                ).all()
+                rows = list(
+                    db.scalars(
+                        select(StrategyPosition).where(
+                            StrategyPosition.user_id == self.user_id,
+                            StrategyPosition.strategy_id == strategy_id,
+                        )
+                    ).all()
+                )
             if definition.is_option:
                 rows = [
                     row
@@ -4165,7 +4183,9 @@ class TradingEngine:
         entries = sum(int(row.entry_count or 0) for row in rows if abs(row.qty or 0) > 1e-9)
         latest = max(
             (row for row in rows if row.last_entry_bar is not None),
-            key=lambda row: order_state.parse_time(row.last_entry_bar),
+            key=lambda row: (
+                order_state.parse_time(row.last_entry_bar) or datetime.min.replace(tzinfo=UTC)
+            ),
             default=None,
         )
         anchor = order_state.parse_time(latest.last_entry_bar) if latest else None
@@ -4277,7 +4297,7 @@ class TradingEngine:
             await self.log(
                 "warning", "risk", f"{strategy.name}: 当前券商接入不支持移动止损，未创建买单"
             )
-            return
+            return None
         short = definition.is_short
         price = float(frame.iloc[-1]["close"])
         equity = as_float(account.get("equity"))
@@ -4309,7 +4329,7 @@ class TradingEngine:
                 if config.mode == "risk_based"
                 else f"{symbol} 仓位数量无效",
             )
-            return
+            return None
 
         try:
             asset = await asyncio.to_thread(self.alpaca.get_asset, symbol)
@@ -4324,7 +4344,7 @@ class TradingEngine:
             )
             if blocked:
                 await self.log("warning", "risk", f"{strategy.name}/{symbol}: {blocked}")
-                return
+                return None
         qty = normalize_entry_qty(
             qty, definition, fractionable=self._fractionable(asset) and not short
         )
@@ -4350,12 +4370,12 @@ class TradingEngine:
             await self.log(
                 "warning", "validation", f"{strategy.name}/{symbol}: {validation_reason}"
             )
-            return
+            return None
         if qty <= 0:
             await self.log(
                 "warning", "risk", f"{strategy.name}/{symbol}: 预算不足以购买符合保护单要求的整股"
             )
-            return
+            return None
 
         def _check_entry_risk(db):
             risk_settings = db.scalar(
@@ -4475,7 +4495,7 @@ class TradingEngine:
             },
         )
         if signal is None:
-            return
+            return None
         await self._submit_pending_signal(
             signal.id,
             open_orders,
@@ -5400,6 +5420,8 @@ class TradingEngine:
     ) -> None:
         """Choose one listed contract for the underlying signal and persist a buy-to-open intent."""
         config = definition.option
+        if config is None:
+            return
         price = float(frame.iloc[-1]["close"])
         today = datetime.now(ET).date()
         strike_room = max(0.25, config.strike_offset_pct / 100 + 0.15)
@@ -5545,11 +5567,14 @@ class TradingEngine:
         unsupported = self._supports(definition)
         if unsupported:
             return "reject", unsupported, False, {}
+        option_config = definition.option
+        if option_config is None:
+            return "reject", "策略缺少期权配置", False, {}
         parsed = parse_option_symbol(signal.symbol)
         if parsed is None:
             return "reject", "期权合约代码无效", False, {}
         now = datetime.now(UTC)
-        if days_to_expiry(parsed.expiration, now.astimezone(ET)) <= definition.option.close_dte:
+        if days_to_expiry(parsed.expiration, now.astimezone(ET)) <= option_config.close_dte:
             return "reject", "合约已临近到期，不再开仓", False, {}
         bar_timestamp = signal.bar_timestamp
         bar_timestamp = (
@@ -5603,10 +5628,10 @@ class TradingEngine:
         if ask <= 0 or bid <= 0:
             return "wait", "期权买卖价无效，订单意图继续等待", False, {}
         spread_pct = (ask - bid) / ((ask + bid) / 2) * 100
-        if spread_pct > definition.option.max_spread_pct:
+        if spread_pct > option_config.max_spread_pct:
             return (
                 "reject",
-                f"期权买卖价差 {spread_pct:.1f}% 超过上限 {definition.option.max_spread_pct:.1f}%",
+                f"期权买卖价差 {spread_pct:.1f}% 超过上限 {option_config.max_spread_pct:.1f}%",
                 False,
                 {},
             )
@@ -5733,17 +5758,23 @@ class TradingEngine:
         activities: dict[str, dict[str, Any]] = {}
         reader = getattr(self.alpaca, "get_option_activities", None)
         if reader is not None:
-            earliest = min(
-                parse_option_symbol(symbol).expiration for _id, symbol, _qty in expired
-            ) - timedelta(days=1)
-            try:
-                for item in await asyncio.to_thread(reader, earliest):
-                    activities[str(item.get("symbol") or "").upper()] = item
-            except Exception as exc:
-                logger.warning("Option activities unavailable: %s", exc)
+            expirations = [
+                parsed_sym.expiration
+                for _id, symbol, _qty in expired
+                if (parsed_sym := parse_option_symbol(symbol)) is not None
+            ]
+            if expirations:
+                earliest = min(expirations) - timedelta(days=1)
+                try:
+                    for item in await asyncio.to_thread(reader, earliest):
+                        activities[str(item.get("symbol") or "").upper()] = item
+                except Exception as exc:
+                    logger.warning("Option activities unavailable: %s", exc)
         intrinsic: dict[str, float] = {}
         for _id, symbol, _qty in expired:
             parsed = parse_option_symbol(symbol)
+            if parsed is None:
+                continue
             kind = (
                 str((activities.get(symbol.upper()) or {}).get("activity_type") or "")
                 .upper()
@@ -5757,9 +5788,9 @@ class TradingEngine:
                 closes = (
                     frame[frame.index.tz_convert(ET).date == parsed.expiration]["close"]
                     if frame is not None
-                    else []
+                    else None
                 )
-                if len(closes):
+                if closes is not None and len(closes):
                     spot = float(closes.iloc[-1])
                     intrinsic[symbol] = max(
                         0.0,
@@ -5772,7 +5803,11 @@ class TradingEngine:
             settled: list[str] = []
             for row_id, _symbol, held_qty in expired:
                 row = db.get(StrategyPosition, row_id)
+                if row is None:
+                    continue
                 parsed = parse_option_symbol(row.symbol)
+                if parsed is None:
+                    continue
                 activity = activities.get(row.symbol.upper()) or {}
                 kind = str(activity.get("activity_type") or "OPEXP").upper().split(".")[-1]
                 exercised = kind in {"OPEXC", "OPASN"}
@@ -5880,6 +5915,8 @@ class TradingEngine:
                 return
             config = item.definition.option
             parsed = parse_option_symbol(symbol)
+            if config is None or parsed is None:
+                continue
             dte = days_to_expiry(parsed.expiration, today)
             reason = ""
             bid, _ask, quote_time = self._option_quote(quotes, symbol)
@@ -6156,7 +6193,7 @@ class TradingEngine:
         clock: dict[str, Any] | None = None,
         reference_bars: dict[tuple[str, str], tuple[datetime, float, pd.DataFrame]] | None = None,
         recover_existing: bool = True,
-    ) -> bool:
+    ) -> bool | None:
         def _load_pending_signal(db):
             sig = db.get(Signal, signal_id)
             if sig is None or sig.status != "pending_submission":
@@ -6463,7 +6500,9 @@ class TradingEngine:
                     )
 
                 async def mark_submission() -> None:
-                    markers = {"submission_started_at": datetime.now(UTC).isoformat()}
+                    markers: dict[str, Any] = {
+                        "submission_started_at": datetime.now(UTC).isoformat()
+                    }
                     if signal.action in ENTRY_ACTIONS:
                         markers.update(
                             exposure_pending=True,
@@ -6716,6 +6755,7 @@ class TradingEngine:
                 "strategy": strategy_name,
             },
         )
+        return None
 
     @staticmethod
     def _guard_price(
@@ -7453,7 +7493,8 @@ class TradingEngine:
                 select(Strategy).where(Strategy.owner_user_id == self.user_id)
             ).all()
         for record in records:
-            role = order_state.role_for_record(record, signals.get(record.signal_id))
+            signal_row = signals.get(record.signal_id) if record.signal_id is not None else None
+            role = order_state.role_for_record(record, signal_row)
             roles[str(record.id)] = role
             if record.strategy_id:
                 owners[str(record.id)] = record.strategy_id
@@ -7490,7 +7531,8 @@ class TradingEngine:
                 observations.update({str(row.get("id")): row for row in history})
             except Exception:
                 pass
-        confirmed, unknown = [], set()
+        confirmed: list[dict[str, Any]] = []
+        unknown: set[str] = set()
         for key in sorted(requested):
             observed = observations.get(key)
             if not order_state.terminal_observation(observed, key, expected.get(key)) and lookup:
@@ -7498,7 +7540,9 @@ class TradingEngine:
                     observed = await asyncio.to_thread(lookup, key)
                 except Exception:
                     observed = None
-            if not order_state.terminal_observation(observed, key, expected.get(key)):
+            if observed is None or not order_state.terminal_observation(
+                observed, key, expected.get(key)
+            ):
                 unknown.add(key)
             else:
                 confirmed.append(observed)
@@ -8114,11 +8158,12 @@ class TradingEngine:
                 return
             if any(execution_scope.is_open(row) for row in await self._fresh_open_orders()):
                 return
-            closed = defaultdict(float)
+            closed: defaultdict[str, float] = defaultdict(float)
             for request in requests:
                 order = await asyncio.to_thread(self.alpaca.get_order_by_id, request["id"])
                 if (
-                    not order_state.terminal_observation(order, request["id"], request)
+                    order is None
+                    or not order_state.terminal_observation(order, request["id"], request)
                     or self._order_status_str(order) != "filled"
                 ):
                     return
@@ -8127,7 +8172,7 @@ class TradingEngine:
                     1 if self._order_side(order) == "sell" else -1
                 )
             ledger = await asyncio.to_thread(self._ledger_snapshot)
-            required = defaultdict(float)
+            required: defaultdict[str, float] = defaultdict(float)
             for (_, symbol), qty in ledger.items():
                 required[symbol] += qty
             for symbol, qty in required.items():
@@ -8195,7 +8240,6 @@ class TradingEngine:
                 "timestamp": datetime.now(UTC).isoformat(),
             },
         )
-        return True
 
     async def _cash_snapshot(self) -> tuple[dict, float]:
         reader = getattr(self.alpaca, "get_account_fresh", None) or self.alpaca.get_account
@@ -8473,7 +8517,11 @@ class TradingEngine:
                 }
             )
         return sorted(
-            items, key=lambda row: order_state.parse_time(row["created_at"]), reverse=True
+            items,
+            key=lambda row: (
+                order_state.parse_time(row["created_at"]) or datetime.min.replace(tzinfo=UTC)
+            ),
+            reverse=True,
         )[:limit]
 
     def cash_sweep_block_reason(self, risk_settings: RiskSettings) -> str:

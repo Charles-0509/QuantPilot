@@ -183,7 +183,7 @@ def build_portfolio(
     for owners in owned.values():
         for item in owners:
             item["strategy_name"] = names.get(item["strategy_id"], "历史策略")
-    rows = []
+    rows: list[dict[str, Any]] = []
     for position in positions:
         symbol = str(position.get("symbol", "")).upper()
         qty = as_float(position.get("qty"))

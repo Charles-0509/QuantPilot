@@ -34,8 +34,20 @@ npm run build
 ## Shell Script Checks
 
 ```bash
-bash -n scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
+bash -n scripts/install.sh
+bash -n scripts/quan
+bash -n scripts/docker_smoke_test.sh
 shellcheck scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
+```
+
+## Repository Hygiene & Pre-commit Checks
+
+```bash
+pre-commit validate-config
+pre-commit run check-yaml --all-files
+pre-commit run trailing-whitespace --all-files
+pre-commit run end-of-file-fixer --all-files
+pre-commit run check-merge-conflict --all-files
 ```
 
 ## Docker Build and Startup Smoke Test

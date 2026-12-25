@@ -115,3 +115,21 @@ jobs:
           bash -n scripts/docker_smoke_test.sh
       - name: Lint shell scripts with ShellCheck
         run: shellcheck scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
+
+  hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install pre-commit
+        run: python -m pip install pre-commit
+      - name: Validate pre-commit configuration
+        run: pre-commit validate-config
+      - name: Run repository hygiene hooks
+        run: |
+          pre-commit run check-yaml --all-files --show-diff-on-failure
+          pre-commit run trailing-whitespace --all-files --show-diff-on-failure
+          pre-commit run end-of-file-fixer --all-files --show-diff-on-failure
+          pre-commit run check-merge-conflict --all-files --show-diff-on-failure

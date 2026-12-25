@@ -1,7 +1,7 @@
 import { createRef } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Button, Callout, ToggleSwitch } from './UI'
+import { Button, Callout, ErrorPanel, ToggleSwitch } from './UI'
 
 afterEach(cleanup)
 
@@ -58,5 +58,33 @@ describe('UI semantic primitives', () => {
       </Button>,
     )
     expect(callbackNode).toBe(screen.getByRole('button', { name: '确认' }))
+  })
+
+  it('normalizes TimeoutError in ErrorPanel and supports retry loading state', () => {
+    const onRetry = vi.fn()
+    const timeoutErr = new Error('signal timed out')
+    timeoutErr.name = 'TimeoutError'
+
+    const { rerender } = render(
+      <ErrorPanel error={timeoutErr} onRetry={onRetry} />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '请求超时，请检查服务连接后重试',
+    )
+    const retryBtn = screen.getByRole('button', { name: '重试' })
+    expect(retryBtn).toBeEnabled()
+    fireEvent.click(retryBtn)
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    rerender(<ErrorPanel error={timeoutErr} onRetry={onRetry} retrying />)
+    const retryingBtn = screen.getByRole('button', { name: '正在重试...' })
+    expect(retryingBtn).toBeDisabled()
+  })
+
+  it('rejects raw message-only ErrorPanel calls at compile time', () => {
+    // @ts-expect-error ErrorPanel requires structured `error` prop rather than legacy `message`
+    const invalidElement = <ErrorPanel message="raw error" />
+    expect(invalidElement).toBeTruthy()
   })
 })

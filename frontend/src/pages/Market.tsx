@@ -294,7 +294,11 @@ export default function Market() {
             />
           ) : bars.error && !bars.data ? (
             <div style={{ padding: 20 }}>
-              <ErrorPanel message={(bars.error as Error).message} />
+              <ErrorPanel
+                error={bars.error}
+                onRetry={() => bars.refetch()}
+                retrying={bars.isFetching}
+              />
             </div>
           ) : barItems?.length ? (
             <MarketChart
@@ -348,7 +352,11 @@ export default function Market() {
         {groups.isLoading ? (
           <Loading label="正在读取自选" />
         ) : groups.error ? (
-          <ErrorPanel message={(groups.error as Error).message} />
+          <ErrorPanel
+            error={groups.error}
+            onRetry={() => groups.refetch()}
+            retrying={groups.isFetching}
+          />
         ) : (
           <WatchlistPanel
             groups={groups.data ?? EMPTY_GROUPS}

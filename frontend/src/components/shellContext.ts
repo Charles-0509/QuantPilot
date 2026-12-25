@@ -3,6 +3,7 @@ import { createContext, useContext } from 'react'
 export type WsConnectionState = 'connected' | 'reconnecting' | 'disconnected'
 
 export const WsStatusContext = createContext<WsConnectionState>('disconnected')
+export const WsReconnectContext = createContext<() => void>(() => {})
 
 export function useWsStatus() {
   return useContext(WsStatusContext)
@@ -22,4 +23,8 @@ export function useWsAwareRefetchInterval(
 ): number | false {
   const wsState = useWsStatus()
   return wsAwareRefetchInterval(wsState, fallbackMs, connectedMs)
+}
+
+export function useWsReconnect() {
+  return useContext(WsReconnectContext)
 }

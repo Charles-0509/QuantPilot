@@ -259,7 +259,15 @@ export default function RiskActions({ limit = 10 }: { limit?: number }) {
     refetchInterval,
   })
   if (query.isLoading) return <Loading label="正在核对处置记录" />
-  if (query.error) return <ErrorPanel message={query.error.message} />
+  if (query.error) {
+    return (
+      <ErrorPanel
+        error={query.error}
+        onRetry={() => query.refetch()}
+        retrying={query.isFetching}
+      />
+    )
+  }
   const rows = Array.isArray(query.data) ? query.data : []
   const pending = rows.filter(
     (row) => row.status === 'pending_reconciliation',

@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -11,6 +11,7 @@ import {
   LogOut,
   Menu,
   Orbit,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Trophy,
@@ -27,6 +28,7 @@ import { Badge, Loading } from './UI'
 import ErrorBoundary from './ErrorBoundary'
 import { useToast } from './toastContext'
 import {
+  WsReconnectContext,
   WsStatusContext,
   wsAwareRefetchInterval,
   type WsConnectionState,
@@ -72,6 +74,11 @@ export default function Shell() {
   const menuToggleRef = useRef<HTMLButtonElement>(null)
   const drawerCloseRef = useRef<HTMLButtonElement>(null)
   const wasDrawerOpen = useRef(false)
+  const reconnectRef = useRef<(() => void) | null>(null)
+  const loggingOutRef = useRef(false)
+  const reconnect = useCallback(() => {
+    reconnectRef.current?.()
+  }, [])
   useEffect(() => {
     let socket: WebSocket | null = null
     let retryTimer: number | undefined
@@ -105,11 +112,35 @@ export default function Shell() {
         )
       }
     }
+    let isConnecting = false
+    let isConnected = false
+    let lastConnectStartedAt = 0
 
     const connect = () => {
+      if (stopped) return
+      if (retryTimer) {
+        window.clearTimeout(retryTimer)
+        retryTimer = undefined
+      }
+      const prev = socket
+      if (prev) {
+        prev.onopen = null
+        prev.onmessage = null
+        prev.onclose = null
+        prev.close()
+      }
+      isConnecting = true
+      isConnected = false
+      lastConnectStartedAt = Date.now()
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      socket = new WebSocket(`${protocol}//${window.location.host}/ws/events`)
-      socket.onopen = () => {
+      const currentSocket = new WebSocket(
+        `${protocol}//${window.location.host}/ws/events`,
+      )
+      socket = currentSocket
+      currentSocket.onopen = () => {
+        if (stopped || currentSocket !== socket) return
+        isConnecting = false
+        isConnected = true
         attempts = 0
         setWsState('connected')
         if (needsCatchUp) {
@@ -117,7 +148,8 @@ export default function Shell() {
           scheduleInvalidation(RECONNECT_CATCHUP_KEYS)
         }
       }
-      socket.onmessage = (message) => {
+      currentSocket.onmessage = (message) => {
+        if (stopped || currentSocket !== socket) return
         try {
           const payload = JSON.parse(message.data) as {
             event?: string
@@ -140,11 +172,16 @@ export default function Shell() {
           // Ignore malformed or forward-compatible event payloads.
         }
       }
-      socket.onclose = (event) => {
-        if (stopped) return
+      currentSocket.onclose = (event) => {
+        if (stopped || currentSocket !== socket) return
+        isConnecting = false
+        isConnected = false
         needsCatchUp = true
         if (event.code === 4401) {
           setWsState('disconnected')
+          if (!loggingOutRef.current) {
+            window.dispatchEvent(new CustomEvent('quantpilot:unauthorized'))
+          }
           return
         }
         setWsState('reconnecting')
@@ -154,13 +191,28 @@ export default function Shell() {
       }
     }
 
+    reconnectRef.current = () => {
+      if (stopped || isConnected) return
+      if (isConnecting && Date.now() - lastConnectStartedAt < 5000) return
+      attempts = 0
+      setWsState('reconnecting')
+      connect()
+    }
+
     connect()
     return () => {
       stopped = true
       if (retryTimer !== undefined) window.clearTimeout(retryTimer)
       if (flushTimer !== undefined) window.clearTimeout(flushTimer)
       pendingKeys.clear()
-      socket?.close()
+      reconnectRef.current = null
+      if (retryTimer) window.clearTimeout(retryTimer)
+      if (socket) {
+        socket.onopen = null
+        socket.onmessage = null
+        socket.onclose = null
+        socket.close()
+      }
     }
   }, [client])
 
@@ -184,11 +236,15 @@ export default function Shell() {
   })
   const logout = useMutation({
     mutationFn: () => api<void>('/api/auth/logout', { method: 'POST' }),
+    onMutate: () => {
+      loggingOutRef.current = true
+    },
     onSuccess: () => {
       client.clear()
       window.location.reload()
     },
     onError: (err) => {
+      loggingOutRef.current = false
       const detail = formatErrorMessage(err, '')
       toast.error(
         detail && detail !== '请求失败，请稍后重试'
@@ -276,180 +332,216 @@ export default function Shell() {
   }, [drawerOpen])
 
   return (
-    <WsStatusContext value={wsState}>
-      <div className="app-shell">
-        <div className="ambient ambient-one" />
-        <div className="ambient ambient-two" />
-        <aside className="sidebar">
-          <div className="brand">
-            <div className="brand-mark">
-              <Orbit size={24} />
-            </div>
-            <div>
-              <strong>QUANTPILOT</strong>
-              <span>QUANT CONTROL</span>
-            </div>
-          </div>
-          <div className={paperSealClass}>
-            <Activity size={14} />
-            {paperSealLabel}
-          </div>
-          <nav ref={navRef} aria-label="主导航">
-            {navItems.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={to === '/'}
-                className={({ isActive }) =>
-                  isActive ? 'nav-item active' : 'nav-item'
-                }
-              >
-                <Icon size={18} />
-                <span>{label}</span>
-              </NavLink>
-            ))}
-          </nav>
-          <button
-            ref={menuToggleRef}
-            type="button"
-            className="button button-ghost icon-button mobile-menu-toggle"
-            aria-label={drawerOpen ? '关闭导航菜单' : '打开导航菜单'}
-            aria-expanded={drawerOpen}
-            aria-controls="mobile-nav-drawer"
-            onClick={() => setDrawerOpen((open) => !open)}
-          >
-            <Menu size={18} />
-          </button>
-          <div className="sidebar-footer">
-            {health.data?.status === 'ok' && !health.error ? (
-              <div className="system-pulse">
-                <span /> QuantPilot 服务在线
+    <WsReconnectContext.Provider value={reconnect}>
+      <WsStatusContext.Provider value={wsState}>
+        <div className="app-shell">
+          <div className="ambient ambient-one" />
+          <div className="ambient ambient-two" />
+          <aside className="sidebar">
+            <div className="brand">
+              <div className="brand-mark">
+                <Orbit size={24} />
               </div>
-            ) : (
-              <div className="field-hint">
-                {health.isLoading ? '正在检查服务' : '服务状态未确认'}
+              <div>
+                <strong>QUANTPILOT</strong>
+                <span>QUANT CONTROL</span>
               </div>
-            )}
-            <p>
-              Version {health.data?.version || '—'}
-              {health.data?.release && health.data.release !== 'dev'
-                ? ` · ${health.data.release}`
-                : ''}
-            </p>
-          </div>
-        </aside>
-        {drawerOpen && (
-          <>
-            <div
-              className="mobile-drawer-backdrop"
-              aria-hidden="true"
-              onClick={() => setDrawerOpen(false)}
-            />
-            <aside
-              id="mobile-nav-drawer"
-              className="mobile-drawer"
-              role="dialog"
-              aria-modal="true"
-              aria-label="主导航菜单"
+            </div>
+            <div className={paperSealClass}>
+              <Activity size={14} />
+              {paperSealLabel}
+            </div>
+            <nav ref={navRef} aria-label="主导航">
+              {navItems.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  className={({ isActive }) =>
+                    isActive ? 'nav-item active' : 'nav-item'
+                  }
+                >
+                  <Icon size={18} />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+            </nav>
+            <button
+              ref={menuToggleRef}
+              type="button"
+              className="button button-ghost icon-button mobile-menu-toggle"
+              aria-label={drawerOpen ? '关闭导航菜单' : '打开导航菜单'}
+              aria-expanded={drawerOpen}
+              aria-controls="mobile-nav-drawer"
+              onClick={() => setDrawerOpen((open) => !open)}
             >
-              <div className="mobile-drawer-scroll">
-                <div className="mobile-drawer-header">
-                  <div className="brand">
-                    <div className="brand-mark">
-                      <Orbit size={20} />
-                    </div>
-                    <div>
-                      <strong>QUANTPILOT</strong>
-                      <span>QUANT CONTROL</span>
-                    </div>
-                  </div>
-                  <button
-                    ref={drawerCloseRef}
-                    type="button"
-                    className="mobile-drawer-close"
-                    aria-label="关闭导航菜单"
-                    onClick={() => setDrawerOpen(false)}
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-                <div className={`${paperSealClass} mobile-drawer-seal`}>
-                  <Activity size={14} />
-                  {paperSealLabel}
-                </div>
-                <nav className="mobile-drawer-nav" aria-label="移动端主导航">
-                  {navItems.map(({ to, label, icon: Icon }) => (
-                    <NavLink
-                      key={to}
-                      to={to}
-                      end={to === '/'}
-                      className={({ isActive }) =>
-                        isActive ? 'nav-item active' : 'nav-item'
-                      }
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <Icon size={18} />
-                      <span>{label}</span>
-                    </NavLink>
-                  ))}
-                </nav>
-              </div>
-              <footer className="mobile-drawer-footer">
+              <Menu size={18} />
+            </button>
+            <div className="sidebar-footer">
+              <div className="sidebar-ws-status">
                 <div className={wsStatusClass}>
                   <span /> {wsStatusLabel}
                 </div>
-                <p>
-                  Version {health.data?.version || '—'}
-                  {health.data?.release && health.data.release !== 'dev'
-                    ? ` · ${health.data.release}`
-                    : ''}
-                </p>
-              </footer>
-            </aside>
-          </>
-        )}
-        <main className="main-panel">
-          <div className="topbar">
-            <div className="topbar-context">
-              <BarChart3 size={17} />
-              <span>
-                美股 / ETF · {marketData.data?.label || '行情来源待确认'}
-              </span>
-            </div>
-            <div className="connection-status">
-              <span className={`connection-dot ${connectionView.dotClass}`} />
-              <Badge tone={connectionView.tone}>
-                <span title={connection.data?.message || connectionView.label}>
-                  {connectionView.label}
-                </span>
-              </Badge>
-              {me.data && (
-                <Badge tone={me.data.role === 'admin' ? 'info' : 'neutral'}>
-                  {me.data.role === 'admin' ? '管理员' : '用户'}
-                </Badge>
+                {(wsState === 'reconnecting' || wsState === 'disconnected') && (
+                  <button
+                    type="button"
+                    className="sidebar-reconnect-btn"
+                    onClick={reconnect}
+                  >
+                    <RefreshCw size={12} />
+                    <span>重新连接</span>
+                  </button>
+                )}
+              </div>
+              {health.data?.status === 'ok' && !health.error ? (
+                <div className="system-pulse">
+                  <span /> QuantPilot 服务在线
+                </div>
+              ) : (
+                <div className="field-hint">
+                  {health.isLoading ? '正在检查服务' : '服务状态未确认'}
+                </div>
               )}
-              <span className="topbar-user">{me.data?.username || '用户'}</span>
-              <button
-                type="button"
-                className="button button-ghost icon-button"
-                aria-label="退出登录"
-                title="退出登录"
-                onClick={() => logout.mutate()}
-                disabled={logout.isPending}
-              >
-                <LogOut size={15} />
-              </button>
+              <p>
+                Version {health.data?.version || '—'}
+                {health.data?.release && health.data.release !== 'dev'
+                  ? ` · ${health.data.release}`
+                  : ''}
+              </p>
             </div>
-          </div>
-          <div className="page-container">
-            <ErrorBoundary resetKey={`${location.pathname}${location.search}`}>
-              <Suspense fallback={<Loading label="正在加载控制模块" />}>
-                <Outlet />
-              </Suspense>
-            </ErrorBoundary>
-          </div>
-        </main>
-      </div>
-    </WsStatusContext>
+          </aside>
+          {drawerOpen && (
+            <>
+              <div
+                className="mobile-drawer-backdrop"
+                aria-hidden="true"
+                onClick={() => setDrawerOpen(false)}
+              />
+              <aside
+                id="mobile-nav-drawer"
+                className="mobile-drawer"
+                role="dialog"
+                aria-modal="true"
+                aria-label="主导航菜单"
+              >
+                <div className="mobile-drawer-scroll">
+                  <div className="mobile-drawer-header">
+                    <div className="brand">
+                      <div className="brand-mark">
+                        <Orbit size={20} />
+                      </div>
+                      <div>
+                        <strong>QUANTPILOT</strong>
+                        <span>QUANT CONTROL</span>
+                      </div>
+                    </div>
+                    <button
+                      ref={drawerCloseRef}
+                      type="button"
+                      className="mobile-drawer-close"
+                      aria-label="关闭导航菜单"
+                      onClick={() => setDrawerOpen(false)}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  <div className={`${paperSealClass} mobile-drawer-seal`}>
+                    <Activity size={14} />
+                    {paperSealLabel}
+                  </div>
+                  <nav className="mobile-drawer-nav" aria-label="移动端主导航">
+                    {navItems.map(({ to, label, icon: Icon }) => (
+                      <NavLink
+                        key={to}
+                        to={to}
+                        end={to === '/'}
+                        className={({ isActive }) =>
+                          isActive ? 'nav-item active' : 'nav-item'
+                        }
+                        onClick={() => setDrawerOpen(false)}
+                      >
+                        <Icon size={18} />
+                        <span>{label}</span>
+                      </NavLink>
+                    ))}
+                  </nav>
+                </div>
+                <footer className="mobile-drawer-footer">
+                  <div className="sidebar-ws-status">
+                    <div className={wsStatusClass}>
+                      <span /> {wsStatusLabel}
+                    </div>
+                    {(wsState === 'reconnecting' ||
+                      wsState === 'disconnected') && (
+                      <button
+                        type="button"
+                        className="sidebar-reconnect-btn"
+                        onClick={reconnect}
+                      >
+                        <RefreshCw size={12} />
+                        <span>重新连接</span>
+                      </button>
+                    )}
+                  </div>
+                  <p>
+                    Version {health.data?.version || '—'}
+                    {health.data?.release && health.data.release !== 'dev'
+                      ? ` · ${health.data.release}`
+                      : ''}
+                  </p>
+                </footer>
+              </aside>
+            </>
+          )}
+          <main className="main-panel">
+            <div className="topbar">
+              <div className="topbar-context">
+                <BarChart3 size={17} />
+                <span>
+                  美股 / ETF · {marketData.data?.label || '行情来源待确认'}
+                </span>
+              </div>
+              <div className="connection-status">
+                <span className={`connection-dot ${connectionView.dotClass}`} />
+                <Badge tone={connectionView.tone}>
+                  <span
+                    title={connection.data?.message || connectionView.label}
+                  >
+                    {connectionView.label}
+                  </span>
+                </Badge>
+                {me.data && (
+                  <Badge tone={me.data.role === 'admin' ? 'info' : 'neutral'}>
+                    {me.data.role === 'admin' ? '管理员' : '用户'}
+                  </Badge>
+                )}
+                <span className="topbar-user">
+                  {me.data?.username || '用户'}
+                </span>
+                <button
+                  type="button"
+                  className="button button-ghost icon-button"
+                  aria-label="退出登录"
+                  title="退出登录"
+                  onClick={() => logout.mutate()}
+                  disabled={logout.isPending}
+                >
+                  <LogOut size={15} />
+                </button>
+              </div>
+            </div>
+            <div className="page-container">
+              <ErrorBoundary
+                resetKey={`${location.pathname}${location.search}`}
+              >
+                <Suspense fallback={<Loading label="正在加载控制模块" />}>
+                  <Outlet />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          </main>
+        </div>
+      </WsStatusContext.Provider>
+    </WsReconnectContext.Provider>
   )
 }

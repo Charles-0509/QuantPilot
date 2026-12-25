@@ -80,8 +80,23 @@ export default function Performance() {
     placeholderData: keepPreviousData,
   })
   if (query.isLoading) return <Loading label="正在按策略汇总模拟盘成交" />
-  if (query.error)
-    return <ErrorPanel message={(query.error as Error).message} />
+  if (query.error) {
+    return (
+      <>
+        <PageHeader
+          eyebrow="PAPER ATTRIBUTION"
+          title="策略绩效"
+          description="按当前账户的策略成交计算盈亏，扣除已回报的佣金。保护单优先匹配原开仓批次，普通离场按先进先出计算。手动持仓和现金管理单独核对。"
+        />
+        <ErrorPanel
+          error={query.error}
+          onRetry={() => query.refetch()}
+          retrying={query.isFetching}
+          secondaryAction={{ label: '返回总览', to: '/' }}
+        />
+      </>
+    )
+  }
   const total = rows.some((row) => row.total_pnl == null)
     ? null
     : rows.reduce((sum, row) => sum + (row.total_pnl ?? 0), 0)
@@ -230,7 +245,12 @@ export default function Performance() {
       {current &&
         (detailQuery.error ? (
           <div style={{ marginTop: 16 }}>
-            <ErrorPanel message={(detailQuery.error as Error).message} />
+            <ErrorPanel
+              title="暂时无法加载策略明细"
+              error={detailQuery.error}
+              onRetry={() => detailQuery.refetch()}
+              retrying={detailQuery.isFetching}
+            />
           </div>
         ) : detailQuery.data ? (
           <StrategyDetail

@@ -318,4 +318,33 @@ describe('strategy performance', () => {
       '/api/ai/strategy-draft',
     ])
   })
+
+  it('shows normalized timeout error with retry and home link when summary fails and recovers on retry', async () => {
+    const timeoutErr = new Error('signal timed out')
+    timeoutErr.name = 'TimeoutError'
+    let calls = 0
+    api.mockImplementation((path: string) => {
+      if (path === '/api/performance/strategies') {
+        calls += 1
+        if (calls === 1) return Promise.reject(timeoutErr)
+        return Promise.resolve({
+          as_of: 'now',
+          prices_status: 'ok',
+          strategies: [],
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    show(<Performance />)
+    expect(
+      await screen.findByText('请求超时，请检查服务连接后重试'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '返回总览' })).toHaveAttribute(
+      'href',
+      '/',
+    )
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('还没有策略成交')).toBeInTheDocument()
+  })
 })

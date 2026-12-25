@@ -343,11 +343,9 @@ export default function BacktestPriceChart({
           <Loading label={`正在加载 ${activeSymbol} 冻结快照 K 线...`} />
         ) : barsQuery.error ? (
           <ErrorPanel
-            message={
-              barsQuery.error instanceof ApiError
-                ? barsQuery.error.message
-                : (barsQuery.error as Error).message
-            }
+            error={barsQuery.error}
+            onRetry={() => barsQuery.refetch()}
+            retrying={barsQuery.isFetching}
           />
         ) : !normalizedBars.length ? (
           <Empty title={`${activeSymbol} 快照中没有可用的 K 线数据`} />

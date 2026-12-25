@@ -697,7 +697,7 @@ export default function Backtests() {
             />
           ) : result && !running ? (
             <div className="stack">
-              {result.error && <ErrorPanel message={result.error} />}
+              {result.error && <ErrorPanel error={result.error} />}
               {result.status === 'completed' && (
                 <>
                   <Card

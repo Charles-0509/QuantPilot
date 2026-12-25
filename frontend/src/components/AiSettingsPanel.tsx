@@ -263,7 +263,7 @@ export default function AiSettingsPanel() {
         )}
         {error && (
           <div style={{ marginTop: 12 }}>
-            <ErrorPanel message={(error as Error).message} />
+            <ErrorPanel error={error} />
           </div>
         )}
       </div>

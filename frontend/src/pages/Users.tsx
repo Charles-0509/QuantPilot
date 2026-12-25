@@ -91,7 +91,7 @@ export default function Users() {
     )
   }
   if (me.data?.role !== 'admin')
-    return <ErrorPanel message="仅管理员可以创建和管理 QuantPilot 用户。" />
+    return <ErrorPanel error="仅管理员可以创建和管理 QuantPilot 用户。" />
   if (users.isLoading) return <Loading label="正在读取用户目录" />
 
   const submit = (event: SubmitEvent<HTMLFormElement>) => {

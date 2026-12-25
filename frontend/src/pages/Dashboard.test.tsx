@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -669,5 +669,71 @@ describe('Dashboard live event stream badge', () => {
     expect(await screen.findByText('US$125000.00')).toBeInTheDocument()
     expect(screen.getByText('1 只')).toBeInTheDocument()
     expect(screen.getByText('美股交易中')).toBeInTheDocument()
+  })
+
+  it('normalizes timeout errors and recovers when clicking retry', async () => {
+    const timeoutErr = new Error('signal timed out')
+    timeoutErr.name = 'TimeoutError'
+    let calls = 0
+    api.mockImplementation(() => {
+      calls += 1
+      if (calls === 1) return Promise.reject(timeoutErr)
+      return Promise.resolve({
+        connection: {
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '正常',
+        },
+        account: {
+          equity: '100000',
+          last_equity: '100000',
+          buying_power: '200000',
+        },
+        positions: [],
+        orders: [],
+        clock: { is_open: false },
+        availability: {
+          account: 'fresh',
+          positions: 'fresh',
+          orders: 'fresh',
+          clock: 'fresh',
+        },
+        portfolio: {
+          as_of: '2026-07-15T01:05:00Z',
+          source: 'alpaca',
+          paper: true,
+          status: 'ok',
+          errors: [],
+          checks: [],
+          account: {
+            equity: 100000,
+            last_equity: 100000,
+            buying_power: 200000,
+          },
+          positions: [],
+          orders: [],
+          market_open: false,
+        },
+        engine: {
+          status: 'stopped',
+          operational_status: 'stopped',
+          accepting_new_orders: false,
+          reason: '',
+          last_heartbeat: '2026-07-15T01:05:00Z',
+        },
+        events: [],
+        signals: [],
+      })
+    })
+
+    renderPage()
+    expect(
+      await screen.findByText('请求超时，请检查服务连接后重试'),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('量化交易控制台')).toBeInTheDocument()
   })
 })

@@ -358,7 +358,11 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
       {query.isLoading && <Loading label="正在匹配模拟盘信号与成交" />}
       {query.error && (
         <div className="card-pad">
-          <ErrorPanel message={(query.error as Error).message} />
+          <ErrorPanel
+            error={query.error}
+            onRetry={() => query.refetch()}
+            retrying={query.isFetching}
+          />
         </div>
       )}
       {report && (

@@ -96,6 +96,7 @@ from .services.backtest_bars import extract_artifact_bars
 from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
 from .services.engine import (
+    BrokerNotConfiguredError,
     ConnectionReconfigurationBlockedError,
     ExecutionQuarantineError,
     StrategyExecutionActiveError,
@@ -1433,7 +1434,10 @@ def create_backtest(
     if strategy is None:
         raise HTTPException(status_code=404, detail="策略不存在")
     if not alpaca.configured:
-        raise HTTPException(status_code=503, detail="回测需要配置当前券商账户以获取历史行情")
+        exc = BrokerNotConfiguredError(
+            "回测需要配置当前券商账户以获取历史行情，请先在设置页完成配置"
+        )
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
     definition_data = deepcopy(strategy.definition)
     if payload.symbols:
         definition_data["symbols"] = payload.symbols
@@ -2684,6 +2688,8 @@ async def resume_engine(payload: EngineAction, engine: ActiveEngine) -> dict[str
     try:
         await engine.resume(payload.reason)
         return {"status": "running"}
+    except BrokerNotConfiguredError as exc:
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
     except ExecutionQuarantineError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:

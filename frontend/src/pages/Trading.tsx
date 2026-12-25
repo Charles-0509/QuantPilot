@@ -20,12 +20,15 @@ import {
 } from '../labels'
 import { enginePresentation } from '../status'
 import type {
+  ConnectionStatus,
   EngineStatus,
   EvaluationHealth,
   PortfolioSnapshot,
   Strategy,
 } from '../types'
+import BrokerSetupGate from '../components/BrokerSetupGate'
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
+import { isUnconfiguredSnapshot } from '../components/portfolioHelpers'
 import {
   Badge,
   Button,
@@ -43,6 +46,12 @@ export default function Trading() {
   const [searchParams] = useSearchParams()
   const linkedStrategy = searchParams.get('strategy') || ''
   const client = useQueryClient()
+  const connection = useQuery({
+    queryKey: ['connection'],
+    queryFn: () => api<ConnectionStatus>('/api/connection'),
+    retry: false,
+    refetchInterval: 15000,
+  })
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
@@ -157,6 +166,9 @@ export default function Trading() {
     )
   }
   const running = engine.data?.status === 'running'
+  const brokerUnconfigured =
+    connection.data?.configured === false ||
+    connection.data?.state === 'unconfigured'
   const engineView = enginePresentation(engine.data)
   const activeIncidents = engine.data?.active_incidents || []
   const enabled =
@@ -184,6 +196,16 @@ export default function Trading() {
         description="后台引擎使用已完成K线评估策略，通过唯一信号键、风险闸门和订单对账保证交易可追踪。"
         actions={<Badge tone={engineView.tone}>{engineView.label}</Badge>}
       />
+      {brokerUnconfigured && (
+        <BrokerSetupGate
+          variant="card"
+          badge="需要券商连接"
+          title="连接券商模拟账户，解锁自动交易与实时快照"
+          description="完成 Alpaca Paper 或 IBKR 模拟连接后，即可启动策略引擎并查看实时持仓与开放订单。"
+          actionLabel="配置券商连接 →"
+          secondaryAction={{ label: '先浏览策略库', to: '/strategies' }}
+        />
+      )}
       <Card className="engine-hero">
         <div className="engine-visual">
           <div className="reactor">
@@ -199,7 +221,17 @@ export default function Trading() {
         </div>
         <div className="engine-actions">
           <Button
-            disabled={running || action.isPending || activeIncidents.length > 0}
+            disabled={
+              running ||
+              action.isPending ||
+              activeIncidents.length > 0 ||
+              brokerUnconfigured
+            }
+            title={
+              brokerUnconfigured
+                ? '请先在设置页配置券商连接后再启动引擎'
+                : undefined
+            }
             onClick={() =>
               action.mutate({
                 path: 'resume',
@@ -239,7 +271,13 @@ export default function Trading() {
         最近成功对账 {formatTime(engine.data?.last_reconciled_at)}
         {engine.data?.reconciliation_error &&
           ` · 最新对账失败 ${engine.data.reconciliation_error}`}
+        {brokerUnconfigured && ' · 请先配置券商连接后再启动引擎'}
       </p>
+      {action.error && (
+        <div style={{ marginTop: 12, marginBottom: 12 }}>
+          <ErrorPanel error={action.error} />
+        </div>
+      )}
       {!!engine.data?.blocked_symbols?.length && (
         <div className="warning-callout">
           暂缓新增风险 · {engine.data.blocked_symbols.join('、')}
@@ -297,11 +335,6 @@ export default function Trading() {
       )}
       <ExecutionIncidents incidents={engine.data?.execution_incidents} />
       <RiskActions limit={5} />
-      {action.error && (
-        <div style={{ marginTop: 16 }}>
-          <ErrorPanel error={action.error} />
-        </div>
-      )}
       {clearIncident.error && (
         <div style={{ marginTop: 16 }}>
           <ErrorPanel error={clearIncident.error} />
@@ -398,9 +431,14 @@ export default function Trading() {
           ) : (
             <>
               <div style={{ padding: '0 16px' }}>
-                <SnapshotNotice snapshot={portfolio.data} />
+                <SnapshotNotice
+                  snapshot={portfolio.data}
+                  unconfiguredMessage="尚未配置券商连接，无法读取开放订单"
+                />
               </div>
-              <OrdersTable snapshot={portfolio.data} />
+              {!isUnconfiguredSnapshot(portfolio.data) && (
+                <OrdersTable snapshot={portfolio.data} />
+              )}
             </>
           )}
         </Card>

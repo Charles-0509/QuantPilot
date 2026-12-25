@@ -288,4 +288,18 @@ describe('SettingsPage', () => {
       '/trading',
     )
   })
+
+  it('shows a broker tab-switch button in Diagnostics when broker is unconfigured', async () => {
+    renderPage('/settings?tab=diagnostics')
+
+    const switchButton = await screen.findByRole('button', {
+      name: '前往配置券商 →',
+    })
+    fireEvent.click(switchButton)
+
+    expect(await screen.findByLabelText('API Key ID')).toBeInTheDocument()
+    expect(screen.getByTestId('location-search').textContent).toBe(
+      '?tab=broker',
+    )
+  })
 })

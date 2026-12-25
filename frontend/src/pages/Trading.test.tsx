@@ -210,4 +210,100 @@ describe('Trading operational status', () => {
     const emptyLink = await screen.findByRole('link', { name: '前往策略库' })
     expect(emptyLink).toHaveAttribute('href', '/strategies')
   })
+
+  it('shows BrokerSetupGate, disables engine start, and shows calm open-orders banner when broker is unconfigured', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection')
+        return Promise.resolve({
+          configured: false,
+          connected: false,
+          state: 'unconfigured',
+          paper: true,
+          feed: 'iex',
+          message: '请在设置页填写 Alpaca Paper API 密钥',
+        })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: '首次启动，等待用户开启',
+        })
+      if (path === '/api/strategies') return Promise.resolve([])
+      if (path.startsWith('/api/signals')) return Promise.resolve([])
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({
+          status: 'unavailable',
+          as_of: '2026-12-24T00:00:00Z',
+          source: 'alpaca',
+          paper: true,
+          errors: ['券商未配置'],
+          checks: [],
+        })
+      return Promise.resolve([])
+    })
+
+    const { container } = renderPage('/trading')
+
+    expect(
+      await screen.findByText('连接券商模拟账户，解锁自动交易与实时快照'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: '配置券商连接 →' }),
+    ).toHaveAttribute('href', '/settings#broker-credentials')
+    expect(screen.getByRole('button', { name: /启动引擎/ })).toBeDisabled()
+    expect(
+      screen.getByText('尚未配置券商连接，无法读取开放订单'),
+    ).toBeInTheDocument()
+    expect(container.querySelector('.danger-callout')).toBeNull()
+  })
+
+  it('renders action.error directly below the engine-hero card', async () => {
+    api.mockImplementation((path: string, init?: { method?: string }) => {
+      if (path === '/api/connection')
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '已连接',
+        })
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          reason: '已暂停',
+        })
+      if (path === '/api/engine/resume' && init?.method === 'POST')
+        return Promise.reject(new Error('请先完成券商连接配置'))
+      if (path === '/api/strategies') return Promise.resolve([])
+      if (path.startsWith('/api/signals')) return Promise.resolve([])
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({
+          status: 'ok',
+          as_of: '2026-12-24T00:00:00Z',
+          source: 'alpaca',
+          paper: true,
+          errors: [],
+          checks: [],
+          orders: [],
+        })
+      return Promise.resolve([])
+    })
+
+    const { container } = renderPage('/trading')
+    fireEvent.click(await screen.findByRole('button', { name: /启动引擎/ }))
+
+    const errorText = await screen.findByText('请先完成券商连接配置')
+    const heroCard = container.querySelector('.engine-hero')!
+    const riskCardHeading = screen.getByText('熔断与撤单记录')
+    expect(
+      heroCard.compareDocumentPosition(errorText) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      errorText.compareDocumentPosition(riskCardHeading) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
 })

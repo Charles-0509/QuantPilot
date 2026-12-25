@@ -2,9 +2,16 @@ import { formatTime, money, number } from '../api'
 import { orderStatusLabel, orderTypeLabel } from '../labels'
 import type { PortfolioSnapshot } from '../types'
 import { Badge, Callout, Empty } from './UI'
-import { portfolioReady } from './portfolioHelpers'
+import BrokerSetupGate from './BrokerSetupGate'
+import { isUnconfiguredSnapshot, portfolioReady } from './portfolioHelpers'
 
-export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
+export function SnapshotNotice({
+  snapshot,
+  unconfiguredMessage,
+}: {
+  snapshot?: PortfolioSnapshot
+  unconfiguredMessage?: string
+}) {
   if (!snapshot?.status) return null
   if (snapshot.status === 'ok') {
     return (
@@ -14,6 +21,18 @@ export function SnapshotNotice({ snapshot }: { snapshot?: PortfolioSnapshot }) {
         {snapshot.snapshot_id && ` · #${snapshot.snapshot_id}`}
         {snapshot.checks?.length ? ` · ${snapshot.checks.join('；')}` : ''}
       </p>
+    )
+  }
+  if (isUnconfiguredSnapshot(snapshot)) {
+    return (
+      <BrokerSetupGate
+        variant="banner"
+        description={
+          unconfiguredMessage || '尚未配置券商连接，无法读取实时账户快照'
+        }
+        actionLabel="配置券商 →"
+        style={{ marginBottom: 16 }}
+      />
     )
   }
   return (

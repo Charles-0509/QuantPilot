@@ -474,4 +474,32 @@ describe('Backtests', () => {
       await screen.findByRole('button', { name: /停止模拟交易/ }),
     ).toBeInTheDocument()
   })
+
+  it('shows BrokerSetupGate and disables 运行回测 when broker is unconfigured', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection')
+        return Promise.resolve({
+          configured: false,
+          connected: false,
+          state: 'unconfigured',
+          paper: true,
+          feed: 'iex',
+          message: '请在设置页填写 Alpaca Paper API 密钥',
+        })
+      if (path === '/api/strategies') return Promise.resolve([strategy])
+      if (path === '/api/backtests') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+
+    renderPage('/backtests')
+
+    expect(
+      await screen.findByText('连接券商模拟账户，解锁历史行情与回测计算'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: '配置券商连接 →' }),
+    ).toHaveAttribute('href', '/settings#broker-credentials')
+    expect(screen.getByRole('button', { name: /运行回测/ })).toBeDisabled()
+    expect(screen.getByLabelText('选择策略')).not.toBeDisabled()
+  })
 })

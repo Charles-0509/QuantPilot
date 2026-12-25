@@ -132,7 +132,7 @@ def _compute_indicator_series(
         return atr(frame, int(params.get("period", 14)))
     if name == "ROC":
         period = int(params.get("period", 12))
-        return close.pct_change(periods=period) * 100
+        return close.pct_change(periods=period, fill_method=None) * 100
     if name == "HIGHEST":
         period = int(params.get("period", 20))
         source = close.shift(1) if bool(params.get("exclude_current", True)) else close

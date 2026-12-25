@@ -2576,7 +2576,7 @@ def performance_daily_closes(alpaca, db: Session, user_id: int) -> tuple[dict[st
         index = pd.DatetimeIndex(frame.index)
         index = index.tz_localize("UTC") if index.tz is None else index
         series = pd.Series(
-            frame["close"].astype(float).values,
+            frame["close"].astype(float).to_numpy(),
             index=[stamp.date() for stamp in index.tz_convert(ET)],
         )
         closes[symbol.upper()] = series[~series.index.duplicated(keep="last")].sort_index()

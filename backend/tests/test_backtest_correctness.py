@@ -1,5 +1,7 @@
 import json
+import warnings
 
+import numpy as np
 import pandas as pd
 import pytest
 from app.schemas import RuleDefinition
@@ -216,3 +218,27 @@ def test_benchmark_never_backfills_from_future():
     frame = bars()
     with pytest.raises(ValueError, match="未来价格"):
         build_benchmark_curve(frame.iloc[1:], 100000, list(frame.index))
+
+
+def test_calculate_metrics_emits_no_future_warning_and_handles_nan():
+    dates = pd.date_range("2025-01-01", periods=4, tz="UTC")
+    finite_curve = [
+        {"timestamp": t.isoformat(), "equity": e}
+        for t, e in zip(dates, [100.0, 110.0, 121.0, 133.1], strict=True)
+    ]
+    nan_curve = [
+        {"timestamp": t.isoformat(), "equity": e}
+        for t, e in zip(dates, [100.0, np.nan, 110.0, 121.0], strict=True)
+    ]
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        finite_metrics = calculate_metrics(finite_curve, [], 100.0, [0.0] * 4, "1Day")
+        nan_metrics = calculate_metrics(nan_curve, [], 100.0, [0.0] * 4, "1Day")
+
+    future_warnings = [w for w in caught if issubclass(w.category, FutureWarning)]
+    assert not future_warnings
+    assert finite_metrics["total_return_pct"] == pytest.approx(33.1)
+    # With fill_method=None, NaN is not forward-filled into an artificial 0.0 return;
+    # only the single valid 110 -> 121 (+10%) return remains, so volatility is 0 and sharpe is None.
+    assert nan_metrics["annual_volatility_pct"] == 0.0
+    assert nan_metrics["sharpe"] is None

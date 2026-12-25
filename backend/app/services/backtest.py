@@ -880,7 +880,7 @@ def calculate_metrics(
     if len(equity_curve) < 2:
         return {}
     equity = pd.Series([point["equity"] for point in equity_curve], dtype=float)
-    returns = equity.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
+    returns = equity.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna()
     annual_periods = periods_per_year(timeframe)
     total_return = equity.iloc[-1] / initial_cash - 1
     years = max(

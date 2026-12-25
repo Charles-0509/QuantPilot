@@ -18,8 +18,9 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
+import numpy as np
 import pandas as pd
 
 from app.schemas import RuleDefinition
@@ -32,7 +33,13 @@ from .backtest import (
     curve_sample_indices,
 )
 from .indicators import ensure_frame
-from .instruments import OPTION_MULTIPLIER, days_to_expiry, parse_option_symbol, rank_contracts
+from .instruments import (
+    OPTION_MULTIPLIER,
+    OptionSymbol,
+    days_to_expiry,
+    parse_option_symbol,
+    rank_contracts,
+)
 from .rules import evaluate_tree, required_history
 
 LISTING_CANDIDATES = 6  # contracts tried, in preference order, until one was trading at signal time
@@ -54,13 +61,35 @@ class OptionHistory(Protocol):
 
 
 @dataclass(slots=True)
+class _UnderlyingData:
+    index: pd.DatetimeIndex
+    close: np.ndarray
+    entry: np.ndarray
+    exit: np.ndarray
+    positions: np.ndarray
+
+
+@dataclass(slots=True)
+class _OptionBars:
+    index: pd.DatetimeIndex
+    dates: list[date]
+    timestamps_ns: np.ndarray | None
+    is_tz_aware: bool
+    open: np.ndarray
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
+
+
+@dataclass(slots=True)
 class OptionPosition:
     underlying: str
     symbol: str
+    parsed: OptionSymbol
     qty: int
     premium: float
     entry_time: pd.Timestamp
-    bars: pd.DataFrame
+    bars: _OptionBars
     fees: float = 0.0
 
 
@@ -71,6 +100,47 @@ def _option_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
             columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([], tz="UTC")
         )
     return ensure_frame(frame)
+
+
+def _extract_option_bars(frame: pd.DataFrame) -> _OptionBars:
+    """Extract sorted option OHLC arrays, timestamps, and ET session dates once per contract."""
+    index = frame.index
+    if isinstance(index, pd.DatetimeIndex):
+        is_tz_aware = index.tz is not None
+        ny_index = index.tz_convert("America/New_York") if is_tz_aware else index
+        dates = ny_index.date.tolist()
+        timestamps_ns = index.as_unit("ns").asi8 if len(index) > 0 else np.empty(0, dtype=np.int64)
+    else:
+        timestamps = [pd.Timestamp(ts) for ts in index]
+        is_tz_aware = bool(timestamps and timestamps[0].tzinfo is not None)
+        dates = [
+            (ts.tz_convert("America/New_York") if ts.tzinfo else ts).date() for ts in timestamps
+        ]
+        timestamps_ns = None
+    return _OptionBars(
+        index=index,
+        dates=dates,
+        timestamps_ns=timestamps_ns,
+        is_tz_aware=is_tz_aware,
+        open=frame["open"].to_numpy(dtype=np.float64, copy=False),
+        high=frame["high"].to_numpy(dtype=np.float64, copy=False),
+        low=frame["low"].to_numpy(dtype=np.float64, copy=False),
+        close=frame["close"].to_numpy(dtype=np.float64, copy=False),
+    )
+
+
+def _searchsorted_option_bars(
+    bars: _OptionBars,
+    timestamp: pd.Timestamp,
+    side: Literal["left", "right"],
+    timestamp_ns: int | None = None,
+) -> int:
+    if len(bars.open) == 0:
+        return 0
+    if bars.timestamps_ns is not None and bars.is_tz_aware == (timestamp.tzinfo is not None):
+        ts_ns = timestamp_ns if timestamp_ns is not None else timestamp.as_unit("ns").value
+        return int(np.searchsorted(bars.timestamps_ns, ts_ns, side=side))
+    return int(bars.index.searchsorted(timestamp, side=side))
 
 
 def _et_date(timestamp: pd.Timestamp) -> date:
@@ -111,25 +181,60 @@ def run_option_backtest(
     max_positions = min(definition.risk.max_positions, limits.get("max_positions", 30))
     max_symbol_pct = min(definition.risk.max_symbol_pct, limits.get("max_symbol_pct", 100))
     max_exposure_pct = limits.get("max_total_exposure_pct", 100)
+    cooldown_bars = definition.risk.cooldown_bars
     slippage = slippage_bps / 10_000
 
-    timeline = pd.DatetimeIndex([])
-    for frame in frames.values():
+    frame_list = list(frames.values())
+    timeline = frame_list[0].index
+    for frame in frame_list[1:]:
         timeline = timeline.union(frame.index)
     timeline = timeline.sort_values()
     if start is not None:
         timeline = timeline[timeline >= pd.Timestamp(start)]
     if timeline.empty:
         raise ValueError("回测区间没有K线数据")
-    if timeline[0] < OPTION_DATA_START:
+    first_ts = pd.Timestamp(timeline[0])
+    if (first_ts.tz_localize("UTC") if first_ts.tzinfo is None else first_ts) < OPTION_DATA_START:
         raise ValueError("期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后")
     final_end = pd.Timestamp(end) if end is not None else timeline[-1] + pd.Timedelta(days=1)
+
+    # Precompute timeline metadata once before the bar loop.
+    allowed_weekdays = frozenset(definition.schedule.weekdays)
+    if isinstance(timeline, pd.DatetimeIndex):
+        ny_timeline = (
+            timeline.tz_convert("America/New_York") if timeline.tz is not None else timeline
+        )
+        session_dates = ny_timeline.date.tolist()
+        weekday_allowed = [int(w) in allowed_weekdays for w in ny_timeline.weekday]
+        timestamps = timeline.tolist()
+        timeline_ns = timeline.as_unit("ns").asi8.tolist()
+    else:
+        timestamps = [pd.Timestamp(ts) for ts in timeline]
+        session_dates = [
+            (ts.tz_convert("America/New_York") if ts.tzinfo else ts).date() for ts in timestamps
+        ]
+        weekday_allowed = [d.weekday() in allowed_weekdays for d in session_dates]
+        timeline_ns = [ts.as_unit("ns").value for ts in timestamps]
+    timestamp_isos = [ts.isoformat() for ts in timestamps]
+
+    # Pre-extract NumPy arrays and align each underlying symbol's bar indices to timeline.
+    symbol_data: dict[str, _UnderlyingData] = {}
+    for symbol, frame in frames.items():
+        entry_series, exit_series = signals[symbol]
+        symbol_data[symbol] = _UnderlyingData(
+            index=frame.index,
+            close=frame["close"].to_numpy(dtype=np.float64, copy=False),
+            entry=entry_series.fillna(False).to_numpy(dtype=bool, copy=False),
+            exit=exit_series.fillna(False).to_numpy(dtype=bool, copy=False),
+            positions=frame.index.get_indexer(timeline),
+        )
+    symbol_items = list(symbol_data.items())
 
     cash = float(initial_cash)
     positions: dict[str, OptionPosition] = {}  # keyed by underlying
     pending: dict[
-        str, tuple[str, pd.Timestamp, str]
-    ] = {}  # underlying -> (action, created_at, reason)
+        str, tuple[str, pd.Timestamp, str, int, date]
+    ] = {}  # underlying -> (action, created_at, reason, signal_bar_index, signal_date)
     last_entry_index: dict[str, int] = {}
     trades: list[dict[str, Any]] = []
     skipped_entries: Counter[str] = Counter()
@@ -147,22 +252,33 @@ def run_option_backtest(
     def equity() -> float:
         return cash + mark_value()
 
-    def option_bar(position_or_bars, timestamp, *, after: bool = False, same_day: bool = True):
-        """First option bar at/after a time; entries never fill on a later session."""
+    def option_bar(
+        position_or_bars: OptionPosition | _OptionBars,
+        timestamp: pd.Timestamp,
+        *,
+        after: bool = False,
+        same_day: bool = True,
+        target_date: date | None = None,
+        timestamp_ns: int | None = None,
+    ) -> int | None:
+        """Index of first option bar at/after a time; entries never fill on a later session."""
         bars = (
             position_or_bars.bars
             if isinstance(position_or_bars, OptionPosition)
             else position_or_bars
         )
-        if bars.empty:
-            return None, None
-        index = bars.index.searchsorted(timestamp, side="right" if after else "left")
-        if index >= len(bars):
-            return None, None
-        stamp = bars.index[index]
-        if same_day and _et_date(stamp) != _et_date(timestamp):
-            return None, None
-        return stamp, bars.iloc[index]
+        if len(bars.open) == 0:
+            return None
+        index = _searchsorted_option_bars(
+            bars, timestamp, "right" if after else "left", timestamp_ns
+        )
+        if index >= len(bars.open):
+            return None
+        if same_day:
+            expected_date = target_date if target_date is not None else _et_date(timestamp)
+            if bars.dates[index] != expected_date:
+                return None
+        return index
 
     def close(underlying: str, timestamp: pd.Timestamp, price: float, reason: str) -> None:
         nonlocal cash
@@ -171,6 +287,7 @@ def run_option_backtest(
         proceeds = position.qty * OPTION_MULTIPLIER * exit_price - commission
         cash += proceeds
         cost = position.qty * OPTION_MULTIPLIER * position.premium + position.fees
+        underlying_index = symbol_data[underlying].index
         trades.append(
             {
                 "symbol": position.symbol,
@@ -189,28 +306,35 @@ def run_option_backtest(
                 "bars_held": max(
                     1,
                     int(
-                        frames[underlying].index.searchsorted(timestamp, side="right")
-                        - frames[underlying].index.searchsorted(position.entry_time, side="left")
+                        underlying_index.searchsorted(timestamp, side="right")
+                        - underlying_index.searchsorted(position.entry_time, side="left")
                     ),
                 ),
             }
         )
 
-    def open_position(underlying: str, signal_time: pd.Timestamp, timestamp: pd.Timestamp) -> None:
+    def open_position(
+        underlying: str,
+        signal_time: pd.Timestamp,
+        timestamp: pd.Timestamp,
+        current_bar_index: int,
+        current_date: date,
+        signal_bar_index: int,
+        signal_date: date,
+    ) -> None:
         nonlocal cash
         # Same as live trading: the contract is chosen from the signal bar's close.
-        frame = frames[underlying]
-        spot = float(frame.loc[signal_time, "close"]) if signal_time in frame.index else None
+        data = symbol_data[underlying]
+        spot = float(data.close[signal_bar_index]) if signal_bar_index >= 0 else None
         if not spot:
             skipped_entries["信号时点缺少标的价格"] += 1
             return
-        today = _et_date(signal_time)
         room = max(0.25, config.strike_offset_pct / 100 + 0.15)
         contracts = history.contracts(
             underlying,
             config.right,
-            today + timedelta(days=config.min_dte),
-            today + timedelta(days=config.max_dte),
+            signal_date + timedelta(days=config.min_dte),
+            signal_date + timedelta(days=config.max_dte),
             spot * (1 - room),
             spot * (1 + room),
         )
@@ -219,34 +343,40 @@ def run_option_backtest(
         # The contract list includes contracts listed after the signal (e.g. new weeklies).
         # Accept a candidate only if it already printed a bar at or before the signal time.
         chosen = None
-        for candidate in rank_contracts(contracts, spot, relaxed, today)[:LISTING_CANDIDATES]:
+        for candidate in rank_contracts(contracts, spot, relaxed, signal_date)[:LISTING_CANDIDATES]:
             symbol = str(candidate["symbol"]).upper()
             parsed = parse_option_symbol(symbol)
+            if parsed is None:
+                continue
+            exp_end = pd.Timestamp(parsed.expiration, tz="America/New_York") + pd.Timedelta(days=1)
+            if final_end.tzinfo is None:
+                exp_end = exp_end.tz_localize(None)
             bars = _option_frame(
                 history.bars(
                     symbol,
-                    pd.Timestamp(signal_time) - pd.Timedelta(days=10),
-                    min(
-                        final_end,
-                        pd.Timestamp(parsed.expiration, tz="America/New_York")
-                        + pd.Timedelta(days=1),
-                    ),
+                    signal_time - pd.Timedelta(days=10),
+                    min(final_end, exp_end),
                 )
             )
-            if not bars.empty and bars.index[0] <= pd.Timestamp(signal_time):
-                chosen = (symbol, parsed, bars)
+            if not bars.empty and bars.index[0] <= signal_time:
+                chosen = (symbol, parsed, _extract_option_bars(bars))
                 break
         if chosen is None:
             skipped_entries["信号时点无可核实的已挂牌合约"] += 1
             return
-        symbol, parsed, bars = chosen
-        stamp, bar = option_bar(bars, signal_time, after=True, same_day=False)
-        if bar is None or stamp > timestamp or _et_date(stamp) != _et_date(timestamp):
+        symbol, parsed, opt_bars = chosen
+        bar_idx = option_bar(opt_bars, signal_time, after=True, same_day=False)
+        if bar_idx is None:
             # No option print between the signal and this bar: skip rather than fill in the future.
             skipped_entries["下一个执行时点缺少有效合约行情"] += 1
             return
-        fill = float(bar["open"]) * (1 + slippage)
-        if not math.isfinite(fill) or fill <= 0 or _et_date(stamp) > parsed.expiration:
+        stamp = opt_bars.index[bar_idx]
+        if stamp > timestamp or opt_bars.dates[bar_idx] != current_date:
+            # No option print between the signal and this bar: skip rather than fill in the future.
+            skipped_entries["下一个执行时点缺少有效合约行情"] += 1
+            return
+        fill = float(opt_bars.open[bar_idx]) * (1 + slippage)
+        if not math.isfinite(fill) or fill <= 0 or opt_bars.dates[bar_idx] > parsed.expiration:
             skipped_entries["合约已到期或权利金无效"] += 1
             return
         current = equity()
@@ -275,56 +405,65 @@ def run_option_backtest(
             return
         cash -= qty * cost + commission
         positions[underlying] = OptionPosition(
-            underlying, symbol, qty, fill, stamp, bars, commission
+            underlying, symbol, parsed, qty, fill, stamp, opt_bars, commission
         )
-        marks[symbol] = float(bar["close"])
-        last_entry_index[underlying] = frames[underlying].index.get_loc(timestamp)
+        marks[symbol] = float(opt_bars.close[bar_idx])
+        last_entry_index[underlying] = current_bar_index
 
     previous_timestamp: pd.Timestamp | None = None
-    for timestamp in timeline:
-        rows = {
-            symbol: frame.loc[timestamp]
-            for symbol, frame in frames.items()
-            if timestamp in frame.index
-        }
-        for symbol, row in rows.items():
-            underlying_close[symbol] = float(row["close"])
-        today = _et_date(timestamp)
+    previous_timestamp_ns: int | None = None
+    for step_idx, timestamp in enumerate(timestamps):
+        ts_ns = timeline_ns[step_idx]
+        today = session_dates[step_idx]
+        allow_signals = weekday_allowed[step_idx]
+        for symbol, data in symbol_items:
+            bar_idx = int(data.positions[step_idx])
+            if bar_idx >= 0:
+                underlying_close[symbol] = float(data.close[bar_idx])
 
         # Pending entries/exits execute on the next option bar after their signal.
-        for underlying, (action, created_at, reason) in list(pending.items()):
-            if timestamp <= created_at or underlying not in rows:
+        for underlying, (action, created_at, reason, signal_bar_index, signal_date) in list(
+            pending.items()
+        ):
+            cur_bar_idx = int(symbol_data[underlying].positions[step_idx])
+            if timestamp <= created_at or cur_bar_idx < 0:
                 continue
             pending.pop(underlying)
             if action == "exit" and underlying in positions:
                 position = positions[underlying]
-                stamp, bar = option_bar(position, created_at, after=True, same_day=False)
-                if bar is not None and stamp <= timestamp:
-                    close(underlying, stamp, float(bar["open"]), reason)
+                opt = position.bars
+                bar_idx = option_bar(opt, created_at, after=True, same_day=False)
+                if bar_idx is not None and opt.index[bar_idx] <= timestamp:
+                    close(underlying, opt.index[bar_idx], float(opt.open[bar_idx]), reason)
                 else:
                     pending[underlying] = (
                         action,
                         created_at,
                         reason,
+                        signal_bar_index,
+                        signal_date,
                     )  # no print yet; retry next bar
             elif action == "entry" and underlying not in positions:
                 if len(positions) >= max_positions:
                     skipped_entries["已达到持仓数量上限"] += 1
                 else:
-                    open_position(underlying, created_at, timestamp)
+                    open_position(
+                        underlying,
+                        created_at,
+                        timestamp,
+                        cur_bar_idx,
+                        today,
+                        signal_bar_index,
+                        signal_date,
+                    )
 
         # Premium stop/take-profit, pre-expiry close and expiration settlement.
         for underlying, position in list(positions.items()):
-            parsed = parse_option_symbol(position.symbol)
-            seen = position.bars[position.bars.index <= timestamp]
-            if not seen.empty:
-                marks[position.symbol] = float(seen.iloc[-1]["close"])
-            window_start = (
-                max(position.entry_time, previous_timestamp)
-                if previous_timestamp is not None
-                else position.entry_time
-            )
-            day_bars = seen[seen.index > window_start]
+            parsed = position.parsed
+            opt = position.bars
+            seen_end = _searchsorted_option_bars(opt, timestamp, "right", ts_ns)
+            if seen_end > 0:
+                marks[position.symbol] = float(opt.close[seen_end - 1])
             if today > parsed.expiration:
                 spot = underlying_close.get(underlying, 0.0)
                 intrinsic = (
@@ -340,9 +479,9 @@ def run_option_backtest(
                 )
                 continue
             if days_to_expiry(parsed.expiration, today) <= config.close_dte:
-                stamp, bar = option_bar(position, timestamp)
-                if bar is not None and stamp <= timestamp:
-                    close(underlying, stamp, float(bar["open"]), "临近到期平仓")
+                bar_idx = option_bar(opt, timestamp, target_date=today, timestamp_ns=ts_ns)
+                if bar_idx is not None and opt.index[bar_idx] <= timestamp:
+                    close(underlying, opt.index[bar_idx], float(opt.open[bar_idx]), "临近到期平仓")
                 continue
             # Conservative order inside each option bar: stop before take-profit.
             stop_level = (
@@ -355,40 +494,63 @@ def run_option_backtest(
                 if config.take_profit_pct
                 else None
             )
-            for stamp, bar in day_bars.iterrows():
-                if stop_level is not None and float(bar["low"]) <= stop_level:
-                    close(underlying, stamp, min(float(bar["open"]), stop_level), "权利金止损")
-                    break
-                if take_level is not None and float(bar["high"]) >= take_level:
-                    close(underlying, stamp, max(float(bar["open"]), take_level), "权利金止盈")
-                    break
+            if stop_level is not None or take_level is not None:
+                if previous_timestamp is not None and previous_timestamp > position.entry_time:
+                    window_start = previous_timestamp
+                    window_start_ns = previous_timestamp_ns
+                else:
+                    window_start = position.entry_time
+                    window_start_ns = None
+                win_start = _searchsorted_option_bars(opt, window_start, "right", window_start_ns)
+                if win_start < seen_end:
+                    opt_open = opt.open
+                    opt_low = opt.low
+                    opt_high = opt.high
+                    for idx in range(win_start, seen_end):
+                        if stop_level is not None and float(opt_low[idx]) <= stop_level:
+                            close(
+                                underlying,
+                                opt.index[idx],
+                                min(float(opt_open[idx]), stop_level),
+                                "权利金止损",
+                            )
+                            break
+                        if take_level is not None and float(opt_high[idx]) >= take_level:
+                            close(
+                                underlying,
+                                opt.index[idx],
+                                max(float(opt_open[idx]), take_level),
+                                "权利金止盈",
+                            )
+                            break
 
         # Underlying signals after the completed bar.
-        for symbol, frame in frames.items():
-            if symbol not in rows or symbol in pending:
-                continue
-            bar_index = frame.index.get_loc(timestamp)
-            if bar_index + 1 < required_bars or today.weekday() not in definition.schedule.weekdays:
-                continue
-            entry_signal, exit_signal = signals[symbol]
-            if symbol in positions:
-                if bool(exit_signal.loc[timestamp]):
-                    pending[symbol] = ("exit", timestamp, "规则离场")
-                continue
-            cooldown_ok = (
-                bar_index - last_entry_index.get(symbol, -10_000) >= definition.risk.cooldown_bars
-            )
-            if cooldown_ok and bool(entry_signal.loc[timestamp]):
-                pending[symbol] = ("entry", timestamp, "")
+        if allow_signals:
+            for symbol, data in symbol_items:
+                if symbol in pending:
+                    continue
+                bar_index = int(data.positions[step_idx])
+                if bar_index < 0 or bar_index + 1 < required_bars:
+                    continue
+                if symbol in positions:
+                    if data.exit[bar_index]:
+                        pending[symbol] = ("exit", timestamp, "规则离场", bar_index, today)
+                    continue
+                if (
+                    bar_index - last_entry_index.get(symbol, -10_000) >= cooldown_bars
+                    and data.entry[bar_index]
+                ):
+                    pending[symbol] = ("entry", timestamp, "", bar_index, today)
 
         previous_timestamp = timestamp
+        previous_timestamp_ns = ts_ns
         value = equity()
-        equity_points.append({"timestamp": timestamp.isoformat(), "equity": round(value, 2)})
+        equity_points.append({"timestamp": timestamp_isos[step_idx], "equity": round(value, 2)})
         exposure_points.append(max(0.0, mark_value() / value) if value else 0)
         if progress is not None and len(equity_points) % 500 == 0:
-            progress(f"{len(equity_points)}/{len(timeline)}")
+            progress(f"{len(equity_points)}/{len(timestamps)}")
 
-    final = timeline[-1]
+    final = timestamps[-1]
     for underlying in list(positions):
         position = positions[underlying]
         close(underlying, final, marks.get(position.symbol, position.premium), "回测结束")
@@ -400,9 +562,7 @@ def run_option_backtest(
     if skipped_entries:
         metrics["skipped_option_entries"] = dict(skipped_entries)
     benchmark_curve = (
-        build_benchmark_curve(
-            benchmark, initial_cash, [pd.Timestamp(p["timestamp"]) for p in equity_points]
-        )
+        build_benchmark_curve(benchmark, initial_cash, timestamps)
         if benchmark is not None and not benchmark.empty
         else []
     )

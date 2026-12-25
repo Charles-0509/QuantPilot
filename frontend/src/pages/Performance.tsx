@@ -3,6 +3,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api, formatTime, money } from '../api'
 import EquityChart from '../components/EquityChart'
+import TableToolbar from '../components/TableToolbar'
 import {
   Badge,
   Button,
@@ -16,6 +17,7 @@ import type {
   StrategyPerformanceDetail,
   StrategyPerformanceSummary,
 } from '../types'
+import { downloadCsv } from '../utils/csv'
 
 const TRADE_PAGE_SIZE = 25
 const OCC = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/
@@ -259,6 +261,14 @@ function StrategyDetail({
   pageSize: number
   onPageChange: (nextPage: number) => void
 }) {
+  const [tradeSearch, setTradeSearch] = useState('')
+  const [outcomeFilter, setOutcomeFilter] = useState<'all' | 'win' | 'loss'>(
+    'all',
+  )
+  const [sortBy, setSortBy] = useState<
+    'exit_time' | 'entry_time' | 'pnl' | 'pnl_pct' | 'holding_minutes' | 'qty'
+  >('exit_time')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const equitySeries = useMemo(
     () =>
       (row.mtm_curve ?? []).map((point) => ({
@@ -267,6 +277,62 @@ function StrategyDetail({
       })),
     [row.mtm_curve],
   )
+  const filteredTrades = useMemo(() => {
+    const q = tradeSearch.trim().toLowerCase()
+    const list = row.trade_list.filter((trade) => {
+      if (outcomeFilter === 'win' && trade.pnl <= 0) return false
+      if (outcomeFilter === 'loss' && trade.pnl >= 0) return false
+      if (q) {
+        const hay =
+          `${trade.symbol} ${trade.exit_label} ${trade.exit_reason} ${trade.entry_reason}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    const factor = sortDir === 'asc' ? 1 : -1
+    return [...list].sort((a, b) => {
+      if (sortBy === 'exit_time') {
+        return a.exit_time.localeCompare(b.exit_time) * factor
+      }
+      if (sortBy === 'entry_time') {
+        return a.entry_time.localeCompare(b.entry_time) * factor
+      }
+      return (Number(a[sortBy] ?? 0) - Number(b[sortBy] ?? 0)) * factor
+    })
+  }, [outcomeFilter, row.trade_list, sortBy, sortDir, tradeSearch])
+  const exportTradesCsv = () => {
+    downloadCsv(
+      `performance-trades-${row.strategy_id}.csv`,
+      [
+        '代码',
+        '方向',
+        '入场时间',
+        '入场价',
+        '离场时间',
+        '离场价',
+        '数量',
+        '盈亏',
+        '盈亏%',
+        '持仓(分钟)',
+        '离场方式',
+        '入场理由',
+      ],
+      filteredTrades.map((trade) => [
+        trade.symbol,
+        trade.side === 'short' ? '做空' : '做多',
+        formatTime(trade.entry_time),
+        trade.entry_price,
+        formatTime(trade.exit_time),
+        trade.exit_price,
+        trade.qty,
+        trade.pnl,
+        trade.pnl_pct.toFixed(2),
+        trade.holding_minutes,
+        `${trade.exit_label}${trade.exit_reason ? `：${trade.exit_reason}` : ''}`,
+        trade.entry_reason || '',
+      ]),
+    )
+  }
   const totalTrades = row.total_trades ?? row.trade_list.length
   const totalPages = Math.max(
     1,
@@ -398,61 +464,123 @@ function StrategyDetail({
         )}
         {row.trade_list.length ? (
           <>
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>代码</th>
-                    <th>入场</th>
-                    <th>离场</th>
-                    <th>数量</th>
-                    <th>盈亏</th>
-                    <th>持仓</th>
-                    <th>离场方式</th>
-                    <th>入场理由</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {row.trade_list.map((trade) => (
-                    <tr key={`${trade.exit_order_id}-${trade.entry_time}`}>
-                      <td className="symbol-cell">
-                        {trade.symbol}
-                        {trade.side === 'short' && (
-                          <div className="field-hint">做空</div>
-                        )}
-                      </td>
-                      <td>
-                        {formatTime(trade.entry_time)}
-                        <div className="field-hint">
-                          {money(trade.entry_price)}
-                        </div>
-                      </td>
-                      <td>
-                        {formatTime(trade.exit_time)}
-                        <div className="field-hint">
-                          {money(trade.exit_price)}
-                        </div>
-                      </td>
-                      <td>
-                        {trade.qty} {unit(trade.symbol)}
-                      </td>
-                      <td className={pnlClass(trade.pnl)}>
-                        {money(trade.pnl)}
-                        <div className="field-hint">
-                          {trade.pnl_pct.toFixed(2)}%
-                        </div>
-                      </td>
-                      <td>{minutes(trade.holding_minutes)}</td>
-                      <td>
-                        {trade.exit_label}
-                        {trade.exit_reason ? `：${trade.exit_reason}` : ''}
-                      </td>
-                      <td>{trade.entry_reason || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div style={{ padding: '12px 22px 0' }}>
+              <TableToolbar
+                searchValue={tradeSearch}
+                onSearchChange={setTradeSearch}
+                searchPlaceholder="搜索代码、离场方式或入场理由"
+                searchAriaLabel="搜索绩效交易"
+                filters={[
+                  {
+                    id: 'outcome',
+                    label: '按盈亏筛选',
+                    value: outcomeFilter,
+                    onChange: (value) =>
+                      setOutcomeFilter(value as 'all' | 'win' | 'loss'),
+                    options: [
+                      { value: 'all', label: '全部交易' },
+                      { value: 'win', label: '仅盈利' },
+                      { value: 'loss', label: '仅亏损' },
+                    ],
+                  },
+                ]}
+                sort={{
+                  label: '绩效交易排序',
+                  value: sortBy,
+                  direction: sortDir,
+                  onChange: (value) =>
+                    setSortBy(
+                      value as
+                        | 'exit_time'
+                        | 'entry_time'
+                        | 'pnl'
+                        | 'pnl_pct'
+                        | 'holding_minutes'
+                        | 'qty',
+                    ),
+                  onToggleDirection: () =>
+                    setSortDir((dir) => (dir === 'asc' ? 'desc' : 'asc')),
+                  options: [
+                    { value: 'exit_time', label: '按离场时间' },
+                    { value: 'entry_time', label: '按入场时间' },
+                    { value: 'pnl', label: '按盈亏金额' },
+                    { value: 'pnl_pct', label: '按盈亏比例' },
+                    { value: 'holding_minutes', label: '按持仓时长' },
+                    { value: 'qty', label: '按数量' },
+                  ],
+                }}
+                onExportCsv={exportTradesCsv}
+                exportDisabled={filteredTrades.length === 0}
+                summary={`显示 ${filteredTrades.length} / ${row.trade_list.length} 笔`}
+              />
             </div>
+            {filteredTrades.length ? (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>代码</th>
+                      <th>入场</th>
+                      <th>离场</th>
+                      <th>数量</th>
+                      <th>盈亏</th>
+                      <th>持仓</th>
+                      <th>离场方式</th>
+                      <th>入场理由</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredTrades.map((trade) => (
+                      <tr key={`${trade.exit_order_id}-${trade.entry_time}`}>
+                        <td className="symbol-cell">
+                          <Link
+                            className="symbol-link"
+                            to={`/market?symbol=${encodeURIComponent(trade.symbol)}`}
+                          >
+                            {trade.symbol}
+                          </Link>
+                          {trade.side === 'short' && (
+                            <div className="field-hint">做空</div>
+                          )}
+                        </td>
+                        <td>
+                          {formatTime(trade.entry_time)}
+                          <div className="field-hint">
+                            {money(trade.entry_price)}
+                          </div>
+                        </td>
+                        <td>
+                          {formatTime(trade.exit_time)}
+                          <div className="field-hint">
+                            {money(trade.exit_price)}
+                          </div>
+                        </td>
+                        <td>
+                          {trade.qty} {unit(trade.symbol)}
+                        </td>
+                        <td className={pnlClass(trade.pnl)}>
+                          {money(trade.pnl)}
+                          <div className="field-hint">
+                            {trade.pnl_pct.toFixed(2)}%
+                          </div>
+                        </td>
+                        <td>{minutes(trade.holding_minutes)}</td>
+                        <td>
+                          {trade.exit_label}
+                          {trade.exit_reason ? `：${trade.exit_reason}` : ''}
+                        </td>
+                        <td>{trade.entry_reason || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty
+                title="没有符合筛选条件的交易"
+                detail="请调整代码搜索或盈亏筛选条件。"
+              />
+            )}
             {totalPages > 1 && (
               <div className="table-pagination">
                 <Button

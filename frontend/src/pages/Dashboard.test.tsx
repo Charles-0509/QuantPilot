@@ -529,4 +529,133 @@ describe('Dashboard live event stream badge', () => {
       '/performance?strategy=strat-2',
     )
   })
+
+  it('filters event timeline by severity and category and links portfolio symbols and strategies', async () => {
+    api.mockResolvedValue({
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
+      account: null,
+      positions: [],
+      orders: [],
+      clock: { is_open: true },
+      portfolio: {
+        as_of: '2026-11-12T14:45:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: true,
+        account: {
+          equity: 100000,
+          last_equity: 100000,
+          cash: 80000,
+          buying_power: 160000,
+          market_value: 20000,
+          day_change: 0,
+          day_change_pct: 0,
+          exposure_pct: 20,
+          trading_blocked: false,
+        },
+        positions: [
+          {
+            symbol: 'NVDA',
+            qty: 10,
+            side: 'long',
+            avg_entry_price: 120,
+            current_price: 130,
+            market_value: 1300,
+            unrealized_pl: 100,
+            unrealized_plpc: 0.083,
+            price_status: 'fresh',
+            owners: [
+              {
+                strategy_id: 'strat-pos',
+                strategy_name: '持仓策略',
+                qty: 10,
+              },
+            ],
+          },
+        ],
+        orders: [
+          {
+            id: 'ord-open-1',
+            symbol: 'TSLA',
+            side: 'buy',
+            type: 'limit',
+            status: 'new',
+            qty: 5,
+            filled_qty: 0,
+            limit_price: 250,
+            stop_price: null,
+            strategy_id: 'strat-ord',
+            strategy_name: '委托策略',
+          },
+        ],
+      },
+      engine: {
+        status: 'running',
+        operational_status: 'active',
+        accepting_new_orders: true,
+        reason: 'ok',
+        last_heartbeat: null,
+      },
+      events: [
+        {
+          id: 1,
+          level: 'error',
+          category: 'risk',
+          message: '触发风控熔断',
+          created_at: '2026-11-12T14:45:00Z',
+        },
+        {
+          id: 2,
+          level: 'warning',
+          category: 'broker',
+          message: '行情延迟警告',
+          created_at: '2026-11-12T14:44:00Z',
+        },
+        {
+          id: 3,
+          level: 'info',
+          category: 'engine',
+          message: '引擎周期扫描完成',
+          created_at: '2026-11-12T14:43:00Z',
+        },
+      ],
+      fills: [],
+      signals: [],
+    })
+
+    const { fireEvent } = await import('@testing-library/react')
+    renderPage()
+
+    expect(await screen.findByRole('link', { name: 'NVDA' })).toHaveAttribute(
+      'href',
+      '/market?symbol=NVDA',
+    )
+    expect(screen.getByRole('link', { name: '持仓策略' })).toHaveAttribute(
+      'href',
+      '/strategies/strat-pos',
+    )
+    expect(screen.getByRole('link', { name: 'TSLA' })).toHaveAttribute(
+      'href',
+      '/market?symbol=TSLA',
+    )
+    expect(screen.getByRole('link', { name: '委托策略' })).toHaveAttribute(
+      'href',
+      '/strategies/strat-ord',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '错误' }))
+    expect(screen.getByText('触发风控熔断')).toBeInTheDocument()
+    expect(screen.queryByText('行情延迟警告')).not.toBeInTheDocument()
+    expect(screen.queryByText('引擎周期扫描完成')).not.toBeInTheDocument()
+  })
 })

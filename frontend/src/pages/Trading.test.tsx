@@ -210,4 +210,71 @@ describe('Trading operational status', () => {
     const emptyLink = await screen.findByRole('link', { name: '前往策略库' })
     expect(emptyLink).toHaveAttribute('href', '/strategies')
   })
+
+  it('shows clickable strategy and symbol links in signals table and filters signals', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          operational_status: 'active',
+          reason: 'ok',
+        })
+      if (path === '/api/strategies')
+        return Promise.resolve([
+          {
+            id: 'strat-1',
+            name: '动量策略',
+            enabled: true,
+            is_template: false,
+            definition: { symbols: ['AAPL'], timeframe: '15Min' },
+          },
+        ])
+      if (path.startsWith('/api/signals'))
+        return Promise.resolve([
+          {
+            id: 'sig-1',
+            strategy_id: 'strat-1',
+            symbol: 'AAPL',
+            action: 'buy',
+            price: 210,
+            status: 'filled',
+            filled_qty: 10,
+            reason: '金叉突破',
+            created_at: '2026-07-15T10:00:00Z',
+          },
+          {
+            id: 'sig-2',
+            strategy_id: 'strat-other',
+            symbol: 'MSFT',
+            action: 'sell',
+            price: 420,
+            status: 'rejected',
+            filled_qty: 0,
+            reason: '风控拦截',
+            created_at: '2026-07-15T09:00:00Z',
+          },
+        ])
+      return Promise.resolve([])
+    })
+
+    renderPage('/trading')
+    const symbolLink = await screen.findByRole('link', { name: 'AAPL' })
+    expect(symbolLink).toHaveAttribute('href', '/market?symbol=AAPL')
+    const stratLinks = screen.getAllByRole('link', { name: '动量策略' })
+    expect(
+      stratLinks.some(
+        (el) => el.getAttribute('href') === '/strategies/strat-1',
+      ),
+    ).toBe(true)
+
+    fireEvent.change(screen.getByLabelText('搜索信号记录'), {
+      target: { value: 'MSFT' },
+    })
+    expect(screen.queryByRole('link', { name: 'AAPL' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'MSFT' })).toHaveAttribute(
+      'href',
+      '/market?symbol=MSFT',
+    )
+    expect(screen.getByRole('button', { name: /导出 CSV/ })).toBeEnabled()
+  })
 })

@@ -1,11 +1,22 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Lock, Microscope, Play, RefreshCw, Sparkles } from 'lucide-react'
+import {
+  CheckCircle2,
+  Copy,
+  Lock,
+  Microscope,
+  Play,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react'
 import { api, formatTime, money, number } from '../api'
 import type { ResearchStudy, Strategy } from '../types'
 import { shanghaiDateOffset } from '../time'
-import { Badge, Button, Card, Empty, ErrorPanel, Field } from './UI'
+import { Badge, Button, Callout, Card, Empty, ErrorPanel, Field } from './UI'
 import ConfirmDialog from './ConfirmDialog'
+
+const STUDY_PAGE_SIZE = 6
 
 const STATUS: Record<
   ResearchStudy['status'],
@@ -42,9 +53,18 @@ export default function ResearchPanel({
   const [trainEnd, setTrainEnd] = useState(shanghaiDateOffset(-365))
   const [oosEnd, setOosEnd] = useState(shanghaiDateOffset(-1))
   const [activeId, setActiveId] = useState('')
+  const [studyStrategyFilter, setStudyStrategyFilter] = useState('all')
+  const [studyStatusFilter, setStudyStatusFilter] = useState('all')
+  const [studyPage, setStudyPage] = useState(0)
+  const [appliedStrategy, setAppliedStrategy] = useState<{
+    id: string
+    name: string
+    cloned: boolean
+  } | null>(null)
   const [confirmAction, setConfirmAction] = useState<
     | { kind: 'evaluate' }
     | { kind: 'freeze'; trialId: string; label: string }
+    | { kind: 'apply_frozen' }
     | null
   >(null)
   const [dialogError, setDialogError] = useState('')
@@ -121,6 +141,59 @@ export default function ResearchPanel({
       }),
     onSuccess: refresh,
   })
+  const applyFrozen = useMutation({
+    mutationFn: async () => {
+      if (!data) {
+        throw new Error('请先选择一项已评估的研究')
+      }
+      const frozenDefinition =
+        data.frozen_definition ??
+        (
+          await api<ResearchStudy>(
+            `/api/research/studies/${data.id}?include_frozen=1`,
+          )
+        ).frozen_definition
+      if (!frozenDefinition) {
+        throw new Error('该研究缺少可应用的冻结参数定义')
+      }
+      const target = strategies.find((item) => item.id === data.strategy_id)
+      if (!target) {
+        throw new Error('原策略已不存在，无法应用冻结参数')
+      }
+      if (target.is_template) {
+        const cloned = await api<Strategy>(
+          `/api/strategies/${target.id}/clone`,
+          { method: 'POST' },
+        )
+        const updated = await api<Strategy>(`/api/strategies/${cloned.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({
+            definition: {
+              ...frozenDefinition,
+              name: cloned.name,
+            },
+          }),
+        })
+        return { strategy: updated, cloned: true }
+      }
+      const updated = await api<Strategy>(`/api/strategies/${target.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          definition: {
+            ...frozenDefinition,
+            name: target.name,
+          },
+        }),
+      })
+      return { strategy: updated, cloned: false }
+    },
+    onSuccess: ({ strategy: updated, cloned }) => {
+      client.invalidateQueries({ queryKey: ['strategies'] })
+      client.invalidateQueries({ queryKey: ['strategy', updated.id] })
+      setAppliedStrategy({ id: updated.id, name: updated.name, cloned })
+      onSelectStrategy?.(updated.id)
+    },
+  })
   const data = study.data
   const error =
     create.error ||
@@ -129,7 +202,41 @@ export default function ResearchPanel({
     evaluate.error ||
     list.error ||
     study.error
-  const names = new Map(strategies.map((item) => [item.id, item.name]))
+  const names = useMemo(
+    () => new Map(strategies.map((item) => [item.id, item.name])),
+    [strategies],
+  )
+  const allStudies = useMemo(() => list.data ?? [], [list.data])
+  const studyStrategyOptions = useMemo(() => {
+    const ids = Array.from(new Set(allStudies.map((item) => item.strategy_id)))
+    return ids.map((id) => ({ id, name: names.get(id) || id }))
+  }, [allStudies, names])
+  const filteredStudies = useMemo(
+    () =>
+      allStudies.filter((item) => {
+        if (
+          studyStrategyFilter !== 'all' &&
+          item.strategy_id !== studyStrategyFilter
+        )
+          return false
+        if (studyStatusFilter !== 'all' && item.status !== studyStatusFilter)
+          return false
+        return true
+      }),
+    [allStudies, studyStatusFilter, studyStrategyFilter],
+  )
+  const studyPageCount = Math.max(
+    1,
+    Math.ceil(filteredStudies.length / STUDY_PAGE_SIZE),
+  )
+  const safeStudyPage = Math.min(studyPage, studyPageCount - 1)
+  const visibleStudies = filteredStudies.slice(
+    safeStudyPage * STUDY_PAGE_SIZE,
+    (safeStudyPage + 1) * STUDY_PAGE_SIZE,
+  )
+  const dataTargetStrategy = data
+    ? strategies.find((item) => item.id === data.strategy_id)
+    : undefined
 
   const activeStrategy = usable.find((item) => item.id === strategyId)
 
@@ -217,34 +324,109 @@ export default function ResearchPanel({
         </div>
         {error && <ErrorPanel message={(error as Error).message} />}
       </div>
-      {list.data?.length ? (
-        <div
-          className="backtest-history-list"
-          style={{ padding: '0 16px 12px' }}
-        >
-          {list.data.slice(0, 6).map((item) => (
-            <button
-              type="button"
-              key={item.id}
-              className={`backtest-history-item ${item.id === activeId ? 'active' : ''}`}
-              onClick={() => setActiveId(item.id)}
+      {allStudies.length ? (
+        <div style={{ padding: '0 16px 12px' }}>
+          <div className="research-list-toolbar">
+            <select
+              aria-label="按策略筛选研究"
+              className="table-toolbar-select"
+              value={studyStrategyFilter}
+              onChange={(event) => {
+                setStudyStrategyFilter(event.target.value)
+                setStudyPage(0)
+              }}
             >
-              <span>
-                <Badge tone={STATUS[item.status].tone}>
-                  {STATUS[item.status].label}
-                </Badge>
-              </span>
-              <span>
-                <strong>{names.get(item.strategy_id) || '策略'}</strong>
-                <small>
-                  训练 {item.train_start.slice(0, 10)} →{' '}
-                  {item.train_end.slice(0, 10)} · 样本外至{' '}
-                  {item.oos_end.slice(0, 10)} · {item.trial_count} 次试验
-                </small>
-              </span>
-              <span />
-            </button>
-          ))}
+              <option value="all">全部策略</option>
+              {studyStrategyOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="按状态筛选研究"
+              className="table-toolbar-select"
+              value={studyStatusFilter}
+              onChange={(event) => {
+                setStudyStatusFilter(event.target.value)
+                setStudyPage(0)
+              }}
+            >
+              <option value="all">全部状态</option>
+              <option value="evaluated">已完成样本外评估</option>
+              <option value="frozen">参数已冻结</option>
+              <option value="exploring">训练期探索中</option>
+              <option value="failed">失败</option>
+            </select>
+            <span className="table-toolbar-summary">
+              共 {filteredStudies.length} 项研究
+            </span>
+          </div>
+          {visibleStudies.length ? (
+            <>
+              <div className="backtest-history-list" style={{ padding: 0 }}>
+                {visibleStudies.map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={`backtest-history-item research-study-item ${item.id === effectiveActiveId ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveId(item.id)
+                      setAppliedStrategy(null)
+                    }}
+                  >
+                    <span>
+                      <Badge tone={STATUS[item.status].tone}>
+                        {STATUS[item.status].label}
+                      </Badge>
+                    </span>
+                    <span>
+                      <strong>{names.get(item.strategy_id) || '策略'}</strong>
+                      <small>
+                        训练 {item.train_start.slice(0, 10)} →{' '}
+                        {item.train_end.slice(0, 10)} · 样本外至{' '}
+                        {item.oos_end.slice(0, 10)} · {item.trial_count} 次试验
+                      </small>
+                    </span>
+                    <span />
+                  </button>
+                ))}
+              </div>
+              {studyPageCount > 1 && (
+                <div className="table-pagination">
+                  <Button
+                    variant="ghost"
+                    disabled={safeStudyPage === 0}
+                    onClick={() =>
+                      setStudyPage((page) => Math.max(0, page - 1))
+                    }
+                  >
+                    上一页
+                  </Button>
+                  <span>
+                    第 {safeStudyPage + 1} / {studyPageCount} 页 · 共{' '}
+                    {filteredStudies.length} 项
+                  </span>
+                  <Button
+                    variant="ghost"
+                    disabled={safeStudyPage + 1 >= studyPageCount}
+                    onClick={() =>
+                      setStudyPage((page) =>
+                        Math.min(studyPageCount - 1, page + 1),
+                      )
+                    }
+                  >
+                    下一页
+                  </Button>
+                </div>
+              )}
+            </>
+          ) : (
+            <Empty
+              title="没有符合筛选条件的研究"
+              detail="请调整策略或状态筛选。"
+            />
+          )}
         </div>
       ) : (
         <Empty
@@ -294,6 +476,26 @@ export default function ResearchPanel({
                 运行样本外检验（仅一次）
               </Button>
             )}
+            {data.status === 'evaluated' &&
+              (data.frozen_trial_id || data.frozen_definition) && (
+                <Button
+                  variant="primary"
+                  disabled={applyFrozen.isPending || !dataTargetStrategy}
+                  onClick={() => {
+                    setDialogError('')
+                    setConfirmAction({ kind: 'apply_frozen' })
+                  }}
+                >
+                  {dataTargetStrategy?.is_template ? (
+                    <Copy size={14} />
+                  ) : (
+                    <CheckCircle2 size={14} />
+                  )}
+                  {dataTargetStrategy?.is_template
+                    ? '复制模板并应用冻结参数'
+                    : '应用冻结参数'}
+                </Button>
+              )}
             {data.status === 'evaluated' && data.parameters.dataset_sha256 ? (
               <a
                 className="field-hint"
@@ -303,6 +505,19 @@ export default function ResearchPanel({
               </a>
             ) : null}
           </div>
+          {appliedStrategy && (
+            <Callout variant="success">
+              {appliedStrategy.cloned
+                ? `已从模板复制并应用冻结参数到新策略「${appliedStrategy.name}」。`
+                : `已将冻结参数应用到策略「${appliedStrategy.name}」。`}{' '}
+              <Link
+                className="strategy-inline-link"
+                to={`/strategies/${appliedStrategy.id}`}
+              >
+                打开策略编辑器 →
+              </Link>
+            </Callout>
+          )}
           {data.stability && data.stability.neighbors > 0 && (
             <div
               className={
@@ -398,7 +613,11 @@ export default function ResearchPanel({
       <ConfirmDialog
         open={Boolean(confirmAction)}
         onClose={() => {
-          if (!evaluate.isPending && !freeze.isPending) {
+          if (
+            !evaluate.isPending &&
+            !freeze.isPending &&
+            !applyFrozen.isPending
+          ) {
             setConfirmAction(null)
             setDialogError('')
           }
@@ -414,12 +633,20 @@ export default function ResearchPanel({
                   (err as Error).message || '样本外检验提交失败，请稍后重试',
                 ),
             })
-          } else {
+          } else if (confirmAction.kind === 'freeze') {
             freeze.mutate(confirmAction.trialId, {
               onSuccess: () => setConfirmAction(null),
               onError: (err) =>
                 setDialogError(
                   (err as Error).message || '参数冻结失败，请稍后重试',
+                ),
+            })
+          } else {
+            applyFrozen.mutate(undefined, {
+              onSuccess: () => setConfirmAction(null),
+              onError: (err) =>
+                setDialogError(
+                  (err as Error).message || '应用冻结参数失败，请稍后重试',
                 ),
             })
           }
@@ -429,22 +656,56 @@ export default function ResearchPanel({
         title={
           confirmAction?.kind === 'evaluate'
             ? '确认运行样本外检验'
-            : '确认冻结训练期参数'
+            : confirmAction?.kind === 'apply_frozen'
+              ? dataTargetStrategy?.is_template
+                ? '内置模板不可直接修改 · 复制并应用参数'
+                : '确认应用冻结研究参数'
+              : '确认冻结训练期参数'
         }
         description={
           confirmAction?.kind === 'evaluate'
             ? '样本外区间只能评估一次，运行后将无法再调整或探索训练期参数。确认立即运行吗？'
-            : `冻结“${confirmAction?.kind === 'freeze' ? confirmAction.label : ''}”后将不能再在训练期新增试验，下一步只能执行一次性样本外检验。确认冻结这组参数吗？`
+            : confirmAction?.kind === 'apply_frozen'
+              ? dataTargetStrategy?.is_template
+                ? `策略「${dataTargetStrategy.name}」为内置模板，系统拒绝直接覆盖模板。确认后将先复制一份新的自定义策略，再把本次研究的冻结参数写入该副本。`
+                : `确认将本次样本外评估通过的冻结参数写入策略「${dataTargetStrategy?.name || '目标策略'}」？系统将创建新版本并保留历史版本记录。`
+              : `冻结“${confirmAction?.kind === 'freeze' ? confirmAction.label : ''}”后将不能再在训练期新增试验，下一步只能执行一次性样本外检验。确认冻结这组参数吗？`
+        }
+        scopeItems={
+          confirmAction?.kind === 'apply_frozen' && dataTargetStrategy
+            ? [
+                {
+                  label: '目标策略',
+                  value: `${dataTargetStrategy.name}${dataTargetStrategy.is_template ? '（内置模板）' : ''}`,
+                },
+                {
+                  label: '执行方式',
+                  value: dataTargetStrategy.is_template
+                    ? '先复制模板，再写入冻结参数'
+                    : `覆盖更新至 v${dataTargetStrategy.version + 1}`,
+                },
+              ]
+            : undefined
         }
         confirmLabel={
           confirmAction?.kind === 'evaluate'
             ? '确认运行样本外检验'
-            : '确认冻结参数'
+            : confirmAction?.kind === 'apply_frozen'
+              ? dataTargetStrategy?.is_template
+                ? '复制模板并应用参数'
+                : '确认应用冻结参数'
+              : '确认冻结参数'
         }
         pendingLabel={
-          confirmAction?.kind === 'evaluate' ? '正在提交评估...' : '正在冻结...'
+          confirmAction?.kind === 'evaluate'
+            ? '正在提交评估...'
+            : confirmAction?.kind === 'apply_frozen'
+              ? '正在应用参数...'
+              : '正在冻结...'
         }
-        pending={evaluate.isPending || freeze.isPending}
+        pending={
+          evaluate.isPending || freeze.isPending || applyFrozen.isPending
+        }
         error={dialogError}
       />
     </Card>

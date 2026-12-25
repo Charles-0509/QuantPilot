@@ -318,4 +318,83 @@ describe('strategy performance', () => {
       '/api/ai/strategy-draft',
     ])
   })
+
+  it('filters trades by symbol/outcome and links ticker symbols to market page', async () => {
+    const summary = {
+      ...baseSummary,
+      strategy_id: 's1',
+      name: '多标的策略',
+      realized_pnl: 150,
+      total_pnl: 150,
+      trades: 2,
+      win_rate: 50,
+    }
+    const detail = {
+      ...baseDetail,
+      ...summary,
+      exit_breakdown: {},
+      diagnosis: ['表现稳定'],
+      total_trades: 2,
+      page: 1,
+      page_size: 25,
+      total_pages: 1,
+      trade_list: [
+        {
+          symbol: 'AAPL',
+          qty: 10,
+          entry_time: '2026-07-01T10:00:00Z',
+          entry_price: 200,
+          entry_reason: '突破买入',
+          exit_time: '2026-07-02T10:00:00Z',
+          exit_price: 220,
+          exit_kind: 'take_profit',
+          exit_label: '止盈',
+          exit_reason: '',
+          pnl: 200,
+          pnl_pct: 10,
+          holding_minutes: 1440,
+          exit_order_id: 'o1',
+        },
+        {
+          symbol: 'NVDA',
+          qty: 5,
+          entry_time: '2026-07-03T10:00:00Z',
+          entry_price: 120,
+          entry_reason: '回踩买入',
+          exit_time: '2026-07-04T10:00:00Z',
+          exit_price: 110,
+          exit_kind: 'stop_loss',
+          exit_label: '止损',
+          exit_reason: '',
+          pnl: -50,
+          pnl_pct: -8.33,
+          holding_minutes: 1440,
+          exit_order_id: 'o2',
+        },
+      ],
+    }
+    api.mockImplementation((path: string) => {
+      if (path === '/api/performance/strategies')
+        return Promise.resolve({
+          as_of: 'now',
+          prices_status: 'ok',
+          strategies: [summary],
+        })
+      return Promise.resolve(detail)
+    })
+
+    show(<Performance />)
+    const aaplLink = await screen.findByRole('link', { name: 'AAPL' })
+    expect(aaplLink).toHaveAttribute('href', '/market?symbol=AAPL')
+
+    fireEvent.change(screen.getByLabelText('按盈亏筛选'), {
+      target: { value: 'loss' },
+    })
+    expect(screen.queryByRole('link', { name: 'AAPL' })).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'NVDA' })).toHaveAttribute(
+      'href',
+      '/market?symbol=NVDA',
+    )
+    expect(screen.getByRole('button', { name: /导出 CSV/ })).toBeEnabled()
+  })
 })

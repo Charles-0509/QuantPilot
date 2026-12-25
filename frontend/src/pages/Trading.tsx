@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -38,6 +38,8 @@ import {
 import ConfirmDialog from '../components/ConfirmDialog'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
+import TableToolbar from '../components/TableToolbar'
+import { downloadCsv } from '../utils/csv'
 
 export default function Trading() {
   const [searchParams] = useSearchParams()
@@ -54,6 +56,7 @@ export default function Trading() {
   })
   type SignalRow = {
     id: string
+    strategy_id?: string | null
     created_at: string
     symbol: string
     action: string
@@ -69,6 +72,13 @@ export default function Trading() {
     queryFn: () => api<SignalRow[]>('/api/signals?limit=80'),
     refetchInterval: 8000,
   })
+  const [signalSearch, setSignalSearch] = useState('')
+  const [signalStatusFilter, setSignalStatusFilter] = useState('all')
+  const [signalStrategyFilter, setSignalStrategyFilter] = useState('all')
+  const [signalSortBy, setSignalSortBy] = useState<
+    'created_at' | 'price' | 'filled_qty'
+  >('created_at')
+  const [signalSortDir, setSignalSortDir] = useState<'asc' | 'desc'>('desc')
   const portfolio = useQuery({
     queryKey: ['portfolio'],
     queryFn: () => api<PortfolioSnapshot>('/api/portfolio'),
@@ -143,6 +153,111 @@ export default function Trading() {
       client.invalidateQueries({ queryKey: ['portfolio'] })
     },
   })
+
+  const strategyNames = useMemo(
+    () => new Map((strategies.data || []).map((item) => [item.id, item.name])),
+    [strategies.data],
+  )
+  const signalRows = useMemo(() => signals.data ?? [], [signals.data])
+  const signalStatusOptions = useMemo(() => {
+    const statuses = Array.from(
+      new Set(
+        signalRows
+          .map((item) => (item.execution_status || item.status || '').trim())
+          .filter(Boolean),
+      ),
+    )
+    return [
+      { value: 'all', label: '全部状态' },
+      ...statuses.map((status) => ({
+        value: status,
+        label: `状态: ${signalStatusLabel(status)}`,
+      })),
+    ]
+  }, [signalRows])
+  const signalStrategyOptions = useMemo(() => {
+    const ids = Array.from(
+      new Set(signalRows.map((item) => item.strategy_id).filter(Boolean)),
+    ) as string[]
+    return [
+      { value: 'all', label: '全部策略' },
+      ...ids.map((id) => ({
+        value: id,
+        label: strategyNames.get(id) || id,
+      })),
+    ]
+  }, [signalRows, strategyNames])
+  const filteredSignals = useMemo(() => {
+    const q = signalSearch.trim().toLowerCase()
+    const list = signalRows.filter((signal) => {
+      const effectiveStatus = signal.execution_status || signal.status
+      if (
+        signalStatusFilter !== 'all' &&
+        effectiveStatus !== signalStatusFilter
+      ) {
+        return false
+      }
+      if (
+        signalStrategyFilter !== 'all' &&
+        signal.strategy_id !== signalStrategyFilter
+      ) {
+        return false
+      }
+      if (q) {
+        const strategyLabel = signal.strategy_id
+          ? strategyNames.get(signal.strategy_id) || signal.strategy_id
+          : ''
+        const hay =
+          `${signal.symbol} ${strategyLabel} ${signal.execution_error || signal.reason || ''}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+    const factor = signalSortDir === 'asc' ? 1 : -1
+    return [...list].sort((a, b) => {
+      if (signalSortBy === 'created_at') {
+        return (a.created_at || '').localeCompare(b.created_at || '') * factor
+      }
+      return (
+        (Number(a[signalSortBy] ?? 0) - Number(b[signalSortBy] ?? 0)) * factor
+      )
+    })
+  }, [
+    signalRows,
+    signalSearch,
+    signalSortBy,
+    signalSortDir,
+    signalStatusFilter,
+    signalStrategyFilter,
+    strategyNames,
+  ])
+  const exportSignalsCsv = () => {
+    downloadCsv(
+      'trading-signals.csv',
+      [
+        '时间',
+        '代码',
+        '策略',
+        '动作',
+        '信号价',
+        '执行状态',
+        '已成交数量',
+        '原因',
+      ],
+      filteredSignals.map((signal) => [
+        formatTime(signal.created_at),
+        signal.symbol,
+        signal.strategy_id
+          ? strategyNames.get(signal.strategy_id) || signal.strategy_id
+          : '',
+        actionLabel(signal.action),
+        signal.price,
+        signalStatusLabel(signal.execution_status || signal.status),
+        signal.filled_qty ?? '',
+        signal.execution_error || signal.reason || '',
+      ]),
+    )
+  }
 
   if (engine.isLoading) return <Loading label="正在读取交易引擎" />
   if (engine.error) {
@@ -426,42 +541,115 @@ export default function Trading() {
             />
           </div>
         ) : signals.data?.length ? (
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>时间</th>
-                  <th>代码</th>
-                  <th>动作</th>
-                  <th>信号价</th>
-                  <th>执行状态</th>
-                  <th>已成交数量</th>
-                  <th>原因</th>
-                </tr>
-              </thead>
-              <tbody>
-                {signals.data.map((signal) => (
-                  <tr key={signal.id}>
-                    <td>{formatTime(signal.created_at)}</td>
-                    <td className="symbol-cell">{signal.symbol}</td>
-                    <td>
-                      <Badge tone={actionTone(signal.action)}>
-                        {actionLabel(signal.action)}
-                      </Badge>
-                    </td>
-                    <td>{money(signal.price)}</td>
-                    <td>
-                      {signalStatusLabel(
-                        signal.execution_status || signal.status,
-                      )}
-                    </td>
-                    <td>{signal.filled_qty ?? '—'}</td>
-                    <td>{signal.execution_error || signal.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div style={{ padding: '12px 22px 0' }}>
+              <TableToolbar
+                searchValue={signalSearch}
+                onSearchChange={setSignalSearch}
+                searchPlaceholder="搜索代码、策略或原因"
+                searchAriaLabel="搜索信号记录"
+                filters={[
+                  {
+                    id: 'signal-status',
+                    label: '按执行状态筛选',
+                    value: signalStatusFilter,
+                    onChange: setSignalStatusFilter,
+                    options: signalStatusOptions,
+                  },
+                  {
+                    id: 'signal-strategy',
+                    label: '按策略筛选',
+                    value: signalStrategyFilter,
+                    onChange: setSignalStrategyFilter,
+                    options: signalStrategyOptions,
+                  },
+                ]}
+                sort={{
+                  label: '信号排序',
+                  value: signalSortBy,
+                  direction: signalSortDir,
+                  onChange: (value) =>
+                    setSignalSortBy(
+                      value as 'created_at' | 'price' | 'filled_qty',
+                    ),
+                  onToggleDirection: () =>
+                    setSignalSortDir((dir) => (dir === 'asc' ? 'desc' : 'asc')),
+                  options: [
+                    { value: 'created_at', label: '按时间排序' },
+                    { value: 'price', label: '按信号价排序' },
+                    { value: 'filled_qty', label: '按成交数量排序' },
+                  ],
+                }}
+                onExportCsv={exportSignalsCsv}
+                exportDisabled={filteredSignals.length === 0}
+                summary={`显示 ${filteredSignals.length} / ${signals.data.length} 条`}
+              />
+            </div>
+            {filteredSignals.length ? (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>代码</th>
+                      <th>策略</th>
+                      <th>动作</th>
+                      <th>信号价</th>
+                      <th>执行状态</th>
+                      <th>已成交数量</th>
+                      <th>原因</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSignals.map((signal) => (
+                      <tr key={signal.id}>
+                        <td>{formatTime(signal.created_at)}</td>
+                        <td className="symbol-cell">
+                          <Link
+                            className="symbol-link"
+                            to={`/market?symbol=${encodeURIComponent(signal.symbol)}`}
+                          >
+                            {signal.symbol}
+                          </Link>
+                        </td>
+                        <td>
+                          {signal.strategy_id ? (
+                            <Link
+                              className="strategy-inline-link"
+                              to={`/strategies/${signal.strategy_id}`}
+                            >
+                              {strategyNames.get(signal.strategy_id) ||
+                                signal.strategy_id}
+                            </Link>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td>
+                          <Badge tone={actionTone(signal.action)}>
+                            {actionLabel(signal.action)}
+                          </Badge>
+                        </td>
+                        <td>{money(signal.price)}</td>
+                        <td>
+                          {signalStatusLabel(
+                            signal.execution_status || signal.status,
+                          )}
+                        </td>
+                        <td>{signal.filled_qty ?? '—'}</td>
+                        <td>{signal.execution_error || signal.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <Empty
+                title="没有符合筛选条件的信号"
+                detail="请调整代码搜索、状态或策略筛选条件。"
+              />
+            )}
+          </>
         ) : (
           <Empty title="尚无信号记录" />
         )}
@@ -588,7 +776,14 @@ function EvaluationHealthCard({ health }: { health?: EvaluationHealth }) {
                       {row.strategy_name}
                     </Link>
                   </td>
-                  <td className="symbol-cell">{row.symbol}</td>
+                  <td className="symbol-cell">
+                    <Link
+                      className="symbol-link"
+                      to={`/market?symbol=${encodeURIComponent(row.symbol)}`}
+                    >
+                      {row.symbol}
+                    </Link>
+                  </td>
                   <td>{timeframeLabel(row.timeframe)}</td>
                   <td>{formatTime(row.bar_timestamp)}</td>
                   <td>

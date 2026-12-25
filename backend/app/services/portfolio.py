@@ -273,6 +273,7 @@ def build_portfolio(
                 .split(".")[-1]
                 .lower(),
                 "status": status,
+                "strategy_id": strategy_id,
                 "strategy_name": names.get(strategy_id) if strategy_id else None,
             }
         )

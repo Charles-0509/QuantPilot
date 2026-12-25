@@ -119,4 +119,60 @@ describe('Market unconfigured broker prompt', () => {
       screen.queryByText('连接券商账户后即可查看实时行情与 K 线'),
     ).not.toBeInTheDocument()
   })
+
+  it('hydrates symbol from ?symbol= query param and shows inline validation error for invalid ticker', async () => {
+    const { fireEvent } = await import('@testing-library/react')
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '正常',
+        })
+      }
+      if (path === '/api/watchlist/groups') {
+        return Promise.resolve([
+          { id: 1, name: '自选', position: 0, symbols: ['SPY', 'NVDA'] },
+        ])
+      }
+      if (path.startsWith('/api/market/watch-quotes')) {
+        return Promise.resolve({ as_of: '2026-12-22T02:00:00Z', quotes: [] })
+      }
+      if (path.startsWith('/api/market/bars')) {
+        return Promise.resolve({
+          symbol: 'NVDA',
+          timeframe: '15Min',
+          bars: [],
+        })
+      }
+      if (path.startsWith('/api/market/detail')) {
+        return Promise.resolve({
+          symbol: 'NVDA',
+          price: 130,
+          change_pct: 2.1,
+        })
+      }
+      return Promise.resolve(null)
+    })
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <MemoryRouter initialEntries={['/market?symbol=nvda']}>
+        <QueryClientProvider client={client}>
+          <Market />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('NVDA')).toBeInTheDocument()
+    const input = screen.getByLabelText('查看股票')
+    fireEvent.change(input, { target: { value: '!!!INVALID!!!' } })
+    fireEvent.submit(input.closest('form')!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('格式无效')
+  })
 })

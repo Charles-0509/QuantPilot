@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import {
@@ -38,14 +39,53 @@ import ExecutionIncidents from '../components/ExecutionIncidents'
 import { ProtectionPanel } from '../components/RiskActions'
 import { useWsStatus } from '../components/shellContext'
 
+const EVENT_SEVERITIES = [
+  { id: 'all', label: '全部级别' },
+  { id: 'error', label: '错误' },
+  { id: 'warning', label: '警告' },
+  { id: 'info', label: '信息' },
+] as const
+
+type EventSeverityFilter = (typeof EVENT_SEVERITIES)[number]['id']
+
 export default function Dashboard() {
   const wsStatus = useWsStatus()
+  const [severityFilter, setSeverityFilter] =
+    useState<EventSeverityFilter>('all')
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
     retry: false,
     refetchInterval: 10000,
   })
+  const rawEvents = useMemo(
+    () => query.data?.events ?? [],
+    [query.data?.events],
+  )
+  const eventCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          rawEvents
+            .map((item) => item.category?.trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      ),
+    [rawEvents],
+  )
+  const filteredEvents = useMemo(
+    () =>
+      rawEvents.filter((event) => {
+        const level = (event.level || '').toLowerCase()
+        const category = (event.category || '').toLowerCase()
+        if (severityFilter !== 'all' && level !== severityFilter) return false
+        if (categoryFilter !== 'all' && category !== categoryFilter)
+          return false
+        return true
+      }),
+    [categoryFilter, rawEvents, severityFilter],
+  )
   if (query.isLoading) return <Loading label="正在同步券商账户" />
   if (query.error)
     return <ErrorPanel message={(query.error as Error).message} />
@@ -245,7 +285,12 @@ export default function Dashboard() {
                           )}
                         </td>
                         <td className="symbol-cell">
-                          {fill.symbol}
+                          <Link
+                            className="symbol-link"
+                            to={`/market?symbol=${encodeURIComponent(fill.symbol)}`}
+                          >
+                            {fill.symbol}
+                          </Link>
                           {fill.order_id && (
                             <div className="field-hint" title={fill.order_id}>
                               #{fill.order_id.slice(0, 8)}
@@ -338,7 +383,14 @@ export default function Dashboard() {
                     {data.signals.map((signal, index) => (
                       <tr key={`${signal.created_at}-${index}`}>
                         <td>{formatTime(signal.created_at)}</td>
-                        <td className="symbol-cell">{signal.symbol}</td>
+                        <td className="symbol-cell">
+                          <Link
+                            className="symbol-link"
+                            to={`/market?symbol=${encodeURIComponent(signal.symbol)}`}
+                          >
+                            {signal.symbol}
+                          </Link>
+                        </td>
                         <td>
                           {signal.strategy_id ? (
                             <>
@@ -401,24 +453,91 @@ export default function Dashboard() {
             )}
           </div>
           {data.events.length ? (
-            <div className="timeline">
-              {data.events.map((event, index) => (
+            <>
+              <div className="event-filter-bar">
                 <div
-                  className="timeline-item"
-                  key={`${event.created_at}-${index}`}
+                  className="filter-chip-group"
+                  role="group"
+                  aria-label="按事件级别筛选"
                 >
-                  <div className={`timeline-node ${event.level}`} />
-                  <div className="timeline-content">
-                    <strong>{event.message}</strong>
-                    <p>
-                      {eventCategoryLabel(event.category)} ·{' '}
-                      {formatTime(event.created_at)}
-                      {event.id && ` · #${event.id}`}
-                    </p>
-                  </div>
+                  {EVENT_SEVERITIES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`filter-chip ${severityFilter === item.id ? 'active' : ''}`}
+                      aria-pressed={severityFilter === item.id}
+                      onClick={() => setSeverityFilter(item.id)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-              ))}
-            </div>
+                {eventCategories.length > 0 && (
+                  <div
+                    className="filter-chip-group"
+                    role="group"
+                    aria-label="按事件类别筛选"
+                  >
+                    <button
+                      type="button"
+                      className={`filter-chip ${categoryFilter === 'all' ? 'active' : ''}`}
+                      aria-pressed={categoryFilter === 'all'}
+                      onClick={() => setCategoryFilter('all')}
+                    >
+                      全部类别
+                    </button>
+                    {eventCategories.map((category) => (
+                      <button
+                        key={category}
+                        type="button"
+                        className={`filter-chip ${categoryFilter === category ? 'active' : ''}`}
+                        aria-pressed={categoryFilter === category}
+                        onClick={() => setCategoryFilter(category)}
+                      >
+                        {eventCategoryLabel(category)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {filteredEvents.length ? (
+                <div className="timeline">
+                  {filteredEvents.map((event, index) => (
+                    <div
+                      className="timeline-item"
+                      key={`${event.created_at}-${index}`}
+                    >
+                      <div className={`timeline-node ${event.level}`} />
+                      <div className="timeline-content">
+                        <strong>{event.message}</strong>
+                        <p>
+                          {eventCategoryLabel(event.category)} ·{' '}
+                          {formatTime(event.created_at)}
+                          {event.id && ` · #${event.id}`}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <Empty
+                  title="没有符合筛选条件的事件"
+                  detail="切换级别或类别筛选即可查看其他系统日志。"
+                  action={
+                    <button
+                      type="button"
+                      className="button button-ghost"
+                      onClick={() => {
+                        setSeverityFilter('all')
+                        setCategoryFilter('all')
+                      }}
+                    >
+                      重置筛选
+                    </button>
+                  }
+                />
+              )}
+            </>
           ) : (
             <Empty
               title="事件流等待中"

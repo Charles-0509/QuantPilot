@@ -474,4 +474,206 @@ describe('Backtests', () => {
       await screen.findByRole('button', { name: /停止模拟交易/ }),
     ).toBeInTheDocument()
   })
+
+  it('paginates, filters, and compares two completed backtest runs side by side', async () => {
+    const strategies = [
+      {
+        id: 'strat-a',
+        name: '趋势突破 A',
+        enabled: false,
+        is_template: false,
+        definition: {
+          name: '趋势突破 A',
+          description: '',
+          symbols: ['SPY'],
+          timeframe: '1Day',
+          entry: [],
+          exit: [],
+          position_size_pct: 20,
+          stop_loss_pct: 5,
+          take_profit_pct: 10,
+          max_positions: 2,
+          short_enabled: false,
+        },
+      },
+      {
+        id: 'strat-b',
+        name: '均值回归 B',
+        enabled: false,
+        is_template: false,
+        definition: {
+          name: '均值回归 B',
+          description: '',
+          symbols: ['QQQ'],
+          timeframe: '1Day',
+          entry: [],
+          exit: [],
+          position_size_pct: 20,
+          stop_loss_pct: 5,
+          take_profit_pct: 10,
+          max_positions: 2,
+          short_enabled: false,
+        },
+      },
+    ]
+
+    const runs = Array.from({ length: 14 }, (_, idx) => ({
+      id: `run-${idx + 1}`,
+      strategy_id: idx % 2 === 0 ? 'strat-a' : 'strat-b',
+      status: idx === 13 ? 'failed' : 'completed',
+      parameters: { symbols: [idx % 2 === 0 ? 'SPY' : 'QQQ'] },
+      metrics: {
+        total_return_pct: 20 - idx,
+        max_drawdown_pct: -4 - idx * 0.5,
+        sharpe: 1.9 - idx * 0.05,
+        win_rate_pct: 60,
+        trades: 12,
+      },
+      equity_curve: [
+        { time: '2026-01-01', equity: 100000 },
+        { time: '2026-06-01', equity: 100000 * (1 + (20 - idx) / 100) },
+      ],
+      benchmark_curve: [],
+      trades: [],
+      error: idx === 13 ? '数据不足' : null,
+      created_at: `2026-07-${String(20 - idx).padStart(2, '0')}T00:00:00Z`,
+      completed_at: `2026-07-${String(20 - idx).padStart(2, '0')}T00:01:00Z`,
+    }))
+
+    api.mockImplementation((path: string) => {
+      if (path === '/api/strategies') return Promise.resolve(strategies)
+      if (path === '/api/backtests') return Promise.resolve(runs)
+      const detailMatch = path.match(/^\/api\/backtests\/(run-\d+)$/)
+      if (detailMatch) {
+        const found = runs.find((item) => item.id === detailMatch[1])
+        return Promise.resolve(found || runs[0])
+      }
+      if (path === '/api/research/studies') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+
+    renderPage('/backtests?tab=history')
+    expect(
+      await screen.findByText('第 1 / 2 页 · 共 14 条'),
+    ).toBeInTheDocument()
+
+    // Navigate to page 2 and verify run 14 is visible (beyond old 12-item slice)
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(
+      await screen.findByText('第 2 / 2 页 · 共 14 条'),
+    ).toBeInTheDocument()
+    expect(screen.getAllByText('失败').length).toBeGreaterThanOrEqual(2)
+
+    // Filter back to completed and search QQQ
+    fireEvent.change(screen.getByLabelText('按回测状态筛选'), {
+      target: { value: 'completed' },
+    })
+    fireEvent.change(screen.getByLabelText('搜索回测历史'), {
+      target: { value: 'QQQ' },
+    })
+    expect(screen.getByText('第 1 / 1 页 · 共 6 条')).toBeInTheDocument()
+
+    // Clear search and select two completed runs to compare side by side
+    fireEvent.change(screen.getByLabelText('搜索回测历史'), {
+      target: { value: '' },
+    })
+    const checkboxes = screen.getAllByRole('checkbox')
+    fireEvent.click(checkboxes[0])
+    fireEvent.click(checkboxes[1])
+    expect(await screen.findByText('收益差 (A - B)')).toBeInTheDocument()
+  })
+
+  it('offers template clone and confirms syncing override symbols on the handoff card', async () => {
+    const templateStrategy = {
+      id: 'tpl-1',
+      name: '内置均线模板',
+      enabled: false,
+      is_template: true,
+      definition: {
+        name: '内置均线模板',
+        description: '',
+        symbols: ['SPY'],
+        timeframe: '1Day',
+        entry: [],
+        exit: [],
+        position_size_pct: 20,
+        stop_loss_pct: 5,
+        take_profit_pct: 10,
+        max_positions: 2,
+        short_enabled: false,
+      },
+    }
+    const customStrategy = {
+      id: 'custom-1',
+      name: '自定义动量',
+      enabled: false,
+      is_template: false,
+      definition: {
+        ...templateStrategy.definition,
+        name: '自定义动量',
+        symbols: ['SPY'],
+      },
+    }
+    const runOverride = {
+      id: 'run-override',
+      strategy_id: 'custom-1',
+      status: 'completed',
+      parameters: { symbols: ['NVDA', 'AAPL'], benchmark: 'SPY' },
+      metrics: {
+        total_return_pct: 15,
+        max_drawdown_pct: -4,
+        sharpe: 1.5,
+        win_rate_pct: 60,
+      },
+      equity_curve: [],
+      benchmark_curve: [],
+      trades: [],
+      error: null,
+      created_at: '2026-07-11T00:00:00Z',
+      completed_at: '2026-07-11T00:01:00Z',
+    }
+    const runTemplate = {
+      ...runOverride,
+      id: 'run-tpl',
+      strategy_id: 'tpl-1',
+      parameters: { symbols: ['SPY'], benchmark: 'SPY' },
+    }
+
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/strategies')
+        return Promise.resolve([templateStrategy, customStrategy])
+      if (path === '/api/backtests')
+        return Promise.resolve([runOverride, runTemplate])
+      if (path === '/api/backtests/run-override')
+        return Promise.resolve(runOverride)
+      if (path === '/api/backtests/run-tpl') return Promise.resolve(runTemplate)
+      if (path === '/api/strategies/custom-1' && init?.method === 'PUT')
+        return Promise.resolve(customStrategy)
+      if (path === '/api/strategies/custom-1/enable' && init?.method === 'POST')
+        return Promise.resolve({ ...customStrategy, enabled: true })
+      if (path === '/api/strategies/tpl-1/clone' && init?.method === 'POST')
+        return Promise.resolve({
+          ...templateStrategy,
+          id: 'cloned-1',
+          is_template: false,
+        })
+      if (path === '/api/research/studies') return Promise.resolve([])
+      return Promise.resolve([])
+    })
+
+    renderPage('/backtests')
+    expect(
+      await screen.findByText(/覆盖标的与策略股票池不一致/),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '同步覆盖标的到策略' }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: '确认同步股票池' }),
+    )
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/strategies/custom-1',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    )
+  })
 })

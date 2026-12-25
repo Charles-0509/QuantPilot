@@ -5226,6 +5226,116 @@ class TradingEngine:
         pending_signal_ids = await _run_db(_ensure_intents)
         await self._resume_pending_trailing_intents(pending_signal_ids)
 
+    @staticmethod
+    def _preflight_entry_revalidation(
+        strategy, payload, account, positions, clock, *, require_option: bool = False
+    ):
+        if account is None or positions is None or clock is None:
+            return "wait", "缺少最新账户风险快照，订单意图继续等待", False, {}
+        if not bool(clock.get("is_open")):
+            return "wait", "当前不在美股常规交易时段", False, {}
+        try:
+            definition = RuleDefinition.model_validate(strategy.definition)
+        except Exception:
+            return "reject", "策略定义已失效", False, {}
+        if require_option and not definition.is_option:
+            return "reject", "策略已不再交易期权，旧期权意图已取消", False, {}
+        intent_strategy_version = payload.get("strategy_version")
+        if intent_strategy_version is not None and int(intent_strategy_version) != strategy.version:
+            return "reject", "策略版本已变化，旧入场意图已安全取消", False, {}
+        return definition
+
+    async def _revalidate_entry_bar_freshness(
+        self,
+        signal,
+        definition,
+        payload,
+        reference_bars,
+        lookup_symbol: str,
+        missing_bar_reason: str,
+        now: datetime | None = None,
+    ):
+        bar_ts = signal.bar_timestamp
+        bar_ts = bar_ts.replace(tzinfo=UTC) if bar_ts.tzinfo is None else bar_ts.astimezone(UTC)
+        checked_at = datetime.now(UTC) if now is None else now
+
+        def _load_stale_data_seconds(db) -> int | None:
+            settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+            return None if settings is None or state is None else settings.stale_data_seconds
+
+        stale_data_seconds = await _run_db(_load_stale_data_seconds)
+        if stale_data_seconds is None:
+            return None, ("reject", "风险设置或引擎状态不存在", False, {})
+        timeframe = str(payload.get("timeframe") or definition.timeframe)
+        max_age = max(stale_data_seconds, TIMEFRAME_SECONDS[timeframe] * 3)
+        latest_reference = (reference_bars or {}).get((timeframe, lookup_symbol.upper()))
+        if latest_reference is None:
+            return None, ("wait", missing_bar_reason, False, {})
+        latest_bar_ts, _, latest_frame = latest_reference
+        if latest_bar_ts.tzinfo is None:
+            latest_bar_ts = latest_bar_ts.replace(tzinfo=UTC)
+        if not self._entry_intent_is_fresh(
+            bar_ts,
+            latest_bar_ts.astimezone(UTC),
+            timeframe,
+            checked_at,
+            max_age,
+            self._frame_session_close(latest_frame, bar_ts),
+        ):
+            return None, ("reject", "入场信号对应K线或交易时段已过期", False, {})
+        return (stale_data_seconds, max_age, latest_frame), None
+
+    async def _revalidate_entry_risk(
+        self,
+        signal,
+        definition,
+        payload,
+        open_orders,
+        account,
+        positions,
+        asset,
+        clock,
+        desired_notional: float,
+        quote_timestamp: datetime,
+        max_age: int,
+        reference_price: float,
+    ):
+        own_client_id = str(payload.get("client_order_id") or "")
+        risk_open_orders = [
+            order
+            for order in open_orders
+            if str(order.get("client_order_id") or "") != own_client_id
+            and str(order.get("id") or "") != f"pending:{signal.id}"
+        ]
+
+        def _check_entry_risk(db):
+            settings = db.scalar(select(RiskSettings).where(RiskSettings.user_id == self.user_id))
+            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
+            decision = self.risk.check_entry(
+                managed_cash_qty=self._managed_cash_qty(db, settings, positions),
+                symbol=signal.symbol,
+                desired_notional=desired_notional,
+                account=account,
+                positions=positions,
+                asset=asset,
+                clock=clock,
+                # The rule signal remains tied to its completed bar for audit;
+                # execution freshness is proven by the timestamped live quote.
+                bar_timestamp=quote_timestamp,
+                max_data_age_seconds=max_age,
+                settings=settings,
+                state=state,
+                strategy_max_symbol_pct=definition.risk.max_symbol_pct,
+                strategy_max_positions=definition.risk.max_positions,
+                open_orders=risk_open_orders,
+                reference_price=reference_price,
+            )
+            db.commit()
+            return decision, self._risk_settings_snapshot(settings)
+
+        return await _run_db(_check_entry_risk)
+
     async def _revalidate_pending_entry(
         self,
         signal: Signal,
@@ -5237,58 +5347,22 @@ class TradingEngine:
         clock: dict[str, Any] | None,
         reference_bars: dict[tuple[str, str], tuple[datetime, float, pd.DataFrame]] | None,
     ) -> tuple[str, str, bool, dict[str, Any]]:
-        if account is None or positions is None or clock is None:
-            return "wait", "缺少最新账户风险快照，订单意图继续等待", False, {}
-        if not bool(clock.get("is_open")):
-            return "wait", "当前不在美股常规交易时段", False, {}
-        try:
-            definition = RuleDefinition.model_validate(strategy.definition)
-        except Exception:
-            return "reject", "策略定义已失效", False, {}
-        intent_strategy_version = payload.get("strategy_version")
-        if intent_strategy_version is not None and int(intent_strategy_version) != strategy.version:
-            return "reject", "策略版本已变化，旧入场意图已安全取消", False, {}
-
-        bar_timestamp = signal.bar_timestamp
-        if bar_timestamp.tzinfo is None:
-            bar_timestamp = bar_timestamp.replace(tzinfo=UTC)
-        else:
-            bar_timestamp = bar_timestamp.astimezone(UTC)
-        now = datetime.now(UTC)
-
-        def _load_stale_seconds(db) -> int | None:
-            risk_settings = db.scalar(
-                select(RiskSettings).where(RiskSettings.user_id == self.user_id)
-            )
-            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-            if risk_settings is None or state is None:
-                return None
-            return risk_settings.stale_data_seconds
-
-        stale_data_seconds = await _run_db(_load_stale_seconds)
-        if stale_data_seconds is None:
-            return "reject", "风险设置或引擎状态不存在", False, {}
-        timeframe = str(payload.get("timeframe") or definition.timeframe)
-        max_age = max(
-            stale_data_seconds,
-            TIMEFRAME_SECONDS[timeframe] * 3,
+        definition = self._preflight_entry_revalidation(
+            strategy, payload, account, positions, clock
         )
-        latest_reference = (reference_bars or {}).get((timeframe, signal.symbol.upper()))
-        if latest_reference is None:
-            return "wait", "缺少最新已完成K线，无法确认信号有效期", False, {}
-        latest_bar_timestamp = latest_reference[0]
-        latest_frame = latest_reference[2]
-        if latest_bar_timestamp.tzinfo is None:
-            latest_bar_timestamp = latest_bar_timestamp.replace(tzinfo=UTC)
-        if not self._entry_intent_is_fresh(
-            bar_timestamp,
-            latest_bar_timestamp.astimezone(UTC),
-            timeframe,
-            now,
-            max_age,
-            self._frame_session_close(latest_frame, bar_timestamp),
-        ):
-            return "reject", "入场信号对应K线或交易时段已过期", False, {}
+        if isinstance(definition, tuple):
+            return definition
+        freshness, err = await self._revalidate_entry_bar_freshness(
+            signal,
+            definition,
+            payload,
+            reference_bars,
+            signal.symbol.upper(),
+            "缺少最新已完成K线，无法确认信号有效期",
+        )
+        if err is not None:
+            return err
+        stale_data_seconds, max_age, latest_frame = freshness
 
         try:
             quotes = await asyncio.to_thread(self.alpaca.get_latest_quotes, [signal.symbol])
@@ -5396,42 +5470,20 @@ class TradingEngine:
         )
         if validation_reason:
             return "reject", validation_reason, False, {}
-        own_client_id = str(payload.get("client_order_id") or "")
-        risk_open_orders = [
-            order
-            for order in open_orders
-            if str(order.get("client_order_id") or "") != own_client_id
-            and str(order.get("id") or "") != f"pending:{signal.id}"
-        ]
-
-        def _revalidate_risk(db):
-            risk_settings = db.scalar(
-                select(RiskSettings).where(RiskSettings.user_id == self.user_id)
-            )
-            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-            decision = self.risk.check_entry(
-                managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
-                symbol=signal.symbol,
-                desired_notional=desired_notional,
-                account=account,
-                positions=positions,
-                asset=asset,
-                clock=clock,
-                # The rule signal remains tied to its completed bar for audit;
-                # execution freshness is proven by the timestamped live quote.
-                bar_timestamp=quote_timestamp,
-                max_data_age_seconds=max_age,
-                settings=risk_settings,
-                state=state,
-                strategy_max_symbol_pct=definition.risk.max_symbol_pct,
-                strategy_max_positions=definition.risk.max_positions,
-                open_orders=risk_open_orders,
-                reference_price=reference_price,
-            )
-            db.commit()
-            return decision, self._risk_settings_snapshot(risk_settings)
-
-        decision, risk_snapshot = await _run_db(_revalidate_risk)
+        decision, risk_snapshot = await self._revalidate_entry_risk(
+            signal,
+            definition,
+            payload,
+            open_orders,
+            account,
+            positions,
+            asset,
+            clock,
+            desired_notional,
+            quote_timestamp,
+            max_age,
+            reference_price,
+        )
         return (
             "allow" if decision.allowed else "reject",
             decision.reason,
@@ -5608,21 +5660,11 @@ class TradingEngine:
         reference_bars: dict[tuple[str, str], tuple[datetime, float, pd.DataFrame]] | None,
     ) -> tuple[str, str, bool, dict[str, Any]]:
         """Option counterpart of _revalidate_pending_entry: fresh signal, live quote, budget and risk."""
-        if account is None or positions is None or clock is None:
-            return "wait", "缺少最新账户风险快照，订单意图继续等待", False, {}
-        if not bool(clock.get("is_open")):
-            return "wait", "当前不在美股常规交易时段", False, {}
-        try:
-            definition = RuleDefinition.model_validate(strategy.definition)
-        except Exception:
-            return "reject", "策略定义已失效", False, {}
-        if not definition.is_option:
-            return "reject", "策略已不再交易期权，旧期权意图已取消", False, {}
-        if (
-            payload.get("strategy_version") is not None
-            and int(payload["strategy_version"]) != strategy.version
-        ):
-            return "reject", "策略版本已变化，旧入场意图已安全取消", False, {}
+        definition = self._preflight_entry_revalidation(
+            strategy, payload, account, positions, clock, require_option=True
+        )
+        if isinstance(definition, tuple):
+            return definition
         unsupported = self._supports(definition)
         if unsupported:
             return "reject", unsupported, False, {}
@@ -5635,44 +5677,18 @@ class TradingEngine:
         now = datetime.now(UTC)
         if days_to_expiry(parsed.expiration, now.astimezone(ET)) <= option_config.close_dte:
             return "reject", "合约已临近到期，不再开仓", False, {}
-        bar_timestamp = signal.bar_timestamp
-        bar_timestamp = (
-            bar_timestamp.replace(tzinfo=UTC)
-            if bar_timestamp.tzinfo is None
-            else bar_timestamp.astimezone(UTC)
-        )
-
-        def _load_option_stale_seconds(db) -> int | None:
-            risk_settings = db.scalar(
-                select(RiskSettings).where(RiskSettings.user_id == self.user_id)
-            )
-            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-            if risk_settings is None or state is None:
-                return None
-            return risk_settings.stale_data_seconds
-
-        stale_data_seconds = await _run_db(_load_option_stale_seconds)
-        if stale_data_seconds is None:
-            return "reject", "风险设置或引擎状态不存在", False, {}
-        timeframe = str(payload.get("timeframe") or definition.timeframe)
-        max_age = max(stale_data_seconds, TIMEFRAME_SECONDS[timeframe] * 3)
-        latest_reference = (reference_bars or {}).get(
-            (timeframe, str(payload.get("underlying") or parsed.root).upper())
-        )
-        if latest_reference is None:
-            return "wait", "缺少标的最新已完成K线，无法确认信号有效期", False, {}
-        latest_bar_timestamp = latest_reference[0]
-        if latest_bar_timestamp.tzinfo is None:
-            latest_bar_timestamp = latest_bar_timestamp.replace(tzinfo=UTC)
-        if not self._entry_intent_is_fresh(
-            bar_timestamp,
-            latest_bar_timestamp.astimezone(UTC),
-            timeframe,
+        freshness, err = await self._revalidate_entry_bar_freshness(
+            signal,
+            definition,
+            payload,
+            reference_bars,
+            str(payload.get("underlying") or parsed.root).upper(),
+            "缺少标的最新已完成K线，无法确认信号有效期",
             now,
-            max_age,
-            self._frame_session_close(latest_reference[2], bar_timestamp),
-        ):
-            return "reject", "入场信号对应K线或交易时段已过期", False, {}
+        )
+        if err is not None:
+            return err
+        stale_data_seconds, max_age, _latest_frame = freshness
         try:
             quotes = await asyncio.to_thread(self.alpaca.get_option_quotes, [signal.symbol])
         except Exception:
@@ -5728,40 +5744,20 @@ class TradingEngine:
             "status": contract.get("status", "inactive"),
             "fractionable": False,
         }
-        own_client_id = str(payload.get("client_order_id") or "")
-        risk_open_orders = [
-            order
-            for order in open_orders
-            if str(order.get("client_order_id") or "") != own_client_id
-            and str(order.get("id") or "") != f"pending:{signal.id}"
-        ]
-
-        def _revalidate_option_risk(db):
-            risk_settings = db.scalar(
-                select(RiskSettings).where(RiskSettings.user_id == self.user_id)
-            )
-            state = db.scalar(select(EngineState).where(EngineState.user_id == self.user_id))
-            decision = self.risk.check_entry(
-                managed_cash_qty=self._managed_cash_qty(db, risk_settings, positions),
-                symbol=signal.symbol,
-                desired_notional=desired_notional,
-                account=account,
-                positions=positions,
-                asset=asset,
-                clock=clock,
-                bar_timestamp=quote_time,
-                max_data_age_seconds=max_age,
-                settings=risk_settings,
-                state=state,
-                strategy_max_symbol_pct=definition.risk.max_symbol_pct,
-                strategy_max_positions=definition.risk.max_positions,
-                open_orders=risk_open_orders,
-                reference_price=premium * 100,
-            )
-            db.commit()
-            return decision, self._risk_settings_snapshot(risk_settings)
-
-        decision, risk_snapshot = await _run_db(_revalidate_option_risk)
+        decision, risk_snapshot = await self._revalidate_entry_risk(
+            signal,
+            definition,
+            payload,
+            open_orders,
+            account,
+            positions,
+            asset,
+            clock,
+            desired_notional,
+            quote_time,
+            max_age,
+            premium * 100,
+        )
         return (
             "allow" if decision.allowed else "reject",
             decision.reason,

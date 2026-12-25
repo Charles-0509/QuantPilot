@@ -259,94 +259,73 @@ def serialize_model(value: Any) -> Any:
 
 
 def _patch_alpaca_streams() -> None:
-    if getattr(StockDataStream, "_quantpilot_patched", False):
-        return
-
-    async def safe_data_run_forever(self):
-        self._loop = asyncio.get_running_loop()
-        while not any(
-            v for k, v in self._handlers.items() if k not in ("cancelErrors", "corrections")
-        ):
-            if not self._stop_stream_queue.empty():
-                self._stop_stream_queue.get(timeout=1)
-                return
-            await asyncio.sleep(0.1)
-        self._should_run = True
-        self._running = False
-        consecutive_failures = 0
-        while self._should_run:
-            try:
-                if not self._running:
-                    await self._start_ws()
-                    await self._send_subscribe_msg()
-                    self._running = True
-                    consecutive_failures = 0
-                await self._consume()
-            except websockets.WebSocketException:
-                await self.close()
-                self._running = False
-                consecutive_failures += 1
-                delay = min(60.0, 1.5 ** min(consecutive_failures, 8))
-                await asyncio.sleep(delay)
-            except ValueError as ve:
-                await self.close()
-                self._running = False
-                if "insufficient subscription" in str(ve).lower():
+    def _build_safe_run_forever(
+        *,
+        has_handlers: Callable[[Any], bool],
+        send_subscribe: bool,
+        stop_on_insufficient_subscription: bool,
+    ) -> Callable[[Any], Any]:
+        async def safe_run_forever(self):
+            self._loop = asyncio.get_running_loop()
+            while not has_handlers(self):
+                if not self._stop_stream_queue.empty():
+                    self._stop_stream_queue.get(timeout=1)
                     return
-                consecutive_failures += 1
-                delay = min(60.0, 2.0 ** min(consecutive_failures, 6))
-                await asyncio.sleep(delay)
-            except Exception:
-                await self.close()
-                self._running = False
-                consecutive_failures += 1
-                delay = min(60.0, 2.0 ** min(consecutive_failures, 6))
-                await asyncio.sleep(delay)
-            finally:
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.1)
+            self._should_run = True
+            self._running = False
+            consecutive_failures = 0
+            while self._should_run:
+                try:
+                    if not self._running:
+                        await self._start_ws()
+                        if send_subscribe:
+                            await self._send_subscribe_msg()
+                        self._running = True
+                        consecutive_failures = 0
+                    await self._consume()
+                except websockets.WebSocketException:
+                    await self.close()
+                    self._running = False
+                    consecutive_failures += 1
+                    delay = min(60.0, 1.5 ** min(consecutive_failures, 8))
+                    await asyncio.sleep(delay)
+                except Exception as exc:
+                    await self.close()
+                    self._running = False
+                    if (
+                        stop_on_insufficient_subscription
+                        and isinstance(exc, ValueError)
+                        and "insufficient subscription" in str(exc).lower()
+                    ):
+                        return
+                    consecutive_failures += 1
+                    delay = min(60.0, 2.0 ** min(consecutive_failures, 6))
+                    await asyncio.sleep(delay)
+                finally:
+                    await asyncio.sleep(0.05)
 
-    data_stream_cls: Any = StockDataStream
-    data_stream_cls._run_forever = safe_data_run_forever
-    data_stream_cls._quantpilot_patched = True
+    stream_cls1: Any = StockDataStream
+        return safe_run_forever
 
-    if getattr(TradingStream, "_quantpilot_patched", False):
-        return
+    if not getattr(StockDataStream, "_quantpilot_patched", False):
+        StockDataStream._run_forever = _build_safe_run_forever(
+            has_handlers=lambda self: any(
+                v for k, v in self._handlers.items() if k not in ("cancelErrors", "corrections")
+            ),
+            send_subscribe=True,
+            stop_on_insufficient_subscription=True,
+        )
+        StockDataStream._quantpilot_patched = True
 
-    async def safe_trading_run_forever(self):
-        self._loop = asyncio.get_running_loop()
-        while not self._trade_updates_handler:
-            if not self._stop_stream_queue.empty():
-                self._stop_stream_queue.get(timeout=1)
-                return
-            await asyncio.sleep(0.1)
-        self._should_run = True
-        self._running = False
-        consecutive_failures = 0
-        while self._should_run:
-            try:
-                if not self._running:
-                    await self._start_ws()
-                    self._running = True
-                    consecutive_failures = 0
-                await self._consume()
-            except websockets.WebSocketException:
-                await self.close()
-                self._running = False
-                consecutive_failures += 1
-                delay = min(60.0, 1.5 ** min(consecutive_failures, 8))
-                await asyncio.sleep(delay)
-            except Exception:
-                await self.close()
-                self._running = False
-                consecutive_failures += 1
-                delay = min(60.0, 2.0 ** min(consecutive_failures, 6))
-                await asyncio.sleep(delay)
-            finally:
-                await asyncio.sleep(0.05)
-
-    trading_stream_cls: Any = TradingStream
-    trading_stream_cls._run_forever = safe_trading_run_forever
-    trading_stream_cls._quantpilot_patched = True
+    stream_cls2: Any = TradingStream
+    if not getattr(stream_cls2, "_quantpilot_patched", False):
+        stream_cls2._run_forever = _build_safe_run_forever(
+            has_handlers=lambda self: bool(self._trade_updates_handler),
+            send_subscribe=False,
+            stop_on_insufficient_subscription=False,
+        )
+        stream_cls2._quantpilot_patched = True
 
 
 _patch_alpaca_streams()

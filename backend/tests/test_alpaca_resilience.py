@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import queue
 import threading
 import time
 from datetime import UTC, datetime
@@ -11,7 +12,10 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 import requests
+import websockets
 from alpaca.common.exceptions import APIError
+from alpaca.data.live import StockDataStream
+from alpaca.trading.stream import TradingStream
 from app.config import Settings
 from app.services.alpaca_service import (
     AlpacaAmbiguousOrderError,
@@ -1792,3 +1796,225 @@ def test_concurrency_micro_benchmark_five_operations_complete_in_parallel(
     assert timings["account"] < 0.15
     assert timings["positions"] < 0.15
     assert timings["quotes"] < 0.15
+
+
+class _FakePatchedStream:
+    def __init__(
+        self,
+        *,
+        handlers: dict[str, object] | None = None,
+        trade_updates_handler: object = None,
+        consume_steps: list[object] | None = None,
+    ) -> None:
+        self._loop = None
+        self._handlers = handlers if handlers is not None else {}
+        self._trade_updates_handler = trade_updates_handler
+        self._stop_stream_queue: queue.Queue[object] = queue.Queue()
+        self._should_run = False
+        self._running = False
+        self._consume_steps = list(consume_steps or [])
+        self.events: list[str] = []
+
+    async def _start_ws(self) -> None:
+        self.events.append("start_ws")
+
+    async def _send_subscribe_msg(self) -> None:
+        self.events.append("send_subscribe")
+
+    async def _consume(self) -> None:
+        self.events.append("consume")
+        if not self._consume_steps:
+            self._should_run = False
+            return
+        step = self._consume_steps.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        if callable(step):
+            step(self)
+
+    async def close(self) -> None:
+        self.events.append("close")
+
+
+@pytest.mark.asyncio
+async def test_patched_stream_handler_polling_and_stop_queue_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert getattr(StockDataStream, "_quantpilot_patched", False) is True
+    assert getattr(TradingStream, "_quantpilot_patched", False) is True
+
+    # StockDataStream ignores cancelErrors/corrections and polls until a real handler is added.
+    data_stream = _FakePatchedStream(
+        handlers={"cancelErrors": object(), "corrections": object()},
+        consume_steps=[lambda stream: setattr(stream, "_should_run", False)],
+    )
+    data_sleeps: list[float] = []
+
+    async def data_sleep(delay: float) -> None:
+        data_sleeps.append(delay)
+        if len(data_sleeps) == 2:
+            data_stream._handlers["bars"] = {"SPY": object()}
+
+    monkeypatch.setattr(asyncio, "sleep", data_sleep)
+    await StockDataStream._run_forever(data_stream)
+
+    assert data_stream._loop is asyncio.get_running_loop()
+    assert data_stream.events == ["start_ws", "send_subscribe", "consume"]
+    assert data_sleeps == [0.1, 0.1, 0.05]
+
+    # Stop queue triggers clean exit before _start_ws or finally sleep for both stream types.
+    stopped_data = _FakePatchedStream(handlers={"cancelErrors": object()})
+    stopped_trading = _FakePatchedStream(trade_updates_handler=None)
+    stop_sleeps: list[float] = []
+
+    async def stop_sleep(delay: float) -> None:
+        stop_sleeps.append(delay)
+        stopped_data._stop_stream_queue.put("stop")
+        stopped_trading._stop_stream_queue.put("stop")
+
+    monkeypatch.setattr(asyncio, "sleep", stop_sleep)
+    await StockDataStream._run_forever(stopped_data)
+    assert stopped_data._stop_stream_queue.empty()
+    assert stopped_data.events == []
+    assert stop_sleeps == [0.1]
+
+    stop_sleeps.clear()
+    await TradingStream._run_forever(stopped_trading)
+    assert stopped_trading._stop_stream_queue.empty()
+    assert stopped_trading.events == []
+    assert stop_sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_patched_trading_stream_skips_subscribe_and_retries_all_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trading_stream = _FakePatchedStream(
+        trade_updates_handler=None,
+        consume_steps=[
+            websockets.WebSocketException("dropped-1"),
+            websockets.WebSocketException("dropped-2"),
+            ValueError("insufficient subscription"),
+            RuntimeError("unexpected"),
+            lambda stream: setattr(stream, "_should_run", False),
+        ],
+    )
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) == 1:
+            trading_stream._trade_updates_handler = object()
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await TradingStream._run_forever(trading_stream)
+
+    assert trading_stream._loop is asyncio.get_running_loop()
+    assert "send_subscribe" not in trading_stream.events
+    assert trading_stream.events == [
+        "start_ws",
+        "consume",
+        "close",
+        "start_ws",
+        "consume",
+        "close",
+        "start_ws",
+        "consume",
+        "close",
+        "start_ws",
+        "consume",
+        "close",
+        "start_ws",
+        "consume",
+    ]
+    # Note: _start_ws succeeds on each retry so consecutive_failures resets to 0 before _consume.
+    assert sleeps == [
+        0.1,  # handler polling
+        1.5,  # WebSocketException #1
+        0.05,
+        1.5,  # WebSocketException #2
+        0.05,
+        2.0,  # ValueError("insufficient subscription") retries on TradingStream
+        0.05,
+        2.0,  # RuntimeError
+        0.05,
+        0.05,  # clean exit iteration
+    ]
+
+
+@pytest.mark.asyncio
+async def test_patched_stream_backoff_progression_on_consecutive_start_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start_errors: list[BaseException | None] = [
+        websockets.WebSocketException("ws-1"),
+        websockets.WebSocketException("ws-2"),
+        RuntimeError("boom-3"),
+        ValueError("other value error"),
+        None,
+    ]
+    stream = _FakePatchedStream(
+        handlers={"bars": {"SPY": object()}},
+        consume_steps=[lambda s: setattr(s, "_should_run", False)],
+    )
+
+    async def failing_start_ws() -> None:
+        stream.events.append("start_ws")
+        err = start_errors.pop(0)
+        if err is not None:
+            raise err
+
+    stream._start_ws = failing_start_ws  # type: ignore[method-assign]
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await StockDataStream._run_forever(stream)
+
+    assert sleeps == [
+        1.5**1,
+        0.05,
+        1.5**2,
+        0.05,
+        2.0**3,
+        0.05,
+        2.0**4,
+        0.05,
+        0.05,
+    ]
+    assert stream.events == [
+        "start_ws",
+        "close",
+        "start_ws",
+        "close",
+        "start_ws",
+        "close",
+        "start_ws",
+        "close",
+        "start_ws",
+        "send_subscribe",
+        "consume",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_patched_data_stream_stops_early_on_insufficient_subscription(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = _FakePatchedStream(
+        handlers={"bars": {"SPY": object()}},
+        consume_steps=[ValueError("Insufficient Subscription for SIP feed")],
+    )
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    await StockDataStream._run_forever(stream)
+
+    assert stream._running is False
+    assert stream.events == ["start_ws", "send_subscribe", "consume", "close"]
+    assert sleeps == [0.05]

@@ -406,17 +406,31 @@ describe('Shell connection status', () => {
     // Open drawer and verify all 9 routes (8 standard + admin 用户管理)
     fireEvent.click(menuBtn)
     expect(menuBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(document.body.style.overflow).toBe('hidden')
     const drawer = screen.getByRole('dialog', { name: '主导航菜单' })
-    expect(within(drawer).getAllByRole('link')).toHaveLength(9)
+    expect(drawer.parentElement?.parentElement).toBe(document.body)
+    const drawerLinks = within(drawer).getAllByRole('link')
+    expect(drawerLinks).toHaveLength(9)
     expect(
       within(drawer).getByRole('link', { name: '用户管理' }),
     ).toBeInTheDocument()
 
-    // Close with Escape and restore focus
+    // Focus starts on close button and Tab/Shift+Tab cycle inside the drawer
+    const drawerCloseBtn = within(drawer).getByRole('button', {
+      name: '关闭导航菜单',
+    })
+    expect(drawerCloseBtn).toHaveFocus()
+    fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
+    expect(drawerLinks[drawerLinks.length - 1]).toHaveFocus()
+    fireEvent.keyDown(window, { key: 'Tab' })
+    expect(drawerCloseBtn).toHaveFocus()
+
+    // Close with Escape, unlock body scroll, and restore focus
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(
       screen.queryByRole('dialog', { name: '主导航菜单' }),
     ).not.toBeInTheDocument()
+    expect(document.body.style.overflow).toBe('')
     expect(menuBtn).toHaveAttribute('aria-expanded', 'false')
     expect(document.activeElement).toBe(menuBtn)
 

@@ -15,6 +15,7 @@ import {
 import { Link, useInRouterContext } from 'react-router-dom'
 import { formatErrorMessage } from '../errors'
 import { useUrlTab } from './urlTab'
+import { getTabElementId, getTabPanelElementId, useTablist } from './useTablist'
 
 export type SubTabItem<T extends string = string> = {
   id: T
@@ -30,8 +31,10 @@ export function SubTabs<T extends string>({
   defaultTab,
   paramName = 'tab',
   ariaLabel,
+  idPrefix,
   variant = 'primary',
   right,
+  children,
 }: {
   tabs: ReadonlyArray<SubTabItem<T>>
   value?: T
@@ -39,8 +42,10 @@ export function SubTabs<T extends string>({
   defaultTab?: T
   paramName?: string
   ariaLabel?: string
+  idPrefix?: string
   variant?: 'primary' | 'inner'
   right?: ReactNode
+  children?: ReactNode
 }) {
   const visibleTabs = tabs.filter((tab) => !tab.hidden)
   const validIds = visibleTabs.map((tab) => tab.id)
@@ -57,9 +62,12 @@ export function SubTabs<T extends string>({
         activeTab={value}
         onSelect={onChange}
         ariaLabel={ariaLabel}
+        idPrefix={idPrefix}
         variant={variant}
         right={right}
-      />
+      >
+        {children}
+      </SubTabsView>
     )
   }
 
@@ -70,9 +78,12 @@ export function SubTabs<T extends string>({
       defaultTab={fallbackTab}
       paramName={paramName}
       ariaLabel={ariaLabel}
+      idPrefix={idPrefix}
       variant={variant}
       right={right}
-    />
+    >
+      {children}
+    </UrlSyncedSubTabs>
   )
 }
 
@@ -82,16 +93,20 @@ function UrlSyncedSubTabs<T extends string>({
   defaultTab,
   paramName,
   ariaLabel,
+  idPrefix,
   variant,
   right,
+  children,
 }: {
   tabs: ReadonlyArray<SubTabItem<T>>
   validIds: readonly T[]
   defaultTab: T
   paramName: string
   ariaLabel?: string
+  idPrefix?: string
   variant: 'primary' | 'inner'
   right?: ReactNode
+  children?: ReactNode
 }) {
   const [activeTab, setActiveTab] = useUrlTab(validIds, defaultTab, paramName)
   return (
@@ -100,9 +115,12 @@ function UrlSyncedSubTabs<T extends string>({
       activeTab={activeTab}
       onSelect={setActiveTab}
       ariaLabel={ariaLabel}
+      idPrefix={idPrefix}
       variant={variant}
       right={right}
-    />
+    >
+      {children}
+    </SubTabsView>
   )
 }
 
@@ -111,37 +129,77 @@ function SubTabsView<T extends string>({
   activeTab,
   onSelect,
   ariaLabel,
+  idPrefix,
   variant,
   right,
+  children,
 }: {
   tabs: ReadonlyArray<SubTabItem<T>>
   activeTab: T
   onSelect: (id: T) => void
   ariaLabel?: string
+  idPrefix?: string
   variant: 'primary' | 'inner'
   right?: ReactNode
+  children?: ReactNode
 }) {
+  const tabIds = tabs.map((tab) => tab.id)
+  const { getTabProps, getPanelProps } = useTablist({
+    ids: tabIds,
+    activeId: activeTab,
+    onSelect,
+    idPrefix,
+  })
+
   return (
-    <div className={`sub-tabs-bar sub-tabs-${variant}`}>
-      <div className="sub-tabs" role="tablist" aria-label={ariaLabel}>
-        {tabs.map((tab) => {
-          const active = tab.id === activeTab
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              className={`sub-tab ${active ? 'active' : ''}`}
-              onClick={() => onSelect(tab.id)}
-            >
-              <span>{tab.label}</span>
-              {tab.badge}
-            </button>
-          )
-        })}
+    <>
+      <div className={`sub-tabs-bar sub-tabs-${variant}`}>
+        <div className="sub-tabs" role="tablist" aria-label={ariaLabel}>
+          {tabs.map((tab) => {
+            const active = tab.id === activeTab
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={`sub-tab ${active ? 'active' : ''}`}
+                {...getTabProps(tab.id)}
+              >
+                <span>{tab.label}</span>
+                {tab.badge}
+              </button>
+            )
+          })}
+        </div>
+        {right && <div className="sub-tabs-right">{right}</div>}
       </div>
-      {right && <div className="sub-tabs-right">{right}</div>}
+      {children !== undefined && (
+        <div {...getPanelProps(activeTab)}>{children}</div>
+      )}
+    </>
+  )
+}
+
+export function SubTabPanel({
+  idPrefix,
+  tabId,
+  className,
+  children,
+  ...props
+}: PropsWithChildren<
+  HTMLAttributes<HTMLDivElement> & {
+    idPrefix: string
+    tabId: string
+  }
+>) {
+  return (
+    <div
+      id={getTabPanelElementId(idPrefix, tabId)}
+      role="tabpanel"
+      aria-labelledby={getTabElementId(idPrefix, tabId)}
+      className={className}
+      {...props}
+    >
+      {children}
     </div>
   )
 }

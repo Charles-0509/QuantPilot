@@ -26,6 +26,7 @@ import {
   Field,
   Loading,
   PageHeader,
+  SubTabPanel,
   SubTabs,
   ToggleSwitch,
   type CalloutVariant,
@@ -231,6 +232,7 @@ export default function Risk() {
         broker={effectiveMode.broker}
       />
       <SubTabs
+        idPrefix="risk-tabs"
         ariaLabel="风险中心分区"
         value={activeTab}
         onChange={setActiveTab}
@@ -246,7 +248,7 @@ export default function Risk() {
       )}
 
       {activeTab === 'limits' && (
-        <>
+        <SubTabPanel idPrefix="risk-tabs" tabId="limits">
           <div className="three-column" style={{ marginBottom: 16 }}>
             <RiskGauge
               title="单股票仓位上限"
@@ -402,173 +404,180 @@ export default function Risk() {
             </Card>
           </div>
           <RiskActions />
-        </>
+        </SubTabPanel>
       )}
 
       {activeTab === 'cash' && supportsSweep && (
-        <Card>
-          <div className="form-section">
-            <div className="form-section-title">
-              <div>
-                <h3>
-                  <Coins
-                    size={16}
-                    style={{ verticalAlign: 'middle', marginRight: 6 }}
-                  />
-                  闲置资金自动收益管理
-                </h3>
-                <p>{effectiveMode.copy.riskCashSweepSubtitle}</p>
+        <SubTabPanel idPrefix="risk-tabs" tabId="cash">
+          <Card>
+            <div className="form-section">
+              <div className="form-section-title">
+                <div>
+                  <h3>
+                    <Coins
+                      size={16}
+                      style={{ verticalAlign: 'middle', marginRight: 6 }}
+                    />
+                    闲置资金自动收益管理
+                  </h3>
+                  <p>{effectiveMode.copy.riskCashSweepSubtitle}</p>
+                </div>
+                <Button
+                  disabled={saveCash.isPending}
+                  onClick={() => {
+                    setCashNotice('')
+                    saveCash.mutate()
+                  }}
+                >
+                  {saveCash.isPending ? (
+                    <LoaderCircle className="spin" size={14} />
+                  ) : (
+                    <Save size={14} />
+                  )}
+                  {saveCash.isPending ? '正在保存...' : '保存现金管理设置'}
+                </Button>
               </div>
-              <Button
-                disabled={saveCash.isPending}
-                onClick={() => {
-                  setCashNotice('')
-                  saveCash.mutate()
-                }}
+              <div
+                className="card-pad"
+                style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
               >
-                {saveCash.isPending ? (
-                  <LoaderCircle className="spin" size={14} />
-                ) : (
-                  <Save size={14} />
-                )}
-                {saveCash.isPending ? '正在保存...' : '保存现金管理设置'}
-              </Button>
-            </div>
-            <div
-              className="card-pad"
-              style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
-            >
-              <ToggleSwitch
-                label="启用自动现金管理"
-                hint={`开启后将按风控与现金阈值自动申赎 ${form.cash_sweep_symbol || 'SGOV'}`}
-                checked={form.cash_sweep_enabled}
-                disabled={!supportsSweep && !form.cash_sweep_enabled}
-                onChange={(checked) => {
-                  setCashNotice('')
-                  setForm({ ...form, cash_sweep_enabled: checked })
-                }}
-              />
-              <div className="form-grid-responsive">
-                <Field label="现金管理标的 (默认 SGOV)">
-                  <input
-                    type="text"
-                    value={form.cash_sweep_symbol}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_symbol: e.target.value.toUpperCase().trim(),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field label="暂停自动买入至（北京时间，留空为不暂停）">
-                  <input
-                    type="datetime-local"
-                    value={toLocalInput(form.cash_sweep_paused_until)}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_paused_until: e.target.value
-                          ? new Date(e.target.value).toISOString()
-                          : null,
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field label="买入/赎回后冷却（分钟）">
-                  <input
-                    type="number"
-                    value={form.cash_sweep_cooldown_minutes}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_cooldown_minutes: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field label="最小买入金额（USD）">
-                  <input
-                    type="number"
-                    value={form.cash_sweep_min_trade_usd}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_min_trade_usd: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field label="赎回缓冲超额 % (默认 2%)">
-                  <input
-                    type="number"
-                    value={form.cash_sweep_buffer_pct}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_buffer_pct: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-              </div>
-              {cashNotice && (
-                <Callout variant="success" role="status">
-                  {cashNotice}
-                </Callout>
-              )}
-              {sweepStatus.data && (
-                <Callout variant={sweepCalloutVariant(sweepStatus.data.state)}>
-                  <strong>
-                    当前执行状态：{cashSweepStateLabel(sweepStatus.data.state)}
-                  </strong>
-                  ：{sweepStatus.data.reason}
-                  {sweepStatus.data.until
-                    ? `，至 ${formatTime(sweepStatus.data.until)}`
-                    : ''}
-                  ；最近一次资金轮动{' '}
-                  {formatTime(sweepStatus.data.last_rotation_at)}
-                </Callout>
-              )}
-              <Callout variant="info">
-                冷却结束后，系统按可用现金和风控上限计算买入量。策略买单资金不足时，按现金缺口加{' '}
-                {form.cash_sweep_buffer_pct}%
-                缓冲估算赎回股数，等待成交和余额确认。暂停期间仅允许赎回。关闭后不再发起买卖，原持仓保留。
-              </Callout>
-              {sweepStatus.error && (
-                <ErrorPanel
-                  error={sweepStatus.error}
-                  onRetry={() => sweepStatus.refetch()}
-                  retrying={sweepStatus.isFetching}
+                <ToggleSwitch
+                  label="启用自动现金管理"
+                  hint={`开启后将按风控与现金阈值自动申赎 ${form.cash_sweep_symbol || 'SGOV'}`}
+                  checked={form.cash_sweep_enabled}
+                  disabled={!supportsSweep && !form.cash_sweep_enabled}
+                  onChange={(checked) => {
+                    setCashNotice('')
+                    setForm({ ...form, cash_sweep_enabled: checked })
+                  }}
                 />
-              )}
-              {!!sweepStatus.data?.recent_orders?.length && (
-                <details>
-                  <summary>现金管理最近委托及结果</summary>
-                  {sweepStatus.data.recent_orders.map((row) => (
-                    <p key={row.reference} className="field-hint">
-                      {formatTime(row.created_at)} · {row.symbol}{' '}
-                      {row.side === 'buy' ? '买入' : '赎回'}{' '}
-                      {row.filled_qty ?? '—'} / {row.qty} 股 ·{' '}
-                      {orderStatusLabel(row.status)}
-                      {row.reason && ` · ${row.reason}`} · {row.reference}
-                    </p>
-                  ))}
-                </details>
-              )}
+                <div className="form-grid-responsive">
+                  <Field label="现金管理标的 (默认 SGOV)">
+                    <input
+                      type="text"
+                      value={form.cash_sweep_symbol}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_symbol: e.target.value
+                            .toUpperCase()
+                            .trim(),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field label="暂停自动买入至（北京时间，留空为不暂停）">
+                    <input
+                      type="datetime-local"
+                      value={toLocalInput(form.cash_sweep_paused_until)}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_paused_until: e.target.value
+                            ? new Date(e.target.value).toISOString()
+                            : null,
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field label="买入/赎回后冷却（分钟）">
+                    <input
+                      type="number"
+                      value={form.cash_sweep_cooldown_minutes}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_cooldown_minutes: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field label="最小买入金额（USD）">
+                    <input
+                      type="number"
+                      value={form.cash_sweep_min_trade_usd}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_min_trade_usd: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field label="赎回缓冲超额 % (默认 2%)">
+                    <input
+                      type="number"
+                      value={form.cash_sweep_buffer_pct}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_buffer_pct: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                </div>
+                {cashNotice && (
+                  <Callout variant="success" role="status">
+                    {cashNotice}
+                  </Callout>
+                )}
+                {sweepStatus.data && (
+                  <Callout
+                    variant={sweepCalloutVariant(sweepStatus.data.state)}
+                  >
+                    <strong>
+                      当前执行状态：
+                      {cashSweepStateLabel(sweepStatus.data.state)}
+                    </strong>
+                    ：{sweepStatus.data.reason}
+                    {sweepStatus.data.until
+                      ? `，至 ${formatTime(sweepStatus.data.until)}`
+                      : ''}
+                    ；最近一次资金轮动{' '}
+                    {formatTime(sweepStatus.data.last_rotation_at)}
+                  </Callout>
+                )}
+                <Callout variant="info">
+                  冷却结束后，系统按可用现金和风控上限计算买入量。策略买单资金不足时，按现金缺口加{' '}
+                  {form.cash_sweep_buffer_pct}%
+                  缓冲估算赎回股数，等待成交和余额确认。暂停期间仅允许赎回。关闭后不再发起买卖，原持仓保留。
+                </Callout>
+                {sweepStatus.error && (
+                  <ErrorPanel
+                    error={sweepStatus.error}
+                    onRetry={() => sweepStatus.refetch()}
+                    retrying={sweepStatus.isFetching}
+                  />
+                )}
+                {!!sweepStatus.data?.recent_orders?.length && (
+                  <details>
+                    <summary>现金管理最近委托及结果</summary>
+                    {sweepStatus.data.recent_orders.map((row) => (
+                      <p key={row.reference} className="field-hint">
+                        {formatTime(row.created_at)} · {row.symbol}{' '}
+                        {row.side === 'buy' ? '买入' : '赎回'}{' '}
+                        {row.filled_qty ?? '—'} / {row.qty} 股 ·{' '}
+                        {orderStatusLabel(row.status)}
+                        {row.reason && ` · ${row.reason}`} · {row.reference}
+                      </p>
+                    ))}
+                  </details>
+                )}
+              </div>
             </div>
-          </div>
-        </Card>
+          </Card>
+        </SubTabPanel>
       )}
 
       <ConfirmDialog

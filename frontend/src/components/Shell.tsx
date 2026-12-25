@@ -26,6 +26,7 @@ import { connectionPresentation } from '../status'
 import { useMarketDataInfo } from './marketDataHooks'
 import type { AuthUser, ConnectionStatus } from '../types'
 import { Badge, Loading } from './UI'
+import Drawer from './Drawer'
 import ErrorBoundary from './ErrorBoundary'
 import { useToast } from './toastContext'
 import {
@@ -77,12 +78,6 @@ export default function Shell() {
   const navRef = useRef<HTMLElement>(null)
   const menuToggleRef = useRef<HTMLButtonElement>(null)
   const drawerCloseRef = useRef<HTMLButtonElement>(null)
-  const wasDrawerOpen = useRef(false)
-  const reconnectRef = useRef<(() => void) | null>(null)
-  const loggingOutRef = useRef(false)
-  const reconnect = useCallback(() => {
-    reconnectRef.current?.()
-  }, [])
   useEffect(() => {
     let socket: WebSocket | null = null
     let retryTimer: number | undefined
@@ -272,7 +267,12 @@ export default function Shell() {
       ? [{ to: '/users', label: '用户管理', icon: Users }]
       : []),
   ]
-  const paperSealLabel =
+  const activeRouteLabel =
+    navItems.find(({ to }) =>
+      to === '/'
+        ? location.pathname === '/'
+        : location.pathname === to || location.pathname.startsWith(`${to}/`),
+  const paperSealLabel = tradingMode.mode==="unknown" ? "账户状态待确认" :
     connection.data?.broker === 'ibkr'
       ? connection.data.paper === false
         ? 'IBKR LIVE · 真实账户'
@@ -318,26 +318,6 @@ export default function Shell() {
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
-
-  useEffect(() => {
-    if (!drawerOpen) {
-      if (wasDrawerOpen.current) {
-        wasDrawerOpen.current = false
-        menuToggleRef.current?.focus()
-      }
-      return
-    }
-    wasDrawerOpen.current = true
-    drawerCloseRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setDrawerOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawerOpen])
 
   return (
     <WsReconnectContext.Provider value={reconnect}>
@@ -397,7 +377,7 @@ export default function Shell() {
                 </NavLink>
               ))}
             </nav>
-            <button
+            <span className="mobile-route-title">{activeRouteLabel}</span><button
               ref={menuToggleRef}
               type="button"
               className="button button-ghost icon-button mobile-menu-toggle"
@@ -441,62 +421,59 @@ export default function Shell() {
               </p>
             </div>
           </aside>
-          {drawerOpen && (
-            <>
-              <div
-                className="mobile-drawer-backdrop"
-                aria-hidden="true"
-                onClick={() => setDrawerOpen(false)}
-              />
-              <aside
-                id="mobile-nav-drawer"
-                className="mobile-drawer"
-                role="dialog"
-                aria-modal="true"
-                aria-label="主导航菜单"
-              >
-                <div className="mobile-drawer-scroll">
-                  <div className="mobile-drawer-header">
-                    <div className="brand">
-                      <div className="brand-mark">
-                        <Orbit size={20} />
-                      </div>
-                      <div>
-                        <strong>QUANTPILOT</strong>
-                        <span>QUANT CONTROL</span>
-                      </div>
-                    </div>
-                    <button
-                      ref={drawerCloseRef}
-                      type="button"
-                      className="mobile-drawer-close"
-                      aria-label="关闭导航菜单"
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <X size={18} />
-                    </button>
-                  </div>
-                  <div className={`${paperSealClass} mobile-drawer-seal`}>
-                    <Activity size={14} />
-                    {paperSealLabel}
-                  </div>
-                  <nav className="mobile-drawer-nav" aria-label="移动端主导航">
-                    {navItems.map(({ to, label, icon: Icon }) => (
-                      <NavLink
-                        key={to}
-                        to={to}
-                        end={to === '/'}
-                        className={({ isActive }) =>
-                          isActive ? 'nav-item active' : 'nav-item'
-                        }
-                        onClick={() => setDrawerOpen(false)}
-                      >
-                        <Icon size={18} />
-                        <span>{label}</span>
-                      </NavLink>
-                    ))}
-                  </nav>
+        <Drawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          side="left"
+          id="mobile-nav-drawer"
+          ariaLabel="主导航菜单"
+          initialFocusRef={drawerCloseRef}
+          returnFocusRef={menuToggleRef}
+          backdropClassName="mobile-drawer-backdrop"
+          panelClassName="mobile-drawer"
+        >
+          <div className="mobile-drawer-scroll">
+            <div className="mobile-drawer-header">
+              <div className="brand">
+                <div className="brand-mark">
+                  <Orbit size={20} />
                 </div>
+                <div>
+                  <strong>QUANTPILOT</strong>
+                  <span>QUANT CONTROL</span>
+                </div>
+              </div>
+              <button
+                ref={drawerCloseRef}
+                type="button"
+                className="mobile-drawer-close"
+                aria-label="关闭导航菜单"
+                onClick={() => setDrawerOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className={`${paperSealClass} mobile-drawer-seal`}>
+              <Activity size={14} />
+              {paperSealLabel}
+            </div>
+            <nav className="mobile-drawer-nav" aria-label="移动端主导航">
+              {navItems.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  className={({ isActive }) =>
+                    isActive ? 'nav-item active' : 'nav-item'
+                  }
+                  onClick={() => setDrawerOpen(false)}
+                >
+                  <Icon size={18} />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+            </nav>
+          </div>
                 <footer className="mobile-drawer-footer">
                   <div className="sidebar-ws-status">
                     <div className={wsStatusClass}>
@@ -521,9 +498,7 @@ export default function Shell() {
                       : ''}
                   </p>
                 </footer>
-              </aside>
-            </>
-          )}
+        </Drawer>
           <main className="main-panel">
             <div className="topbar">
               <div className="topbar-context">

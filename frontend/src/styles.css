@@ -27,6 +27,12 @@
   --danger: #ff647c;
   --warning: #f2bd5c;
   --success: #42e6a4;
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-drawer-backdrop: 400;
+  --z-drawer: 410;
+  --z-modal: 1000;
+  --z-toast: 1100;
 }
 
 * {
@@ -67,7 +73,7 @@ body::before {
     linear-gradient(90deg, rgba(61, 246, 222, 0.018) 1px, transparent 1px);
   background-size: 42px 42px;
   mask-image: linear-gradient(to bottom, black, transparent 85%);
-  z-index: 0;
+  z-index: var(--z-base);
 }
 
 .app-shell {
@@ -145,7 +151,7 @@ body::before {
   filter: blur(100px);
   pointer-events: none;
   opacity: 0.12;
-  z-index: 0;
+  z-index: var(--z-base);
 }
 .ambient-one {
   width: 500px;
@@ -166,7 +172,7 @@ body::before {
   position: sticky;
   top: var(--live-rail-height, 0px);
   height: calc(100vh - var(--live-rail-height, 0px));
-  z-index: 10;
+  z-index: var(--z-sticky);
   padding: 28px 18px 22px;
   border-right: 1px solid var(--line);
   background: rgba(5, 9, 16, 0.86);
@@ -329,19 +335,35 @@ body::before {
 .button.mobile-menu-toggle {
   display: none;
 }
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer-backdrop);
+  display: flex;
+}
+.drawer-backdrop--left {
+  justify-content: flex-start;
+}
+.drawer-backdrop--right {
+  justify-content: flex-end;
+}
+.drawer-panel {
+  position: relative;
+  z-index: var(--z-drawer);
+  height: 100%;
+  outline: none;
+}
 .mobile-drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: var(--z-drawer-backdrop);
   background: rgba(0, 0, 0, 0.6);
   backdrop-filter: blur(2px);
 }
 .mobile-drawer {
-  position: fixed;
-  top: 0;
-  left: 0;
-  bottom: 0;
-  z-index: 50;
+  position: relative;
+  z-index: var(--z-drawer);
+  height: 100%;
   width: min(292px, 85vw);
   background: rgba(10, 18, 24, 0.92);
   backdrop-filter: blur(20px);
@@ -441,7 +463,7 @@ body::before {
   backdrop-filter: blur(24px);
   position: sticky;
   top: var(--live-rail-height, 0px);
-  z-index: 8;
+  z-index: var(--z-sticky);
 }
 .topbar-context,
 .connection-status {
@@ -1055,7 +1077,7 @@ select option {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: var(--z-modal);
   display: grid;
   place-items: center;
   padding: 20px;
@@ -1512,13 +1534,15 @@ select option {
 .json-drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--z-drawer-backdrop);
   background: rgba(2, 5, 10, 0.68);
   backdrop-filter: blur(6px);
   display: flex;
   justify-content: flex-end;
 }
 .json-drawer-panel {
+  position: relative;
+  z-index: var(--z-drawer);
   width: min(520px, 100%);
   height: 100%;
   background: #090e16;
@@ -2929,7 +2953,7 @@ select option {
   position: fixed;
   top: 72px;
   right: 24px;
-  z-index: 60;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -21,6 +21,7 @@ import type { RuleDefinition, Strategy } from '../types'
 import RuleBuilder from '../components/RuleBuilder'
 import StrategyAssistant from '../components/StrategyAssistant'
 import InstrumentPanel from '../components/InstrumentPanel'
+import Drawer from '../components/Drawer'
 import { tradeKind } from '../components/instrumentHelpers'
 import {
   Badge,
@@ -133,6 +134,8 @@ export default function StrategyEditor() {
     ),
   )
   const [jsonOpen, setJsonOpen] = useState(false)
+  const jsonTriggerRef = useRef<HTMLButtonElement>(null)
+  const jsonCloseRef = useRef<HTMLButtonElement>(null)
   const [syncedSource, setSyncedSource] = useState<
     string | Strategy | undefined
   >(() => (id ? undefined : `new:${linkedSymbol}`))
@@ -183,15 +186,6 @@ export default function StrategyEditor() {
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [isDirty])
-
-  useEffect(() => {
-    if (!jsonOpen) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setJsonOpen(false)
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [jsonOpen])
 
   const save = useMutation({
     mutationFn: (after: 'stay' | 'backtest' = 'stay') => {
@@ -288,6 +282,7 @@ export default function StrategyEditor() {
         actions={
           <>
             <Button
+              ref={jsonTriggerRef}
               type="button"
               variant="ghost"
               onClick={() => setJsonOpen((open) => !open)}
@@ -895,42 +890,39 @@ export default function StrategyEditor() {
           </Card>
         </div>
       </div>
-      {jsonOpen && (
-        <div
-          className="json-drawer-backdrop"
-          onClick={() => setJsonOpen(false)}
-        >
-          <div
-            className="json-drawer-panel"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="json-drawer-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="json-drawer-header">
-              <div>
-                <h2 id="json-drawer-title">规则 JSON 预览</h2>
-                <p>保存后使用 RuleDefinition v1 解释执行</p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                className="icon-button"
-                aria-label="关闭"
-                title="关闭"
-                onClick={() => setJsonOpen(false)}
-              >
-                <X size={16} />
-              </Button>
-            </div>
-            <div className="json-drawer-body">
-              <pre className="json-preview">
-                {JSON.stringify(effectiveDefinition, null, 2)}
-              </pre>
-            </div>
+      <Drawer
+        open={jsonOpen}
+        onClose={() => setJsonOpen(false)}
+        side="right"
+        ariaLabelledBy="json-drawer-title"
+        initialFocusRef={jsonCloseRef}
+        returnFocusRef={jsonTriggerRef}
+        backdropClassName="json-drawer-backdrop"
+        panelClassName="json-drawer-panel"
+      >
+        <div className="json-drawer-header">
+          <div>
+            <h2 id="json-drawer-title">规则 JSON 预览</h2>
+            <p>保存后使用 RuleDefinition v1 解释执行</p>
           </div>
+          <Button
+            ref={jsonCloseRef}
+            type="button"
+            variant="ghost"
+            className="icon-button"
+            aria-label="关闭"
+            title="关闭"
+            onClick={() => setJsonOpen(false)}
+          >
+            <X size={16} />
+          </Button>
         </div>
-      )}
+        <div className="json-drawer-body">
+          <pre className="json-preview">
+            {JSON.stringify(effectiveDefinition, null, 2)}
+          </pre>
+        </div>
+      </Drawer>
     </>
   )
 }

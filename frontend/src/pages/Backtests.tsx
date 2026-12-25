@@ -39,6 +39,7 @@ import {
   Field,
   Loading,
   PageHeader,
+  SubTabPanel,
   SubTabs,
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
@@ -423,6 +424,7 @@ export default function Backtests() {
       />
 
       <SubTabs
+        idPrefix="backtests-tabs"
         ariaLabel="回测实验室分区"
         value={activeTab}
         onChange={setActiveTab}
@@ -440,7 +442,7 @@ export default function Backtests() {
       />
 
       {activeTab === 'run' && (
-        <>
+        <SubTabPanel idPrefix="backtests-tabs" tabId="run">
           <Card style={{ marginBottom: 16 }}>
             <div className="form-section">
               <div className="form-section-title">
@@ -854,6 +856,7 @@ export default function Backtests() {
                   )}
                   <Card>
                     <SubTabs
+                      idPrefix="backtest-result-tabs"
                       variant="inner"
                       ariaLabel="回测结果分区"
                       value={resultTab}
@@ -877,7 +880,11 @@ export default function Backtests() {
                         </>
                       }
                     />
-                    <div className="backtest-result-body">
+                    <SubTabPanel
+                      idPrefix="backtest-result-tabs"
+                      tabId={resultTab}
+                      className="backtest-result-body"
+                    >
                       {resultTab === 'overview' && (
                         <>
                           <div className="backtest-summary-strip">
@@ -1218,7 +1225,7 @@ export default function Backtests() {
                           ) : null}
                         </div>
                       )}
-                    </div>
+                    </SubTabPanel>
                   </Card>
                 </>
               )}
@@ -1234,35 +1241,39 @@ export default function Backtests() {
               </Card>
             )
           )}
-        </>
+        </SubTabPanel>
       )}
 
       {activeTab === 'research' && (
-        <ResearchPanel
-          strategies={available}
-          selectedStrategyId={strategyId}
-          onSelectStrategy={(nextId) => {
-            setSymbolOverrideActive(false)
-            setStrategyId(nextId)
-          }}
-        />
+        <SubTabPanel idPrefix="backtests-tabs" tabId="research">
+          <ResearchPanel
+            strategies={available}
+            selectedStrategyId={strategyId}
+            onSelectStrategy={(nextId) => {
+              setSymbolOverrideActive(false)
+              setStrategyId(nextId)
+            }}
+          />
+        </SubTabPanel>
       )}
 
       {activeTab === 'history' && (
-        <BacktestHistory
-          items={history.data || []}
-          activeId={activeRunId}
-          strategyNames={strategyNames}
-          error={history.error}
-          retrying={history.isFetching}
-          onRetry={() => history.refetch()}
-          onSelect={(id) => {
-            setActiveRunId(id)
-            setTradePage(0)
-            setResultTab('overview')
-            setActiveTab('run')
-          }}
-        />
+        <SubTabPanel idPrefix="backtests-tabs" tabId="history">
+          <BacktestHistory
+            items={history.data || []}
+            activeId={activeRunId}
+            strategyNames={strategyNames}
+            error={history.error}
+            retrying={history.isFetching}
+            onRetry={() => history.refetch()}
+            onSelect={(id) => {
+              setActiveRunId(id)
+              setTradePage(0)
+              setResultTab('overview')
+              setActiveTab('run')
+            }}
+          />
+        </SubTabPanel>
       )}
     </>
   )

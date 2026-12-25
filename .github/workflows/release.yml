@@ -310,7 +310,7 @@ jobs:
           cache-to: type=gha,scope=release-docker,mode=max
 
       - name: Attest container image build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/charles-0509/quantpilot
           subject-digest: ${{ steps.build-push.outputs.digest }}
@@ -340,7 +340,7 @@ jobs:
           cat dist/release/SHA256SUMS
 
       - name: Attest release asset build provenance
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/release/install.sh

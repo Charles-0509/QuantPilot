@@ -7,6 +7,9 @@ import gzip
 import hashlib
 import json
 import platform
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any
@@ -85,40 +88,182 @@ def scenario_summary(metrics: dict[str, Any]) -> dict[str, Any]:
     return {key: metrics.get(key) for key in keys}
 
 
+INTRABAR_MERGE_GAP = pd.Timedelta(days=3)
+INTRABAR_MAX_CHUNK_SPAN = pd.Timedelta(days=5)
+INTRABAR_MAX_SYMBOLS_PER_CHUNK = 50
+INTRABAR_FETCH_WORKERS = 4
+
+IntrabarBatchFetcher = Callable[
+    [list[str], pd.Timestamp, pd.Timestamp], dict[str, pd.DataFrame] | None
+]
+
+
+@dataclass(frozen=True, slots=True)
+class _IntrabarChunk:
+    symbols: tuple[str, ...]
+    start: pd.Timestamp
+    end: pd.Timestamp
+    windows: tuple[tuple[str, pd.Timestamp, pd.Timestamp], ...]
+
+
+def _dedupe_intrabar_windows(
+    raw_windows: list[dict[str, Any]],
+    limit: int = MAX_INTRABAR_RESOLUTIONS,
+) -> list[tuple[str, pd.Timestamp, pd.Timestamp]]:
+    unique: list[tuple[str, pd.Timestamp, pd.Timestamp]] = []
+    seen: set[tuple[str, pd.Timestamp, pd.Timestamp]] = set()
+    for window in raw_windows:
+        key = (
+            str(window["symbol"]),
+            pd.Timestamp(window["start"]),
+            pd.Timestamp(window["end"]),
+        )
+        if key[2] <= key[1] or key in seen:
+            continue
+        seen.add(key)
+        unique.append(key)
+        if len(unique) >= limit:
+            break
+    return unique
+
+
+def _coalesce_intrabar_windows(
+    windows: list[tuple[str, pd.Timestamp, pd.Timestamp]],
+    *,
+    max_merge_gap: pd.Timedelta = INTRABAR_MERGE_GAP,
+    max_chunk_span: pd.Timedelta = INTRABAR_MAX_CHUNK_SPAN,
+    max_symbols: int = INTRABAR_MAX_SYMBOLS_PER_CHUNK,
+) -> list[_IntrabarChunk]:
+    if not windows:
+        return []
+    ordered = sorted(windows, key=lambda item: (item[1], item[2], item[0]))
+    chunks: list[_IntrabarChunk] = []
+    cur_symbols: set[str] = set()
+    cur_start: pd.Timestamp | None = None
+    cur_end: pd.Timestamp | None = None
+    cur_windows: list[tuple[str, pd.Timestamp, pd.Timestamp]] = []
+
+    for symbol, start, end in ordered:
+        if cur_start is None or cur_end is None:
+            cur_symbols = {symbol}
+            cur_start = start
+            cur_end = end
+            cur_windows = [(symbol, start, end)]
+            continue
+        candidate_end = max(cur_end, end)
+        within_gap = (start - cur_end) <= max_merge_gap
+        within_span = (candidate_end - cur_start) <= max_chunk_span
+        within_symbols = symbol in cur_symbols or len(cur_symbols) < max_symbols
+        if within_gap and within_span and within_symbols:
+            cur_symbols.add(symbol)
+            cur_end = candidate_end
+            cur_windows.append((symbol, start, end))
+        else:
+            chunks.append(
+                _IntrabarChunk(
+                    symbols=tuple(sorted(cur_symbols)),
+                    start=cur_start,
+                    end=cur_end,
+                    windows=tuple(cur_windows),
+                )
+            )
+            cur_symbols = {symbol}
+            cur_start = start
+            cur_end = end
+            cur_windows = [(symbol, start, end)]
+
+    if cur_start is not None and cur_end is not None and cur_windows:
+        chunks.append(
+            _IntrabarChunk(
+                symbols=tuple(sorted(cur_symbols)),
+                start=cur_start,
+                end=cur_end,
+                windows=tuple(cur_windows),
+            )
+        )
+    return chunks
+
+
+def _slice_verified_minute_window(
+    fine: pd.DataFrame | None,
+    main_feed: Any,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+) -> pd.DataFrame | None:
+    if fine is None or fine.empty or (main_feed and fine.attrs.get("data_feed") != main_feed):
+        return None
+    sliced = fine.loc[(fine.index >= start) & (fine.index < end)]
+    return sliced if not sliced.empty else None
+
+
 def run_stock_backtest(
     definition: RuleDefinition,
     frames: dict[str, pd.DataFrame],
     *,
     fetch_minutes=None,
+    fetch_minutes_batch: IntrabarBatchFetcher | None = None,
     minute_frames: dict[str, pd.DataFrame] | None = None,
+    intrabar_merge_gap: pd.Timedelta = INTRABAR_MERGE_GAP,
+    intrabar_max_chunk_span: pd.Timedelta = INTRABAR_MAX_CHUNK_SPAN,
+    intrabar_fetch_workers: int = INTRABAR_FETCH_WORKERS,
     **kwargs,
 ):
     """Run with intrabar handling; returns ``(result, minute_frames, fill_model)``.
 
     Bars whose high/low order decides an exit are first detected without
-    finer data.  ``fetch_minutes(symbol, start, end)`` then loads 1-minute
-    bars for those bars only (bounded); unresolved ones are reported under
-    both a conservative and an optimistic assumption.
+    finer data.  ``fetch_minutes_batch(symbols, start, end)`` (preferred) or
+    ``fetch_minutes(symbol, start, end)`` then loads 1-minute bars for those
+    bars only (bounded); unresolved ones are reported under both a
+    conservative and an optimistic assumption.
     """
     minute_frames = dict(minute_frames or {})
-    if fetch_minutes is not None and not minute_frames:
+    if (fetch_minutes_batch is not None or fetch_minutes is not None) and not minute_frames:
         probe = run_backtest(definition, frames, intrabar="conservative", **kwargs)
-        windows = probe.intrabar_windows[:MAX_INTRABAR_RESOLUTIONS]
+        windows = _dedupe_intrabar_windows(probe.intrabar_windows, MAX_INTRABAR_RESOLUTIONS)
         collected: dict[str, list[pd.DataFrame]] = {}
-        for window in windows:
-            try:
-                fine = fetch_minutes(
-                    window["symbol"], pd.Timestamp(window["start"]), pd.Timestamp(window["end"])
-                )
-            except Exception:
-                fine = None
-            main_feed = frames[window["symbol"]].attrs.get("data_feed")
-            if (
-                fine is not None
-                and not fine.empty
-                and (not main_feed or fine.attrs.get("data_feed") == main_feed)
-            ):
-                collected.setdefault(window["symbol"], []).append(fine)
+        if fetch_minutes_batch is not None and windows:
+            chunks = _coalesce_intrabar_windows(
+                windows,
+                max_merge_gap=intrabar_merge_gap,
+                max_chunk_span=intrabar_max_chunk_span,
+            )
+
+            def _fetch_chunk(chunk: _IntrabarChunk) -> dict[str, pd.DataFrame] | None:
+                try:
+                    return fetch_minutes_batch(list(chunk.symbols), chunk.start, chunk.end)
+                except Exception:
+                    return None
+
+            worker_count = min(max(1, intrabar_fetch_workers), len(chunks))
+            if worker_count == 1:
+                fetched_chunks = [_fetch_chunk(chunk) for chunk in chunks]
+            else:
+                with ThreadPoolExecutor(max_workers=worker_count) as executor:
+                    futures = [executor.submit(_fetch_chunk, chunk) for chunk in chunks]
+                    fetched_chunks = [future.result() for future in futures]
+
+            for chunk, fetched in zip(chunks, fetched_chunks, strict=True):
+                if not fetched:
+                    continue
+                for symbol, start, end in chunk.windows:
+                    frame = frames.get(symbol)
+                    main_feed = frame.attrs.get("data_feed") if frame is not None else None
+                    sliced = _slice_verified_minute_window(
+                        fetched.get(symbol), main_feed, start, end
+                    )
+                    if sliced is not None:
+                        collected.setdefault(symbol, []).append(sliced)
+        elif fetch_minutes is not None and windows:
+            for symbol, start, end in windows:
+                try:
+                    fine = fetch_minutes(symbol, start, end)
+                except Exception:
+                    fine = None
+                frame = frames.get(symbol)
+                main_feed = frame.attrs.get("data_feed") if frame is not None else None
+                sliced = _slice_verified_minute_window(fine, main_feed, start, end)
+                if sliced is not None:
+                    collected.setdefault(symbol, []).append(sliced)
         for symbol, parts in collected.items():
             merged = pd.concat(parts).sort_index()
             minute_frames[symbol] = merged[~merged.index.duplicated(keep="last")]

@@ -1250,21 +1250,24 @@ async def execute_backtest_job(
                 fractionable=fractionable,
             )
 
-            def fetch_minutes(symbol, start, end):
+            def fetch_minutes_batch(symbols, start, end):
                 return alpaca.get_bars(
-                    [symbol],
+                    symbols,
                     "1Min",
                     start.to_pydatetime(),
                     end.to_pydatetime(),
-                    use_cache=True,
+                    use_cache=False,
                     **feed_kwargs,
-                ).get(symbol)
+                )
 
             symbol_frames = {
                 symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols
             }
             result, minute_frames, fill_model = run_stock_backtest(
-                definition, symbol_frames, fetch_minutes=fetch_minutes, **run_kwargs
+                definition,
+                symbol_frames,
+                fetch_minutes_batch=fetch_minutes_batch,
+                **run_kwargs,
             )
             feed_by_symbol = {
                 symbol: frames[symbol].attrs.get("data_feed") or getattr(alpaca, "feed", "iex")
@@ -1299,15 +1302,15 @@ async def execute_backtest_job(
                 ):
                     raise ValueError("对照行情缺少标的或基准，不能生成可信对照")
 
-                def other_minutes(symbol, start, end):
+                def other_minutes_batch(symbols, start, end):
                     return alpaca.get_bars(
-                        [symbol],
+                        symbols,
                         "1Min",
                         start.to_pydatetime(),
                         end.to_pydatetime(),
-                        use_cache=True,
+                        use_cache=False,
                         feed=other,
-                    ).get(symbol)
+                    )
 
                 other_kwargs = {
                     **run_kwargs,
@@ -1318,7 +1321,7 @@ async def execute_backtest_job(
                 other_result, other_minutes_data, other_model = run_stock_backtest(
                     definition,
                     {symbol: other_frames[symbol] for symbol in definition.symbols},
-                    fetch_minutes=other_minutes,
+                    fetch_minutes_batch=other_minutes_batch,
                     **other_kwargs,
                 )
                 other_feeds = {

@@ -215,3 +215,151 @@ def test_artifact_export_is_scoped_to_run_owner(tmp_path):
             export_backtest_artifact("run", db=db, user_id=2)
         assert error.value.status_code == 404
     database_engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compare", [False, True])
+async def test_execute_backtest_job_batches_intrabar_minute_fetches_for_primary_and_compare_feed(
+    monkeypatch, tmp_path, compare
+) -> None:
+    database_engine = create_engine(f"sqlite:///{tmp_path / 'backtest-intrabar-batch.db'}")
+    Base.metadata.create_all(database_engine)
+    sessions = sessionmaker(bind=database_engine, expire_on_commit=False)
+
+    symbols = ["AAA", "BBB"]
+    index = pd.date_range("2026-01-02 05:00", periods=40, freq="B", tz="UTC")
+    definition = {
+        "name": "IntrabarBatch",
+        "symbols": symbols,
+        "timeframe": "1Day",
+        "warmup_bars": 30,
+        "entry": {
+            "children": [
+                {
+                    "type": "condition",
+                    "left": {"kind": "price", "field": "close"},
+                    "operator": "==",
+                    "right": {"kind": "number", "value": 100.25},
+                }
+            ]
+        },
+        "exit": {
+            "children": [
+                {
+                    "type": "condition",
+                    "left": {"kind": "price", "field": "close"},
+                    "operator": "<",
+                    "right": {"kind": "number", "value": 0},
+                }
+            ]
+        },
+        "position": {"mode": "fixed_qty", "value": 10},
+        "order": {"stop_loss": {"value": 5}, "take_profit": {"value": 5}},
+        "risk": {"max_symbol_pct": 100, "cooldown_bars": 0},
+    }
+    with sessions() as db:
+        strategy = Strategy(
+            id="strategy-intrabar",
+            name="IntrabarBatch",
+            description="",
+            is_template=False,
+            definition=definition,
+        )
+        run = BacktestRun(
+            id="run-intrabar", strategy_id=strategy.id, status="queued", parameters={}
+        )
+        db.add_all([strategy, run])
+        db.commit()
+
+    daily_frame = pd.DataFrame(
+        {"open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1e6},
+        index=index,
+    )
+    # Two ambiguous bars per symbol (4 windows total across AAA and BBB, 2 days apart -> 1 coalesced chunk).
+    for sig_day in (30, 32):
+        daily_frame.iloc[sig_day, daily_frame.columns.get_loc("close")] = 100.25
+        daily_frame.iloc[sig_day + 1, :4] = [100.0, 110.0, 90.0, 100.0]
+
+    minute_parts = []
+    for ambig_day in (31, 33):
+        bar_start = index[ambig_day] + pd.Timedelta(hours=8, minutes=30)
+        m_index = pd.date_range(bar_start, periods=3, freq="1min")
+        minute_parts.append(
+            pd.DataFrame(
+                [
+                    (100.0, 110.0, 100.0, 108.0),
+                    (108.0, 108.0, 90.0, 95.0),
+                    (95.0, 100.0, 95.0, 100.0),
+                ],
+                columns=["open", "high", "low", "close"],
+                index=m_index,
+            ).assign(volume=1000)
+        )
+    minute_frame = pd.concat(minute_parts).sort_index()
+
+    class FakeAlpaca:
+        def __init__(self) -> None:
+            self.minute_calls: list[tuple[list[str], str, bool]] = []
+
+        def get_bars(self, syms, timeframe, start, end, *, use_cache=False, feed="iex"):
+            if timeframe == "1Min":
+                self.minute_calls.append((list(syms), feed, use_cache))
+                start_ts = pd.Timestamp(start)
+                end_ts = pd.Timestamp(end)
+                data = {}
+                for symbol in syms:
+                    sliced = minute_frame.loc[
+                        (minute_frame.index >= start_ts) & (minute_frame.index < end_ts)
+                    ].copy()
+                    sliced.attrs["data_feed"] = feed
+                    data[symbol] = sliced
+                return data
+            data = {symbol: daily_frame.copy() for symbol in syms}
+            for value in data.values():
+                value.attrs["data_feed"] = feed
+            return data
+
+    fake_alpaca = FakeAlpaca()
+    if compare:
+        fake_alpaca._sip_history_available = True
+    monkeypatch.setattr(api, "SessionLocal", sessions)
+    payload = BacktestRequest(
+        strategy_id="strategy-intrabar",
+        symbols=symbols,
+        benchmark="AAA",
+        compare_feed=compare,
+        slippage_bps=0,
+        start=index[0].to_pydatetime(),
+        end=index[-1].to_pydatetime(),
+    )
+
+    await api.execute_backtest_job(
+        1,
+        "run-intrabar",
+        definition,
+        payload.model_dump(mode="json"),
+        fake_alpaca,
+    )
+
+    # 4 ambiguous windows (2 symbols x 2 nearby days) coalesce into 1 multi-symbol 1Min call per feed.
+    expected_calls = (
+        [(["AAA", "BBB"], "sip", False), (["AAA", "BBB"], "iex", False)]
+        if compare
+        else [(["AAA", "BBB"], "iex", False)]
+    )
+    assert fake_alpaca.minute_calls == expected_calls
+
+    with sessions() as db:
+        saved = db.get(BacktestRun, "run-intrabar")
+        assert saved is not None
+        assert saved.status == "completed"
+        assert saved.parameters["fill_model"]["ambiguous_bars"] == 4
+        assert saved.parameters["fill_model"]["resolved_bars"] == 4
+        if compare:
+            from app.models import BacktestArtifact
+            from app.services.backtest_artifacts import replay_experiment
+
+            assert saved.metrics["feed_comparison"]["valid"]
+            replayed = replay_experiment(db.get(BacktestArtifact, "run-intrabar").content)
+            assert replayed.metrics == saved.metrics
+    database_engine.dispose()

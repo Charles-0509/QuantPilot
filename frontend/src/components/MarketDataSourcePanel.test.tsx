@@ -7,6 +7,10 @@ import {
 } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  MARKET_DATA_INVALIDATE_KEYS,
+  MARKET_DATA_REMOVE_KEYS,
+} from '../queryCache'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -32,12 +36,16 @@ function show(broker: 'alpaca' | 'ibkr') {
       <MarketDataSourcePanel broker={broker} configuredSource="ibkr" />
     </QueryClientProvider>,
   )
+  return client
 }
 
 describe('market data source', () => {
   it('lets an IBKR user switch quotes and bars to Alpaca without touching broker settings', async () => {
     api.mockResolvedValue(info)
-    show('ibkr')
+    const client = show('ibkr')
+    const removeSpy = vi.spyOn(client, 'removeQueries')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+
     fireEvent.change(await screen.findByLabelText('行情来源'), {
       target: { value: 'alpaca' },
     })
@@ -47,9 +55,20 @@ describe('market data source', () => {
         body: JSON.stringify({ source: 'alpaca' }),
       }),
     )
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['connection'],
+      }),
+    )
     expect(
       api.mock.calls.some(([path]) => path === '/api/brokers/config'),
     ).toBe(false)
+    expect(removeSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      MARKET_DATA_REMOVE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      MARKET_DATA_INVALIDATE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
   })
 
   it('has no selector when Alpaca is already the broker', async () => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, PlugZap, ShieldCheck } from 'lucide-react'
 import { api } from '../api'
+import { resetBrokerQueries } from '../queryCache'
 import { Badge, Button, Callout, Card, Field, ToggleSwitch } from './UI'
 import Modal from './Modal'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
@@ -72,35 +73,6 @@ export default function BrokerSettingsPanel() {
     setNotice('')
     setTarget((current) => ({ ...current, ...patch, trading_mode: 'paper' }))
   }
-  const refresh = () => {
-    for (const key of [
-      'dashboard',
-      'portfolio',
-      'bars',
-      'watch-quotes',
-      'market-detail',
-      'performance',
-      'risk-actions',
-      'signals',
-      'engine',
-    ]) {
-      client.removeQueries({ queryKey: [key] })
-    }
-    for (const key of [
-      'broker-config',
-      'connection-config',
-      'connection',
-      'dashboard',
-      'engine',
-      'risk-settings',
-      'orders',
-      'positions',
-      'bars',
-      'quotes',
-      'signals',
-    ])
-      client.invalidateQueries({ queryKey: [key] })
-  }
   const save = useMutation({
     mutationFn: (
       body: BrokerConfig & {
@@ -121,7 +93,7 @@ export default function BrokerSettingsPanel() {
           ? '已确认 IBKR 真实账户。引擎保持暂停，请核对策略和风控后手动启动。'
           : '已保存模拟环境连接。引擎保持暂停；现金归集已关闭。',
       )
-      refresh()
+      resetBrokerQueries(client)
     },
     onError: (err: Error) => {
       setError(err.message)

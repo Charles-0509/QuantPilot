@@ -94,7 +94,7 @@ async def test_monitor_and_dashboard_share_safe_snapshot(tmp_path, monkeypatch):
             == monitor["snapshot_id"]
             == snapshot["snapshot_id"]
         )
-        assert dashboard["account"] == snapshot["account"]
+        assert dashboard["portfolio"]["account"] == snapshot["account"]
         assert [item["symbol"] for item in monitor["incidents"]] == ["SPY"]
         assert monitor["engine"]["accepting_new_orders"] is False
         assert monitor["version"] == api.health()["version"]

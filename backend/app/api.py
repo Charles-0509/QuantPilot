@@ -202,11 +202,8 @@ def metadata() -> dict[str, Any]:
     }
 
 
-@router.get("/connection")
-def connection(alpaca: AlpacaClient) -> dict[str, Any]:
-    # This endpoint is polled by the UI. It must only read the in-memory health
-    # snapshot and must never generate another Alpaca request by itself.
-    snapshot = dict(alpaca.connection_status())
+def _build_connection_payload(raw_status: dict[str, Any]) -> dict[str, Any]:
+    snapshot = dict(raw_status)
     failures = (snapshot.get("health") or {}).get("failed_operations") or []
     snapshot["execution_dependencies_ready"] = TradingEngine._accepting_new_orders(snapshot)
     snapshot["operation_issues"] = [
@@ -220,6 +217,13 @@ def connection(alpaca: AlpacaClient) -> dict[str, Any]:
     ):
         snapshot["message"] = "交易所需的基础接口可用，部分功能仍有待复核的错误"
     return snapshot
+
+
+@router.get("/connection")
+def connection(alpaca: AlpacaClient) -> dict[str, Any]:
+    # This endpoint is polled by the UI. It must only read the in-memory health
+    # snapshot and must never generate another Alpaca request by itself.
+    return _build_connection_payload(alpaca.connection_status())
 
 
 def data_keys_client(alpaca: Any, user_id: int) -> AlpacaService:
@@ -2099,12 +2103,13 @@ def execution_incident_summaries(db: Session, user_id: int) -> list[dict[str, An
     ]
 
 
-@router.get("/engine")
-def engine_status(
-    db: DbSession,
-    alpaca: AlpacaClient,
-    engine: ActiveEngine,
-    user_id: CurrentUserId,
+def _build_engine_status(
+    db: Session,
+    alpaca: Any,
+    engine: TradingEngine,
+    user_id: int,
+    *,
+    connection_status: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state = db.scalar(select(EngineState).where(EngineState.user_id == user_id))
     enabled_count = enabled_strategy_count(db, user_id)
@@ -2114,7 +2119,7 @@ def engine_status(
             ExecutionIncident.status == "active",
         )
     ).all()
-    connection = alpaca.connection_status()
+    connection = alpaca.connection_status() if connection_status is None else connection_status
     operational_status, accepting_new_orders, operational_reason = operational_engine_status(
         state.status, connection
     )
@@ -2256,6 +2261,16 @@ def engine_status(
         "active_incidents": list(active_incidents),
         "execution_incidents": execution_incident_summaries(db, user_id),
     }
+
+
+@router.get("/engine")
+def engine_status(
+    db: DbSession,
+    alpaca: AlpacaClient,
+    engine: ActiveEngine,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    return _build_engine_status(db, alpaca, engine, user_id)
 
 
 @router.get("/portfolio")
@@ -2894,11 +2909,13 @@ async def dashboard(
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
     portfolio_snapshot = await engine.portfolio_snapshot()
-    ready = portfolio_snapshot["status"] == "ok"
 
     def read() -> dict[str, Any]:
         with _session_local()() as db:
-            status = engine_status(db, alpaca, engine, user_id)
+            raw_connection = alpaca.connection_status()
+            status = _build_engine_status(
+                db, alpaca, engine, user_id, connection_status=raw_connection
+            )
             recent_events = db.scalars(
                 select(EventLog)
                 .where(EventLog.user_id == user_id)
@@ -2911,31 +2928,13 @@ async def dashboard(
                 .order_by(Signal.created_at.desc())
                 .limit(8)
             ).all()
-            signal_strategy_names = dict(
+            strategy_names = dict(
                 db.execute(
                     select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)
                 ).all()
             )
             return {
-                "connection": connection(alpaca),
-                "account": portfolio_snapshot.get("account"),
-                "positions": portfolio_snapshot.get("positions"),
-                "orders": portfolio_snapshot.get("orders"),
-                "clock": (
-                    {
-                        "is_open": portfolio_snapshot["market_open"],
-                        "next_open": portfolio_snapshot.get("next_open"),
-                        "next_close": portfolio_snapshot.get("next_close"),
-                    }
-                    if ready
-                    else None
-                ),
-                "availability": {
-                    key: "fresh" if ready else "unavailable"
-                    for key in ("account", "positions", "orders", "clock")
-                },
-                "data_errors": {} if ready else {"account": "账户快照未通过核对"},
-                "snapshot_at": portfolio_snapshot["as_of"],
+                "connection": _build_connection_payload(raw_connection),
                 "portfolio": portfolio_snapshot,
                 "engine": status,
                 "events": [
@@ -2953,7 +2952,7 @@ async def dashboard(
                         "id": row.id,
                         "symbol": row.symbol,
                         "strategy_id": row.strategy_id,
-                        "strategy_name": signal_strategy_names.get(row.strategy_id),
+                        "strategy_name": strategy_names.get(row.strategy_id),
                         "action": row.action,
                         "price": row.price,
                         "reason": row.reason,
@@ -2962,20 +2961,34 @@ async def dashboard(
                     }
                     for row in recent_signals
                 ],
-                "fills": recent_fills(db, user_id, account=order_state.account_scope(alpaca)),
+                "fills": recent_fills(
+                    db,
+                    user_id,
+                    account=order_state.account_scope(alpaca),
+                    strategy_names=strategy_names,
+                ),
             }
 
     return await asyncio.to_thread(read)
 
 
 def recent_fills(
-    db: Session, user_id: int, limit: int = 12, *, account: str | None = None
+    db: Session,
+    user_id: int,
+    limit: int = 12,
+    *,
+    account: str | None = None,
+    strategy_names: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Latest strategy fills with execution price, including bracket/OCO stop and take-profit legs."""
-    names = dict(
-        db.execute(
-            select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)
-        ).all()
+    names = (
+        strategy_names
+        if strategy_names is not None
+        else dict(
+            db.execute(
+                select(Strategy.id, Strategy.name).where(Strategy.owner_user_id == user_id)
+            ).all()
+        )
     )
     statement = select(OrderRecord).where(
         OrderRecord.user_id == user_id,

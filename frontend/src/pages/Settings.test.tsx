@@ -8,6 +8,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BROKER_INVALIDATE_KEYS, BROKER_REMOVE_KEYS } from '../queryCache'
 import SettingsPage from './Settings'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -26,14 +27,17 @@ function renderPage(url = '/settings') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  return render(
-    <MemoryRouter initialEntries={[url]}>
-      <QueryClientProvider client={client}>
-        <SettingsPage />
-        <LocationSpy />
-      </QueryClientProvider>
-    </MemoryRouter>,
-  )
+  return {
+    ...render(
+      <MemoryRouter initialEntries={[url]}>
+        <QueryClientProvider client={client}>
+          <SettingsPage />
+          <LocationSpy />
+        </QueryClientProvider>
+      </MemoryRouter>,
+    ),
+    client,
+  }
 }
 
 describe('SettingsPage', () => {
@@ -286,6 +290,103 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('link', { name: '打开自动交易' })).toHaveAttribute(
       'href',
       '/trading',
+    )
+  })
+
+  it('resets broker query caches when saving and removing Alpaca credentials', async () => {
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/connection')
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          source: 'web',
+          message: '连接正常',
+        })
+      if (path === '/api/connection/config' && !init)
+        return Promise.resolve({
+          configured: true,
+          paper: true,
+          source: 'web',
+          api_key_hint: '...ABCD',
+          feed: 'iex',
+          updated_at: null,
+        })
+      if (path === '/api/brokers/config')
+        return Promise.resolve({
+          broker: 'alpaca',
+          trading_mode: 'paper',
+          ibkr_gateway_url: 'https://127.0.0.1:5000/v1/api',
+          ibkr_account_id: '',
+          ibkr_verify_tls: true,
+          revision: 0,
+          market_data_source: 'alpaca',
+        })
+      if (path === '/api/brokers/market-data')
+        return Promise.resolve({
+          source: 'alpaca',
+          label: 'Alpaca 免费行情',
+          live: 'IEX',
+          history: 'SIP',
+        })
+      return Promise.resolve({
+        configured: true,
+        paper: true,
+        source: 'web',
+        api_key_hint: '...ABCD',
+        feed: 'iex',
+        updated_at: null,
+      })
+    })
+
+    const { client } = renderPage()
+    const keyInput = await screen.findByLabelText('API Key ID')
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+
+    const removeSpy = vi.spyOn(client, 'removeQueries')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+
+    fireEvent.change(keyInput, { target: { value: 'PK-NEW1' } })
+    fireEvent.change(screen.getByLabelText('API Secret Key'), {
+      target: { value: 'secret-new' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '验证并保存连接' }))
+
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['market-data-info'],
+      }),
+    )
+    expect(removeSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_REMOVE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_INVALIDATE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+
+    removeSpy.mockClear()
+    invalidateSpy.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: '移除网页配置' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认移除' }))
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/api/connection/config', {
+        method: 'DELETE',
+      }),
+    )
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['market-data-info'],
+      }),
+    )
+    expect(removeSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_REMOVE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_INVALIDATE_KEYS.map((key) => ({ queryKey: [key] })),
     )
   })
 })

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { Link, useLocation } from 'react-router-dom'
 import { api, ApiError, formatTime } from '../api'
+import { resetBrokerQueries } from '../queryCache'
 import {
   Badge,
   Button,
@@ -81,25 +82,6 @@ export default function SettingsPage() {
     }
   }, [location.hash, connection.isLoading, config.isLoading])
 
-  const refresh = () => {
-    for (const key of [
-      'dashboard',
-      'portfolio',
-      'bars',
-      'watch-quotes',
-      'market-detail',
-      'performance',
-      'signals',
-      'engine',
-    ]) {
-      client.removeQueries({ queryKey: [key] })
-    }
-    client.invalidateQueries({ queryKey: ['connection'] })
-    client.invalidateQueries({ queryKey: ['connection-config'] })
-    client.invalidateQueries({ queryKey: ['dashboard'] })
-    client.invalidateQueries({ queryKey: ['engine'] })
-    client.invalidateQueries({ queryKey: ['market-data-info'] })
-  }
   const save = useMutation({
     mutationFn: () =>
       api<ConnectionConfig>('/api/connection/config', {
@@ -120,7 +102,7 @@ export default function SettingsPage() {
           ? 'Alpaca 行情密钥已验证并保存，行情来源已更新；IBKR 交易不受影响。'
           : 'Alpaca Paper 配置已验证并保存。交易引擎已暂停，请在自动交易页面确认后重新启动。',
       )
-      refresh()
+      resetBrokerQueries(client)
     },
     onError: (error: Error) =>
       setFormError(
@@ -140,7 +122,7 @@ export default function SettingsPage() {
       setRemoveModalOpen(false)
       setSavedCredentials(false)
       setNotice('当前账户的网页 Alpaca 配置已移除，交易引擎保持暂停。')
-      refresh()
+      resetBrokerQueries(client)
     },
     onError: (error: Error) => {
       const msg =

@@ -7,6 +7,7 @@ import {
 } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BROKER_INVALIDATE_KEYS, BROKER_REMOVE_KEYS } from '../queryCache'
 import BrokerSettingsPanel from './BrokerSettingsPanel'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -194,5 +195,37 @@ describe('IBKR real-account consent', () => {
     expect(
       api.mock.calls.filter(([p]) => p.endsWith('/live-challenge')),
     ).toHaveLength(2)
+  })
+  it('resets active broker and market data query caches on save without defunct keys', async () => {
+    const client = renderPanel()
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    const removeSpy = vi.spyOn(client, 'removeQueries')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+
+    fireEvent.click(screen.getByRole('button', { name: '保存券商与账户' }))
+
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/brokers/config',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    )
+    await waitFor(() =>
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['market-data-info'],
+      }),
+    )
+
+    expect(removeSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_REMOVE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+    expect(invalidateSpy.mock.calls.map(([arg]) => arg)).toEqual(
+      BROKER_INVALIDATE_KEYS.map((key) => ({ queryKey: [key] })),
+    )
+    for (const defunctKey of ['orders', 'positions', 'quotes']) {
+      expect(invalidateSpy).not.toHaveBeenCalledWith({
+        queryKey: [defunctKey],
+      })
+    }
   })
 })

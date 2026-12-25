@@ -1,6 +1,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Server } from 'lucide-react'
 import { api } from '../api'
+import { resetMarketDataQueries } from '../queryCache'
 import type { MarketDataInfo } from '../types'
 import { Badge, Callout, Card, ErrorPanel, Field } from './UI'
 import { useMarketDataInfo } from './marketDataHooks'
@@ -21,15 +22,7 @@ export default function MarketDataSourcePanel({
         body: JSON.stringify({ source }),
       }),
     onSuccess: () => {
-      for (const key of [
-        'bars',
-        'watch-quotes',
-        'market-detail',
-        'performance',
-      ])
-        client.removeQueries({ queryKey: [key] })
-      for (const key of ['market-data-info', 'broker-config', 'connection'])
-        client.invalidateQueries({ queryKey: [key] })
+      resetMarketDataQueries(client)
     },
   })
   if (broker === 'alpaca') {

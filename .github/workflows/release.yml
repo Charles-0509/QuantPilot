@@ -18,10 +18,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      is_latest: ${{ steps.validate-version.outputs.is_latest }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Validate tag format and version parity
+        id: validate-version
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -30,11 +33,13 @@ jobs:
           import json
           import os
           import re
+          import subprocess
           import sys
           from pathlib import Path
 
+          semver_re = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
           tag = os.environ.get("RELEASE_TAG", "")
-          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+          if not semver_re.fullmatch(tag):
               print(
                   f"Error: RELEASE_TAG {tag!r} does not match semantic version tag format vX.Y.Z",
                   file=sys.stderr,
@@ -76,6 +81,32 @@ jobs:
                   file=sys.stderr,
               )
               sys.exit(1)
+
+          current_ver = tuple(int(part) for part in tag_version.split("."))
+          raw_tags = subprocess.check_output(
+              ["git", "ls-remote", "--tags", "--refs", "origin", "refs/tags/v*"],
+              text=True,
+          )
+          remote_versions = []
+          for line in raw_tags.splitlines():
+              parts = line.split("\t", 1)
+              if len(parts) != 2:
+                  continue
+              ref_name = parts[1].removeprefix("refs/tags/")
+              match = semver_re.fullmatch(ref_name)
+              if match:
+                  remote_versions.append(tuple(int(part) for part in match.groups()))
+
+          highest_ver = max(remote_versions, default=current_ver)
+          is_latest = current_ver >= highest_ver
+          is_latest_str = "true" if is_latest else "false"
+          print(f"Highest remote semver:   {'.'.join(map(str, highest_ver))}")
+          print(f"Is latest release:       {is_latest_str}")
+
+          github_output = os.environ.get("GITHUB_OUTPUT")
+          if github_output:
+              with open(github_output, "a", encoding="utf-8") as fh:
+                  fh.write(f"is_latest={is_latest_str}\n")
           PY
 
       - uses: actions/setup-python@v7
@@ -161,7 +192,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ needs.verify.outputs.is_latest }}
 
       - name: Build and push multi-architecture image
         id: build-push
@@ -185,7 +216,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: publish-image
+    needs: [verify, publish-image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -215,16 +246,27 @@ jobs:
             dist/release/docker-compose.yml
             dist/release/SHA256SUMS
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
+          IS_LATEST: ${{ needs.verify.outputs.is_latest }}
         run: |
-          gh release create "$RELEASE_TAG" \
-            dist/release/install.sh \
-            dist/release/quan \
-            dist/release/docker-compose.yml \
-            dist/release/SHA256SUMS \
-            --title "$RELEASE_TAG" \
-            --generate-notes \
-            --verify-tag
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              dist/release/install.sh \
+              dist/release/quan \
+              dist/release/docker-compose.yml \
+              dist/release/SHA256SUMS \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              dist/release/install.sh \
+              dist/release/quan \
+              dist/release/docker-compose.yml \
+              dist/release/SHA256SUMS \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              --verify-tag \
+              --latest="$IS_LATEST"
+          fi

@@ -40,7 +40,7 @@ REPO_SLUG="${REPO_SLUG:-Charles-0509/QuantPilot}"
 IMAGE="${IMAGE:-ghcr.io/charles-0509/quantpilot:latest}"
 QUAN_BIN_PATH="${QUAN_BIN_PATH:-/usr/local/bin/quan}"
 HEALTH_URL="http://127.0.0.1:${QUANTPILOT_PORT}/api/health"
-GITHUB_API="https://api.github.com/repos/${REPO_SLUG}/tags?per_page=100"
+GITHUB_API="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
 DATA_OWNER="10001:10001"
 HEALTH_CHECK_ATTEMPTS="${QUAN_HEALTH_CHECK_ATTEMPTS:-30}"
 HEALTH_CHECK_INTERVAL="${QUAN_HEALTH_CHECK_INTERVAL:-2}"
@@ -84,7 +84,7 @@ local_version() {
 }
 
 latest_version() {
-    local response versions latest
+    local response latest
     if ! response="$(curl -fsSL --max-time 15 \
         -H 'Accept: application/vnd.github+json' \
         -H 'User-Agent: QuantPilot-quan' \
@@ -92,10 +92,9 @@ latest_version() {
         echo "$(message "错误：无法从 GitHub 查询 QuantPilot 最新版本。" "Error: Unable to query the latest QuantPilot version from GitHub.")" >&2
         return 1
     fi
-    versions="$(printf '%s\n' "$response" \
-        | grep -oE '"name"[[:space:]]*:[[:space:]]*"v[0-9]+\.[0-9]+\.[0-9]+"' \
-        | sed -E 's/.*"v([0-9]+\.[0-9]+\.[0-9]+)"/\1/' || true)"
-    latest="$(printf '%s\n' "$versions" | sed '/^$/d' | sort -V | tail -n 1)"
+    latest="$(printf '%s\n' "$response" \
+        | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' \
+        | head -n 1)"
     if [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         echo "$(message "错误：GitHub 未返回有效的 QuantPilot 稳定版本。" "Error: GitHub did not return a stable QuantPilot version.")" >&2
         return 1

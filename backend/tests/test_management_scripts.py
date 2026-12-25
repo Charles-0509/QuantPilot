@@ -89,6 +89,7 @@ if [[ "$url" == *"/api/health" ]]; then
   fi
   printf '%s\n' "${FAKE_HEALTH_JSON:-{\"status\":\"ok\",\"paper\":true,\"version\":\"1.3.4\"}}"
 elif [[ "$url" == *"api.github.com"*"/releases/latest"* ]]; then
+  [[ "${FAKE_LATEST_RELEASE_MISSING:-0}" == "1" ]] && exit 22
   printf '%s\n' "${FAKE_LATEST_RELEASE_JSON:-{\"tag_name\":\"v1.3.4\"}}"
 elif [[ "$url" == *"api.github.com"* ]]; then
   printf '%s\n' "$FAKE_TAGS_JSON"
@@ -204,15 +205,24 @@ def test_quan_update_reports_newer_version_and_ignores_prerelease(tmp_path: Path
     write_quan_config(config, install_dir)
     environment["QUAN_CONFIG_FILE"] = str(config)
     environment["FAKE_HEALTH_JSON"] = '{"status":"ok","paper":true,"version":"1.3.1"}'
-    environment["FAKE_TAGS_JSON"] = (
-        '[{"name":"v1.4.0-beta.1"},{"name":"v1.3.4"},{"name":"not-a-version"}]'
-    )
+    environment["FAKE_TAGS_JSON"] = '[{"name":"v1.9.9"}]'
+    environment["FAKE_LATEST_RELEASE_JSON"] = '{"tag_name":"v1.3.4"}'
 
     result = run_script(QUAN, "update", env=environment)
 
     assert result.returncode == 0, result.stderr
     assert "quantpilot 1.3.1 -> 1.3.4" in result.stdout
     assert "Run 'quan upgrade' to update." in result.stdout
+
+    environment["FAKE_LATEST_RELEASE_JSON"] = '{"tag_name":"v1.4.0-beta.1"}'
+    prerelease = run_script(QUAN, "update", env=environment)
+    assert prerelease.returncode != 0
+    assert "stable QuantPilot version" in prerelease.stderr
+
+    environment["FAKE_LATEST_RELEASE_MISSING"] = "1"
+    missing = run_script(QUAN, "update", env=environment)
+    assert missing.returncode != 0
+    assert "Unable to query the latest QuantPilot version from GitHub" in missing.stderr
 
 
 def test_quan_update_fails_when_container_is_unavailable(tmp_path: Path) -> None:
@@ -617,6 +627,13 @@ def test_release_workflow_and_docs_enforce_checksum_verification() -> None:
     assert "SHA256SUMS" in workflow_text
     assert "install.sh" in workflow_text
     assert "quan" in workflow_text
+    assert "is_latest: ${{ steps.validate-version.outputs.is_latest }}" in workflow_text
+    assert "type=raw,value=latest,enable=${{ needs.verify.outputs.is_latest }}" in workflow_text
+    assert "needs: [verify, publish-image]" in workflow_text
+    assert 'gh release view "$RELEASE_TAG"' in workflow_text
+    assert 'gh release upload "$RELEASE_TAG"' in workflow_text
+    assert "--clobber" in workflow_text
+    assert '--latest="$IS_LATEST"' in workflow_text
 
     for doc in (README_FILE, DEPLOYMENT_DOC):
         text = doc.read_text()

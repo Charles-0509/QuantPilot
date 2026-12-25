@@ -50,6 +50,14 @@ pre-commit run end-of-file-fixer --all-files
 pre-commit run check-merge-conflict --all-files
 ```
 
+## Supply-Chain Pinning Checks
+
+Verify that every GitHub Actions `uses:` step is pinned to a 40-character commit SHA and every `Dockerfile` image reference is pinned by SHA-256 digest:
+
+```bash
+python3 scripts/verify_supply_chain_pins.py
+```
+
 ## Docker Build and Startup Smoke Test
 
 `Dockerfile` installs only runtime dependencies via `uv sync --frozen --no-dev --no-install-project` and runs as non-root user `quantpilot` (`10001:10001`).

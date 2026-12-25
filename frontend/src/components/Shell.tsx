@@ -167,6 +167,12 @@ export default function Shell() {
       ? [{ to: '/users', label: '用户管理', icon: Users }]
       : []),
   ]
+  const activeRouteLabel =
+    navItems.find(({ to }) =>
+      to === '/'
+        ? location.pathname === '/'
+        : location.pathname === to || location.pathname.startsWith(`${to}/`),
+    )?.label ?? ''
   const paperSealLabel =
     connection.data?.broker === 'ibkr'
       ? connection.data.paper === false
@@ -268,6 +274,7 @@ export default function Shell() {
               </NavLink>
             ))}
           </nav>
+          <span className="mobile-route-title">{activeRouteLabel}</span>
           <button
             ref={menuToggleRef}
             type="button"

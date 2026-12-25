@@ -233,6 +233,9 @@ body::before {
   line-height: 1.5;
   color: #576981;
 }
+.mobile-route-title {
+  display: none;
+}
 .button.mobile-menu-toggle {
   display: none;
 }
@@ -610,10 +613,14 @@ body::before {
   color: var(--text);
   font-size: 12px;
   font-weight: 650;
+  white-space: nowrap;
   transition:
     transform 0.16s ease,
     border-color 0.16s ease,
     background 0.16s ease;
+}
+.button svg {
+  flex-shrink: 0;
 }
 .button:hover:not(:disabled) {
   transform: translateY(-1px);
@@ -772,6 +779,7 @@ select option {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 16px;
 }
 .form-section-title h3 {
@@ -1838,11 +1846,13 @@ select option {
   .sidebar {
     position: sticky;
     height: auto;
+    min-height: 60px;
     top: 0;
-    padding: 12px 14px;
+    padding: 10px 14px;
     flex-direction: row;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
+    gap: 10px;
     overflow: hidden;
     z-index: 12;
   }
@@ -1862,25 +1872,25 @@ select option {
     border-radius: 11px;
   }
   .sidebar > nav {
+    display: none;
+  }
+  .mobile-route-title {
+    display: block;
     flex: 1;
     min-width: 0;
-    flex-direction: row;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .sidebar > nav::-webkit-scrollbar {
-    display: none;
-  }
-  .sidebar > nav .nav-item {
-    min-width: max-content;
-    padding: 9px 10px;
-  }
-  .sidebar > nav .nav-item.active::before {
-    display: none;
+    text-align: center;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .button.mobile-menu-toggle {
     display: inline-flex;
     flex: 0 0 auto;
+    width: 38px;
+    height: 38px;
   }
   .topbar {
     top: 60px;
@@ -1911,9 +1921,10 @@ select option {
   }
   .engine-hero {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
   }
   .engine-actions {
+    width: 100%;
     justify-content: flex-start;
   }
 }
@@ -1928,14 +1939,43 @@ select option {
     font-size: 27px;
   }
   .button {
-    flex: 1;
+    flex: 0 1 auto;
   }
   .icon-button,
   .mobile-menu-toggle {
     flex: 0 0 auto;
   }
+  .engine-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .engine-actions .button {
+    width: 100%;
+    min-height: 42px;
+  }
+  .page-actions {
+    gap: 8px;
+  }
+  .page-actions > .button,
+  .page-actions > a {
+    flex: 1 1 auto;
+  }
+  .page-actions > a > .button {
+    width: 100%;
+  }
+  .form-section-title {
+    gap: 12px;
+  }
+  .form-section-title > div {
+    flex: 1 1 100%;
+  }
+  .form-section-title > .button {
+    width: 100%;
+    flex: 0 0 auto;
+  }
   .strategy-actions .button {
-    flex: 1;
+    flex: 1 1 auto;
   }
   .auth-panel {
     padding: 24px 20px;

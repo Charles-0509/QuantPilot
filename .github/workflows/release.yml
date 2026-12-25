@@ -173,6 +173,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            QUANTPILOT_RELEASE=${{ github.ref_name }}
+            OCI_IMAGE_REVISION=${{ github.sha }}
+            OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

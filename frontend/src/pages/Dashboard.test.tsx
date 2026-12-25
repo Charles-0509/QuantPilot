@@ -6,6 +6,7 @@ import {
   WsStatusContext,
   type WsConnectionState,
 } from '../components/shellContext'
+import type { DashboardData } from '../types'
 import Dashboard from './Dashboard'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -602,5 +603,71 @@ describe('Dashboard live event stream badge', () => {
     expect(
       api.mock.calls.filter(([path]) => path === '/api/dashboard').length,
     ).toBeGreaterThanOrEqual(2)
+  })
+  it('renders cleanly from canonical DashboardData without legacy top-level portfolio keys', async () => {
+    const payload: DashboardData = {
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
+      portfolio: {
+        as_of: '2026-12-20T14:45:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: true,
+        account: {
+          equity: 125000,
+          last_equity: 120000,
+          cash: 75000,
+          buying_power: 200000,
+          market_value: 50000,
+          day_change: 5000,
+          day_change_pct: 4.17,
+          exposure_pct: 40,
+          trading_blocked: false,
+        },
+        positions: [
+          {
+            symbol: 'SPY',
+            qty: 100,
+            side: 'long',
+            avg_entry_price: 490,
+            current_price: 500,
+            market_value: 50000,
+            cost_basis: 49000,
+            unrealized_pl: 1000,
+            unrealized_plpc: 0.02,
+            change_today_pct: 1.2,
+            owners: [],
+            strategy_qty: 0,
+            unattributed_qty: 100,
+          },
+        ],
+        orders: [],
+      },
+      engine: {
+        status: 'running',
+        operational_status: 'active',
+        accepting_new_orders: true,
+        enabled_strategies: 1,
+        reason: 'ok',
+        last_heartbeat: '2026-12-20T14:45:00Z',
+      },
+      events: [],
+      signals: [],
+      fills: [],
+    }
+    api.mockResolvedValue(payload)
+    renderPage('connected')
+    expect(await screen.findByText('US$125000.00')).toBeInTheDocument()
+    expect(screen.getByText('1 只')).toBeInTheDocument()
+    expect(screen.getByText('美股交易中')).toBeInTheDocument()
   })
 })

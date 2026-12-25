@@ -602,17 +602,6 @@ export type DataAvailability = 'fresh' | 'stale' | 'unavailable' | boolean
 
 export type DashboardData = {
   connection: ConnectionStatus
-  account: Record<string, string | number | boolean> | null
-  positions: Array<Record<string, string | number>> | null
-  orders: Array<Record<string, string | number>> | null
-  clock: Record<string, string | boolean> | null
-  availability?: Partial<
-    Record<'account' | 'positions' | 'orders' | 'clock', DataAvailability>
-  >
-  data_errors?: Partial<
-    Record<'account' | 'positions' | 'orders' | 'clock', string>
-  >
-  snapshot_at?: string
   portfolio?: PortfolioSnapshot
   engine: EngineStatus
   events: Array<{

@@ -6242,6 +6242,73 @@ class TradingEngine:
             return "引擎或策略已停用"
         return ""
 
+    async def _reject_if_validation_entry_blocked(
+        self,
+        signal: Signal,
+        strategy: Strategy,
+        payload: dict[str, Any],
+        open_orders: list[dict[str, Any]],
+    ) -> bool:
+        current_definition = RuleDefinition.model_validate(strategy.definition)
+        validation_reason = await asyncio.to_thread(
+            self._validation_entry_reason,
+            strategy.id,
+            current_definition,
+            signal_id=signal.id,
+            qty=as_float(payload.get("qty")),
+            notional=as_float(payload.get("notional")),
+        )
+        if not validation_reason:
+            return False
+        await asyncio.to_thread(
+            self._update_signal_state,
+            signal.id,
+            "rejected",
+            extra={"error": validation_reason},
+        )
+        self._remove_pending_reservation(open_orders, signal.id)
+        return True
+
+    async def _mark_ibkr_pending_reconciliation(self, signal_id: str) -> None:
+        if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
+            return
+        # IBKR's recent-order list cannot establish a permanent
+        # 404 by cOID. Persist the attempt before a possible POST;
+        # after a crash, absence remains unknown and is never replayed.
+        await asyncio.to_thread(
+            self._update_signal_state,
+            signal_id,
+            "pending_reconciliation",
+            extra={
+                "broker": "ibkr",
+                "broker_account_id": getattr(self.alpaca, "account_id", ""),
+                "ibkr_submission_started_at": datetime.now(UTC).isoformat(),
+            },
+        )
+
+    async def _submit_entry_order(
+        self,
+        signal: Signal,
+        payload: dict[str, Any],
+        client_order_id: str,
+        *,
+        short: bool = False,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "symbol": signal.symbol,
+            "qty": as_float(payload.get("qty")) or None,
+            "notional": None,
+            "order_type": str(payload.get("order_type") or "market"),
+            "time_in_force": self._entry_time_in_force(payload),
+            "client_order_id": client_order_id,
+            "limit_price": payload.get("limit_price"),
+            "stop_price": payload.get("stop_price"),
+            "take_price": payload.get("take_price"),
+        }
+        if short:
+            kwargs["side"] = "sell"
+        return await asyncio.to_thread(self.alpaca.submit_entry_order, **kwargs)
+
     async def _submit_pending_signal(
         self,
         signal_id: str,
@@ -6558,10 +6625,10 @@ class TradingEngine:
                         extra={"qty": qty},
                     )
 
-                async def mark_submission() -> None:
-                    markers: dict[str, Any] = {
-                        "submission_started_at": datetime.now(UTC).isoformat()
-                    }
+                async def mark_submission(*, skip_ibkr: bool = False) -> None:
+                    if skip_ibkr and getattr(self.alpaca, "broker_name", "alpaca") == "ibkr":
+                        return
+                    markers: dict[str, Any] = {"submission_started_at": datetime.now(UTC).isoformat()}
                     if signal.action in ENTRY_ACTIONS:
                         markers.update(
                             exposure_pending=True,
@@ -6575,40 +6642,16 @@ class TradingEngine:
                     )
 
                 if signal.action == "short":
-                    current_definition = RuleDefinition.model_validate(current_strategy.definition)
-                    validation_reason = await asyncio.to_thread(
-                        self._validation_entry_reason,
-                        current_strategy.id,
-                        current_definition,
-                        signal_id=signal.id,
-                        qty=as_float(payload.get("qty")),
-                        notional=as_float(payload.get("notional")),
-                    )
-                    if validation_reason:
-                        await asyncio.to_thread(
-                            self._update_signal_state,
-                            signal.id,
-                            "rejected",
-                            extra={"error": validation_reason},
-                        )
-                        self._remove_pending_reservation(open_orders, signal.id)
+                    if await self._reject_if_validation_entry_blocked(
+                        signal, current_strategy, payload, open_orders
+                    ):
                         return True
                     await self._verify_short_entry_capacity(
                         signal.symbol, as_float(payload.get("qty"))
                     )
                     await mark_submission()
-                    order = await asyncio.to_thread(
-                        self.alpaca.submit_entry_order,
-                        symbol=signal.symbol,
-                        qty=as_float(payload.get("qty")) or None,
-                        notional=None,
-                        order_type=str(payload.get("order_type") or "market"),
-                        time_in_force=self._entry_time_in_force(payload),
-                        client_order_id=client_order_id,
-                        limit_price=payload.get("limit_price"),
-                        stop_price=payload.get("stop_price"),
-                        take_price=payload.get("take_price"),
-                        side="sell",
+                    order = await self._submit_entry_order(
+                        signal, payload, client_order_id, short=True
                     )
                 elif signal.action == "cover":
                     await self._verify_cover_capacity(
@@ -6626,38 +6669,11 @@ class TradingEngine:
                         "buy",
                     )
                 elif signal.action == "buy":
-                    current_definition = RuleDefinition.model_validate(current_strategy.definition)
-                    validation_reason = await asyncio.to_thread(
-                        self._validation_entry_reason,
-                        current_strategy.id,
-                        current_definition,
-                        signal_id=signal.id,
-                        qty=as_float(payload.get("qty")),
-                        notional=as_float(payload.get("notional")),
-                    )
-                    if validation_reason:
-                        await asyncio.to_thread(
-                            self._update_signal_state,
-                            signal.id,
-                            "rejected",
-                            extra={"error": validation_reason},
-                        )
-                        self._remove_pending_reservation(open_orders, signal.id)
+                    if await self._reject_if_validation_entry_blocked(
+                        signal, current_strategy, payload, open_orders
+                    ):
                         return True
-                    if getattr(self.alpaca, "broker_name", "alpaca") == "ibkr":
-                        # IBKR's recent-order list cannot establish a permanent
-                        # 404 by cOID. Persist the attempt before a possible POST;
-                        # after a crash, absence remains unknown and is never replayed.
-                        await asyncio.to_thread(
-                            self._update_signal_state,
-                            signal.id,
-                            "pending_reconciliation",
-                            extra={
-                                "broker": "ibkr",
-                                "broker_account_id": getattr(self.alpaca, "account_id", ""),
-                                "ibkr_submission_started_at": datetime.now(UTC).isoformat(),
-                            },
-                        )
+                    await self._mark_ibkr_pending_reconciliation(signal.id)
                     if current_risk_settings and getattr(
                         current_risk_settings, "cash_sweep_enabled", False
                     ):
@@ -6682,40 +6698,17 @@ class TradingEngine:
                                 error=RuntimeError("等待现金管理赎回和余额确认，尚未提交买单"),
                             )
                             return False
-                    if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
-                        await mark_submission()
-                    order = await asyncio.to_thread(
-                        self.alpaca.submit_entry_order,
-                        symbol=signal.symbol,
-                        qty=as_float(payload.get("qty")) or None,
-                        notional=None,
-                        order_type=str(payload.get("order_type") or "market"),
-                        time_in_force=self._entry_time_in_force(payload),
-                        client_order_id=client_order_id,
-                        limit_price=payload.get("limit_price"),
-                        stop_price=payload.get("stop_price"),
-                        take_price=payload.get("take_price"),
-                    )
+                    await mark_submission(skip_ibkr=True)
+                    order = await self._submit_entry_order(signal, payload, client_order_id)
                 else:
-                    if getattr(self.alpaca, "broker_name", "alpaca") == "ibkr":
-                        await asyncio.to_thread(
-                            self._update_signal_state,
-                            signal.id,
-                            "pending_reconciliation",
-                            extra={
-                                "broker": "ibkr",
-                                "broker_account_id": getattr(self.alpaca, "account_id", ""),
-                                "ibkr_submission_started_at": datetime.now(UTC).isoformat(),
-                            },
-                        )
+                    await self._mark_ibkr_pending_reconciliation(signal.id)
                     await self._verify_long_only_sell_capacity(
                         signal.symbol,
                         as_float(payload.get("qty")),
                         client_order_id,
                         strategy_id=signal.strategy_id,
                     )
-                    if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
-                        await mark_submission()
+                    await mark_submission(skip_ibkr=True)
                     order = await asyncio.to_thread(
                         self.alpaca.submit_exit_order,
                         signal.symbol,

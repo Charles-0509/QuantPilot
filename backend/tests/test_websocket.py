@@ -1,6 +1,5 @@
 import asyncio
 
-import pytest
 from app.services import websocket as websocket_module
 from app.services.websocket import WebSocketManager
 
@@ -17,7 +16,6 @@ class FakeSocket:
         self.messages.append(payload)
 
 
-@pytest.mark.asyncio
 async def test_websocket_events_are_sent_only_to_the_owning_user() -> None:
     manager = WebSocketManager()
     first = FakeSocket()
@@ -31,7 +29,6 @@ async def test_websocket_events_are_sent_only_to_the_owning_user() -> None:
     assert second.messages == [{"event": "signal", "data": {"symbol": "GOOGL"}}]
 
 
-@pytest.mark.asyncio
 async def test_slow_websocket_does_not_block_other_clients(monkeypatch) -> None:
     manager = WebSocketManager()
     fast = FakeSocket()

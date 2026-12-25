@@ -77,7 +77,6 @@ def grant(db, payload, user=7):
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("phrase", ["", "我同意", "我同意并确认 "])
 async def test_direct_live_request_requires_exact_phrase(context, phrase):
     db, runtime = context
@@ -91,7 +90,6 @@ async def test_direct_live_request_requires_exact_phrase(context, phrase):
     assert db.get(BrokerSettings, 7) is None
 
 
-@pytest.mark.asyncio
 async def test_correct_phrase_without_modal_challenge_is_rejected(context):
     db, runtime = context
     with pytest.raises(HTTPException) as exc:
@@ -103,7 +101,6 @@ async def test_correct_phrase_without_modal_challenge_is_rejected(context):
     assert exc.value.status_code == 409
 
 
-@pytest.mark.asyncio
 async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(context):
     db, runtime = context
     token = grant(db, target())
@@ -164,7 +161,6 @@ async def test_live_consent_is_one_use_and_revoked_by_paper_or_other_broker(cont
     assert db.scalar(select(EngineState)).status == "paused"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["account", "gateway", "user", "expired"])
 async def test_confirmation_cannot_cross_context(context, kind):
     db, runtime = context
@@ -190,7 +186,6 @@ async def test_confirmation_cannot_cross_context(context, kind):
     assert db.get(BrokerSettings, 7) is None
 
 
-@pytest.mark.asyncio
 async def test_alpaca_cannot_be_changed_to_live(context):
     db, runtime = context
     with pytest.raises(HTTPException) as exc:

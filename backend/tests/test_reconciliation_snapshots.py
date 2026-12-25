@@ -86,7 +86,6 @@ def audit_engine(tmp_path, monkeypatch):
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_partial_exit_torn_pair_retries_without_cancel_or_ownership_reset(audit_engine):
     engine, broker, sessions = audit_engine
     broker.fill_race = True
@@ -99,7 +98,6 @@ async def test_partial_exit_torn_pair_retries_without_cancel_or_ownership_reset(
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("unsafe", ["oversell", "short", "ownership"])
 async def test_unexplained_violations_quarantine_without_partial_fill_grace(audit_engine, unsafe):
     engine, broker, sessions = audit_engine
@@ -129,7 +127,6 @@ async def test_unexplained_violations_quarantine_without_partial_fill_grace(audi
     )
 
 
-@pytest.mark.asyncio
 async def test_persistent_explainable_mismatch_is_bounded_and_keeps_evidence(audit_engine):
     engine, broker, sessions = audit_engine
     await engine.reconcile_orders()
@@ -143,7 +140,6 @@ async def test_persistent_explainable_mismatch_is_bounded_and_keeps_evidence(aud
     assert broker.cancel_calls == ["exit"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("response_lost", [True, False])
 async def test_bracket_cancel_failure_rechecks_final_state_and_retries(audit_engine, response_lost):
     engine, broker, sessions = audit_engine
@@ -198,7 +194,6 @@ async def test_bracket_cancel_failure_rechecks_final_state_and_retries(audit_eng
         assert db.get(OrderRecord, "take").status == "canceled"
 
 
-@pytest.mark.asyncio
 async def test_missing_local_order_without_precise_lookup_stays_unconfirmed(audit_engine):
     engine, broker, _ = audit_engine
     broker.get_open_orders_fresh = lambda: []
@@ -209,7 +204,6 @@ async def test_missing_local_order_without_precise_lookup_stays_unconfirmed(audi
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 async def test_cancel_failure_with_still_open_leg_blocks_exit(audit_engine):
     engine, broker, sessions = audit_engine
 
@@ -226,7 +220,6 @@ async def test_cancel_failure_with_still_open_leg_blocks_exit(audit_engine):
         assert db.scalar(select(ExecutionIncident)) is None
 
 
-@pytest.mark.asyncio
 async def test_exit_disappearing_from_open_list_refreshes_terminal_fill(audit_engine):
     engine, broker, sessions = audit_engine
     broker.positions[0]["qty"] = "1"
@@ -265,7 +258,6 @@ def test_canceled_bracket_duplicate_does_not_reserve_stale_nested_leg():
     assert TradingEngine._reserved_sell_qty([canceled, parent], "NVDA") == 0
 
 
-@pytest.mark.asyncio
 async def test_external_fill_observed_during_retry_does_not_receive_more_grace(audit_engine):
     engine, broker, sessions = audit_engine
     with sessions() as db:
@@ -339,7 +331,6 @@ def test_incident_api_exposes_only_current_users_evidence(audit_engine):
         assert rows[0]["details"]["open_orders"][0]["remaining_qty"] == 4
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", [False, True])
 async def test_newer_all_order_fill_corrects_lagging_or_missing_open_order(audit_engine, terminal):
     engine, broker, sessions = audit_engine
@@ -371,7 +362,6 @@ async def test_newer_all_order_fill_corrects_lagging_or_missing_open_order(audit
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 async def test_ambiguous_snapshot_blocks_concurrent_submission_until_resolved(
     audit_engine, monkeypatch
 ):
@@ -410,7 +400,6 @@ async def test_ambiguous_snapshot_blocks_concurrent_submission_until_resolved(
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 async def test_stale_canceled_leg_input_does_not_cancel_it_again(audit_engine):
     engine, broker, _ = audit_engine
     stale_orders = [deepcopy(broker.order)]
@@ -525,7 +514,6 @@ def entry_lag_engine(tmp_path, monkeypatch):
     db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_entry_fill_lag_holds_without_destruction_then_auto_recovers(entry_lag_engine):
     engine, broker, sessions = entry_lag_engine
     await engine.reconcile_orders()
@@ -554,7 +542,6 @@ async def test_entry_fill_lag_holds_without_destruction_then_auto_recovers(entry
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 async def test_entry_lag_that_never_catches_up_escalates_to_quarantine(
     entry_lag_engine, monkeypatch
 ):
@@ -569,7 +556,6 @@ async def test_entry_lag_that_never_catches_up_escalates_to_quarantine(
         assert sum(row.qty for row in db.scalars(select(StrategyPosition))) == 14
 
 
-@pytest.mark.asyncio
 async def test_old_buy_does_not_excuse_ownership_mismatch(entry_lag_engine):
     engine, broker, sessions = entry_lag_engine
     broker.buy["filled_at"] = "2026-11-01T14:45:47+00:00"
@@ -639,7 +625,6 @@ def incident_engine(tmp_path, monkeypatch, broker, owned):
     return engine, sessions
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_reads,symbol_qty", [(1, None), (8, 57.0)])
 async def test_incomplete_position_read_never_quarantines(
     tmp_path, monkeypatch, bad_reads, symbol_qty
@@ -657,7 +642,6 @@ async def test_incomplete_position_read_never_quarantines(
     assert broker.cancel_calls == []
 
 
-@pytest.mark.asyncio
 async def test_partially_filled_stop_leg_does_not_overstate_sibling_reservation(
     tmp_path, monkeypatch
 ):
@@ -697,7 +681,6 @@ async def test_partially_filled_stop_leg_does_not_overstate_sibling_reservation(
         assert db.scalar(select(EngineState)).status == "running"
 
 
-@pytest.mark.asyncio
 async def test_multiple_owners_stay_frozen_without_attributable_fill(tmp_path, monkeypatch):
     broker = IncidentBroker([dict(symbol="SPY", qty="30")])
     engine, sessions = incident_engine(

@@ -278,7 +278,6 @@ def _setup_engine(tmp_path, monkeypatch, db_name: str, broker: BenchmarkBroker, 
     return engine, db_engine, sessions
 
 
-@pytest.mark.asyncio
 async def test_reconcile_orders_query_count_stays_bounded(tmp_path, monkeypatch):
     """500-order snapshot (900 flattened, 50 external) must stay under 30 SQL statements and scale O(1)."""
     counts: list[int] = []
@@ -329,7 +328,6 @@ async def test_reconcile_orders_query_count_stays_bounded(tmp_path, monkeypatch)
     assert abs(counts[1] - counts[0]) <= 2, f"Query count grew with scale: {counts}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("historical_rows", [1000, 5000, 10000])
 async def test_reconcile_orders_does_not_block_event_loop(tmp_path, monkeypatch, historical_rows):
     """Concurrent 10 ms asyncio ticker must observe <50 ms max event-loop stall during reconcile_orders."""
@@ -380,7 +378,6 @@ async def test_reconcile_orders_does_not_block_event_loop(tmp_path, monkeypatch,
         db_engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_historical_leg_recovery_auxiliary_dirty_check_and_external_sell_quarantine(
     tmp_path, monkeypatch
 ):

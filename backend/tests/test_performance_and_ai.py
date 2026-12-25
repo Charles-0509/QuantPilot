@@ -137,7 +137,6 @@ def test_protective_fill_closes_its_exact_lot_and_missing_basis_stays_unknown(tm
     assert report["missing"]["total_pnl"] is None and report["missing"]["unpriced_owned_qty"] == 3
 
 
-@pytest.mark.asyncio
 async def test_strategy_draft_repairs_invalid_model_output_once():
     calls = []
     valid = dict(TEMPLATES["rsi_reversion"], name="RSI 超卖反弹", symbols=["QQQ"])
@@ -169,7 +168,6 @@ async def test_strategy_draft_repairs_invalid_model_output_once():
     assert any("回测" in item for item in draft["warnings"])
 
 
-@pytest.mark.asyncio
 async def test_strategy_draft_rejects_paper_validation_and_reports_failure():
     bad = dict(TEMPLATES["rsi_reversion"], paper_validation={"expires_at": "2030-01-01T00:00:00Z"})
 
@@ -182,7 +180,6 @@ async def test_strategy_draft_rejects_paper_validation_and_reports_failure():
             )
 
 
-@pytest.mark.asyncio
 async def test_anthropic_messages_format_and_repair_turns():
     from app.services.strategy_ai import draft_strategy as draft
 
@@ -217,7 +214,6 @@ async def test_anthropic_messages_format_and_repair_turns():
     assert result["definition"]["name"] == "RSI 反弹"
 
 
-@pytest.mark.asyncio
 async def test_openai_reasoning_model_retries_without_sampling_parameters():
     from app.services.strategy_ai import test_connection
 
@@ -243,7 +239,6 @@ async def test_openai_reasoning_model_retries_without_sampling_parameters():
     assert reply == "连接成功" and "max_tokens" not in bodies[-1] and len(bodies) == 2
 
 
-@pytest.mark.asyncio
 async def test_http_errors_are_reported_without_secrets():
     from app.services.strategy_ai import test_connection
 
@@ -262,7 +257,6 @@ async def test_http_errors_are_reported_without_secrets():
             )
 
 
-@pytest.mark.asyncio
 async def test_openai_responses_api_format_and_output_parsing():
     from app.services.strategy_ai import draft_strategy as draft
 
@@ -303,7 +297,6 @@ async def test_openai_responses_api_format_and_output_parsing():
     assert result["definition"]["name"] == "Responses 草稿"
 
 
-@pytest.mark.asyncio
 async def test_responses_api_reasoning_model_drops_unsupported_parameters():
     from app.services.strategy_ai import test_connection
 
@@ -422,7 +415,6 @@ def test_signal_query_projects_columns_skips_when_empty_and_chunks_in_clause(tmp
         event.remove(db.get_bind(), "before_cursor_execute", before_exec)
 
 
-@pytest.mark.asyncio
 async def test_performance_endpoints_split_summary_detail_and_paginate_trades(
     tmp_path, monkeypatch
 ):

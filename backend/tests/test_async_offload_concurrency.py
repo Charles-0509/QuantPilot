@@ -111,7 +111,6 @@ def test_no_blocking_calls_in_async_functions() -> None:
     )
 
 
-@pytest.mark.asyncio
 async def test_event_loop_stays_responsive_under_sqlite_write_lock(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

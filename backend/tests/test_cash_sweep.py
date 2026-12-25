@@ -27,7 +27,6 @@ def test_cash_sweep_settings_defaults(tmp_path, monkeypatch):
         assert risk.cash_sweep_buffer_pct == 2.0
 
 
-@pytest.mark.asyncio
 async def test_cash_sweep_liquidation_called_when_enabled(tmp_path, monkeypatch):
     database_engine = create_engine(f"sqlite:///{tmp_path / 'test-cash-sweep-2.db'}")
     Base.metadata.create_all(database_engine)
@@ -129,7 +128,6 @@ async def test_cash_sweep_liquidation_called_when_enabled(tmp_path, monkeypatch)
     assert alpaca.submitted_exits[0]["qty"] == 10.0
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("engine_status", ["running", "paused"])
 async def test_cash_sweep_investment_called_when_enabled(tmp_path, monkeypatch, engine_status):
     database_engine = create_engine(f"sqlite:///{tmp_path / 'test-cash-sweep-3.db'}")
@@ -203,7 +201,6 @@ async def test_cash_sweep_investment_called_when_enabled(tmp_path, monkeypatch, 
         assert alpaca.submitted_entries[0]["qty"] == 9
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("control", ["paused", "cooldown", "minimum", "ready"])
 async def test_cash_sweep_controls_are_enforced_before_any_buy(tmp_path, monkeypatch, control):
     from datetime import datetime, timedelta

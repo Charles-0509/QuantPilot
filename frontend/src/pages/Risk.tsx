@@ -35,6 +35,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import { useToast } from '../components/toastContext'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 import { SnapshotNotice } from '../components/PortfolioPanels'
+import { useWsAwareRefetchInterval } from '../components/shellContext'
 
 type RiskTab = 'limits' | 'cash'
 
@@ -69,16 +70,19 @@ function pickCashFields(source: RiskSettings) {
 export default function Risk() {
   const client = useQueryClient()
   const toast = useToast()
+  const engineInterval = useWsAwareRefetchInterval(5000, 60_000)
+  const portfolioInterval = useWsAwareRefetchInterval(10_000, 60_000)
+  const sweepInterval = useWsAwareRefetchInterval(30_000, 120_000)
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
-    refetchInterval: 5000,
+    refetchInterval: engineInterval,
   })
   const portfolio = useQuery({
     queryKey: ['portfolio'],
     queryFn: () => api<PortfolioSnapshot>('/api/portfolio'),
     retry: false,
-    refetchInterval: 10000,
+    refetchInterval: portfolioInterval,
   })
   const active =
     !engine.error &&
@@ -104,7 +108,7 @@ export default function Risk() {
     queryKey: ['cash-sweep-status'],
     queryFn: () => api<CashSweepStatus>('/api/cash-sweep/status'),
     enabled: supportsSweep,
-    refetchInterval: 30000,
+    refetchInterval: sweepInterval,
   })
   const [form, setForm] = useState<RiskSettings | null>(null)
   const [limitsNotice, setLimitsNotice] = useState('')

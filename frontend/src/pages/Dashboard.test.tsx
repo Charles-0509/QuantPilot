@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,7 +32,10 @@ function renderPage(wsStatus: WsConnectionState = 'connected') {
 }
 
 describe('Dashboard connection degradation', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   beforeEach(() => {
     api.mockReset()
@@ -528,5 +531,76 @@ describe('Dashboard live event stream badge', () => {
       'href',
       '/performance?strategy=strat-2',
     )
+  })
+
+  it('slows /api/dashboard polling when WebSocket is connected and restores 10s fallback when reconnecting', async () => {
+    vi.useFakeTimers()
+    api.mockResolvedValue({
+      connection: {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        paper: true,
+        feed: 'iex',
+        message: '正常',
+      },
+      account: {
+        equity: '100000',
+        last_equity: '100000',
+        buying_power: '200000',
+      },
+      positions: [],
+      orders: [],
+      clock: { is_open: false },
+      availability: {
+        account: 'fresh',
+        positions: 'fresh',
+        orders: 'fresh',
+        clock: 'fresh',
+      },
+      portfolio: {
+        as_of: '2026-07-15T01:05:00Z',
+        source: 'alpaca',
+        paper: true,
+        status: 'ok',
+        errors: [],
+        checks: [],
+        market_open: false,
+      },
+      engine: {
+        status: 'running',
+        operational_status: 'running',
+        accepting_new_orders: true,
+        reason: '运行中',
+        last_heartbeat: '2026-07-15T01:05:00Z',
+      },
+      events: [],
+      signals: [],
+    })
+
+    renderPage('connected')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/dashboard'),
+    ).toHaveLength(0)
+
+    cleanup()
+    renderPage('reconnecting')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/dashboard').length,
+    ).toBeGreaterThanOrEqual(2)
   })
 })

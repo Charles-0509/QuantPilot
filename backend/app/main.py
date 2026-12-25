@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select, update
 
 from . import __version__
-from .api import router, websocket_endpoint
+from .api import AssetMetadataCache, router, websocket_endpoint
 from .auth_api import router as auth_router
 from .broker_api import router as broker_router
 from .config import get_settings
@@ -105,6 +105,7 @@ async def lifespan(app: FastAPI):
         (db_path if db_path.is_absolute() else Path.cwd() / db_path).parent / "market-cache",
     )
     app.state.market_cache = market_cache
+    app.state.asset_metadata_cache = AssetMetadataCache()
     market_cache.start(watchlist_symbols)
     yield
     await market_cache.shutdown()

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Iterable
 from copy import deepcopy
@@ -772,6 +773,68 @@ async def get_market_quotes(
     return await asyncio.to_thread(market_quotes, alpaca, requested)
 
 
+ASSET_METADATA_TTL_SECONDS = 24 * 60 * 60.0
+ASSET_METADATA_MAX_ENTRIES = 2000
+
+
+class AssetMetadataCache:
+    """Thread-safe in-memory TTL cache for static broker asset metadata."""
+
+    def __init__(
+        self,
+        ttl_seconds: float = ASSET_METADATA_TTL_SECONDS,
+        max_entries: int = ASSET_METADATA_MAX_ENTRIES,
+        monotonic: Any = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max_entries = max_entries
+        self._monotonic = monotonic
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+    def get(self, source: str, symbol: str) -> dict[str, Any] | None:
+        key = (source, symbol)
+        now = self._monotonic()
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            expires_at, data = entry
+            if now >= expires_at:
+                self._entries.pop(key, None)
+                return None
+            return dict(data)
+
+    def set(self, source: str, symbol: str, data: dict[str, Any]) -> None:
+        key = (source, symbol)
+        now = self._monotonic()
+        with self._lock:
+            if len(self._entries) >= self._max_entries and key not in self._entries:
+                expired = [k for k, (exp, _) in self._entries.items() if now >= exp]
+                for k in expired:
+                    self._entries.pop(k, None)
+                if len(self._entries) >= self._max_entries:
+                    oldest = min(self._entries.items(), key=lambda item: item[1][0])[0]
+                    self._entries.pop(oldest, None)
+            self._entries[key] = (now + self._ttl, dict(data))
+
+
+def _asset_metadata_cache_for(request: Request) -> AssetMetadataCache:
+    cache = getattr(request.app.state, "asset_metadata_cache", None)
+    if cache is None:
+        cache = AssetMetadataCache()
+        request.app.state.asset_metadata_cache = cache
+    return cache
+
+
+def _asset_broker_source(client: Any) -> str:
+    return str(
+        getattr(client, "market_data_source", None)
+        or getattr(client, "broker_name", None)
+        or "alpaca"
+    )
+
+
 @router.get("/market/detail")
 async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaClient) -> dict[str, Any]:
     symbol = symbol.strip().upper()
@@ -782,10 +845,17 @@ async def get_market_detail(request: Request, symbol: str, alpaca: AlpacaClient)
     cache = await asyncio.to_thread(market_cache_for, request, alpaca)
     reader = cache.quotes if cache is not None else (lambda items: market_quotes(alpaca, items))
     quote = (await asyncio.to_thread(reader, [symbol]))["quotes"][0]
-    try:
-        asset = await asyncio.to_thread(alpaca.get_asset, symbol)
-    except Exception:
-        asset = {}
+    asset_cache = _asset_metadata_cache_for(request)
+    broker_source = _asset_broker_source(alpaca)
+    asset = asset_cache.get(broker_source, symbol)
+    if asset is None:
+        try:
+            fetched = await asyncio.to_thread(alpaca.get_asset, symbol)
+            asset = fetched if isinstance(fetched, dict) else {}
+            if asset:
+                asset_cache.set(broker_source, symbol, asset)
+        except Exception:
+            asset = {}
     return {
         **quote,
         "name": asset.get("name"),

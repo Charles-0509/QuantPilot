@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -37,7 +38,10 @@ function renderPage(url = '/settings') {
 }
 
 describe('SettingsPage', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   beforeEach(() => {
     api.mockReset()
@@ -287,5 +291,20 @@ describe('SettingsPage', () => {
       'href',
       '/trading',
     )
+  })
+
+  it('does not schedule a duplicate /api/connection polling timer', async () => {
+    vi.useFakeTimers()
+    renderPage()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/connection'),
+    ).toHaveLength(0)
   })
 })

@@ -224,3 +224,80 @@ def test_market_bars_returns_409_when_broker_unconfigured(market_client):
     response = client.get("/api/market/bars?symbol=SPY&timeframe=15Min")
     assert response.status_code == 409
     assert response.json()["detail"] == "券商未配置"
+
+
+def test_market_detail_caches_asset_metadata_within_ttl(market_client):
+    client, _, broker = market_client
+    calls = 0
+    original_get_asset = broker.get_asset
+
+    def counted_get_asset(symbol):
+        nonlocal calls
+        calls += 1
+        return original_get_asset(symbol)
+
+    broker.get_asset = counted_get_asset
+
+    first = client.get("/api/market/detail?symbol=AAPL")
+    second = client.get("/api/market/detail?symbol=AAPL")
+    assert first.status_code == 200 and second.status_code == 200
+    assert calls == 1
+    assert first.json()["name"] == "Apple Inc."
+    assert first.json()["exchange"] == "NASDAQ"
+    assert second.json() == first.json()
+
+    # Different broker source uses a separate cache key
+    broker.broker_name = "ibkr"
+    third = client.get("/api/market/detail?symbol=AAPL")
+    assert third.status_code == 200
+    assert calls == 2
+    assert third.json()["name"] == "Apple Inc."
+
+
+def test_market_detail_does_not_cache_errors_and_expires_after_ttl(market_client):
+    client, _, broker = market_client
+    clock = [100.0]
+    client.app.state.asset_metadata_cache = api_module.AssetMetadataCache(
+        ttl_seconds=60.0,
+        monotonic=lambda: clock[0],
+    )
+    calls = 0
+
+    def flaky_get_asset(symbol):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("transient broker error")
+        return {
+            "name": "Apple Inc.",
+            "exchange": "AssetExchange.NASDAQ",
+            "class": "us_equity",
+            "fractionable": True,
+            "shortable": True,
+        }
+
+    broker.get_asset = flaky_get_asset
+
+    # First call fails -> returns null metadata and does not cache the failure
+    first = client.get("/api/market/detail?symbol=AAPL").json()
+    assert first["name"] is None
+    assert calls == 1
+
+    # Second call succeeds and populates cache
+    second = client.get("/api/market/detail?symbol=AAPL").json()
+    assert second["name"] == "Apple Inc."
+    assert second["fractionable"] is True
+    assert second["shortable"] is True
+    assert calls == 2
+
+    # Within TTL -> served from cache
+    clock[0] += 30.0
+    third = client.get("/api/market/detail?symbol=AAPL").json()
+    assert third["name"] == "Apple Inc."
+    assert calls == 2
+
+    # Past TTL -> refetches from broker
+    clock[0] += 31.0
+    fourth = client.get("/api/market/detail?symbol=AAPL").json()
+    assert fourth["name"] == "Apple Inc."
+    assert calls == 3

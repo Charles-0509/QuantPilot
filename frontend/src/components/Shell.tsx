@@ -26,7 +26,11 @@ import type { AuthUser, ConnectionStatus } from '../types'
 import { Badge, Loading } from './UI'
 import ErrorBoundary from './ErrorBoundary'
 import { useToast } from './toastContext'
-import { WsStatusContext, type WsConnectionState } from './shellContext'
+import {
+  WsStatusContext,
+  wsAwareRefetchInterval,
+  type WsConnectionState,
+} from './shellContext'
 
 const navigation = [
   { to: '/', label: '总览', icon: Gauge },
@@ -39,13 +43,24 @@ const navigation = [
   { to: '/settings', label: '设置', icon: Settings },
 ]
 
-const LIVE_QUERY_KEYS = [
-  'dashboard',
-  'portfolio',
-  'signals',
-  'risk-actions',
-  'performance',
-] as const
+const WS_INVALIDATION_WINDOW_MS = 400
+
+const EVENT_QUERY_KEYS: Record<string, ReadonlyArray<readonly string[]>> = {
+  connection: [['connection'], ['engine'], ['dashboard'], ['portfolio']],
+  engine: [['engine'], ['dashboard'], ['risk-actions']],
+  signal: [['signals'], ['dashboard'], ['portfolio']],
+  trade_update: [['portfolio'], ['signals'], ['dashboard'], ['performance']],
+}
+
+const RECONNECT_CATCHUP_KEYS: ReadonlyArray<readonly string[]> = [
+  ['connection'],
+  ['engine'],
+  ['dashboard'],
+  ['portfolio'],
+  ['signals'],
+  ['risk-actions'],
+  ['performance'],
+]
 
 export default function Shell() {
   const client = useQueryClient()
@@ -60,8 +75,36 @@ export default function Shell() {
   useEffect(() => {
     let socket: WebSocket | null = null
     let retryTimer: number | undefined
+    let flushTimer: number | undefined
     let stopped = false
     let attempts = 0
+    let needsCatchUp = false
+    const pendingKeys = new Map<string, readonly string[]>()
+
+    const flushInvalidations = () => {
+      flushTimer = undefined
+      if (stopped || pendingKeys.size === 0) {
+        pendingKeys.clear()
+        return
+      }
+      const keys = Array.from(pendingKeys.values())
+      pendingKeys.clear()
+      for (const queryKey of keys) {
+        client.invalidateQueries({ queryKey })
+      }
+    }
+
+    const scheduleInvalidation = (keys: ReadonlyArray<readonly string[]>) => {
+      for (const queryKey of keys) {
+        pendingKeys.set(JSON.stringify(queryKey), queryKey)
+      }
+      if (flushTimer === undefined) {
+        flushTimer = window.setTimeout(
+          flushInvalidations,
+          WS_INVALIDATION_WINDOW_MS,
+        )
+      }
+    }
 
     const connect = () => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -69,6 +112,10 @@ export default function Shell() {
       socket.onopen = () => {
         attempts = 0
         setWsState('connected')
+        if (needsCatchUp) {
+          needsCatchUp = false
+          scheduleInvalidation(RECONNECT_CATCHUP_KEYS)
+        }
       }
       socket.onmessage = (message) => {
         try {
@@ -76,27 +123,18 @@ export default function Shell() {
             event?: string
             data?: Record<string, unknown>
           }
-          if (payload.event === 'backtest') {
-            client.invalidateQueries({ queryKey: ['backtests'] })
-            if (payload.data?.id)
-              client.invalidateQueries({
-                queryKey: ['backtest', String(payload.data.id)],
-              })
+          const eventName = payload.event || ''
+          if (eventName === 'backtest') {
+            const keys: Array<readonly string[]> = [['backtests']]
+            if (payload.data?.id) {
+              keys.push(['backtest', String(payload.data.id)])
+            }
+            scheduleInvalidation(keys)
+            return
           }
-          if (payload.event === 'engine')
-            client.invalidateQueries({ queryKey: ['engine'] })
-          if (payload.event === 'connection') {
-            client.invalidateQueries({ queryKey: ['connection'] })
-            client.invalidateQueries({ queryKey: ['engine'] })
-          }
-          if (
-            ['connection', 'engine', 'signal', 'trade_update'].includes(
-              payload.event || '',
-            )
-          ) {
-            LIVE_QUERY_KEYS.forEach((key) =>
-              client.invalidateQueries({ queryKey: [key] }),
-            )
+          const mappedKeys = EVENT_QUERY_KEYS[eventName]
+          if (mappedKeys) {
+            scheduleInvalidation(mappedKeys)
           }
         } catch {
           // Ignore malformed or forward-compatible event payloads.
@@ -104,6 +142,7 @@ export default function Shell() {
       }
       socket.onclose = (event) => {
         if (stopped) return
+        needsCatchUp = true
         if (event.code === 4401) {
           setWsState('disconnected')
           return
@@ -118,7 +157,9 @@ export default function Shell() {
     connect()
     return () => {
       stopped = true
-      if (retryTimer) window.clearTimeout(retryTimer)
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+      if (flushTimer !== undefined) window.clearTimeout(flushTimer)
+      pendingKeys.clear()
       socket?.close()
     }
   }, [client])
@@ -126,7 +167,7 @@ export default function Shell() {
   const connection = useQuery({
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
-    refetchInterval: 15000,
+    refetchInterval: wsAwareRefetchInterval(wsState, 15_000, 60_000),
   })
   const me = useQuery({
     queryKey: ['auth-me'],
@@ -139,7 +180,7 @@ export default function Shell() {
         '/api/health',
       ),
     retry: false,
-    refetchInterval: 30000,
+    refetchInterval: wsAwareRefetchInterval(wsState, 30_000, 120_000),
   })
   const logout = useMutation({
     mutationFn: () => api<void>('/api/auth/logout', { method: 'POST' }),

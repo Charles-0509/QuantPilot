@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -27,7 +27,10 @@ function renderPage() {
 }
 
 describe('Market unconfigured broker prompt', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   beforeEach(() => {
     api.mockReset()
@@ -118,5 +121,110 @@ describe('Market unconfigured broker prompt', () => {
     expect(
       screen.queryByText('连接券商账户后即可查看实时行情与 K 线'),
     ).not.toBeInTheDocument()
+  })
+
+  it('does not poll connection or market-detail and uses a long interval for 1Day bars', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem(
+      'qp-market-view',
+      JSON.stringify({ symbol: 'SPY', timeframe: '1Day' }),
+    )
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+          message: '正常',
+        })
+      }
+      if (path === '/api/watchlist/groups') {
+        return Promise.resolve([
+          { id: 1, name: '自选', position: 0, symbols: ['SPY'] },
+        ])
+      }
+      if (path === '/api/brokers/market-data') {
+        return Promise.resolve({
+          source: 'alpaca',
+          label: 'Alpaca 免费行情',
+          live: 'IEX',
+          history: 'SIP',
+        })
+      }
+      if (path.startsWith('/api/market/watch-quotes')) {
+        return Promise.resolve({
+          as_of: '2026-12-22T15:00:00Z',
+          quotes: [
+            {
+              symbol: 'SPY',
+              price: 500,
+              price_time: '2026-12-22T15:00:00Z',
+              session: 'regular',
+              prev_close: 498,
+              change: 2,
+              change_pct: 0.4,
+              open: 499,
+              high: 501,
+              low: 498,
+              volume_live: 1000,
+              prev_volume: 1000,
+              avg_volume_30: 1000,
+              high_52w: 510,
+              low_52w: 400,
+              history_feed: 'sip',
+              live_feed: 'iex',
+            },
+          ],
+        })
+      }
+      if (path.startsWith('/api/market/detail')) {
+        return Promise.resolve({
+          symbol: 'SPY',
+          name: 'SPDR S&P 500 ETF Trust',
+          price: 500,
+        })
+      }
+      if (path.startsWith('/api/market/bars')) {
+        return Promise.resolve([
+          {
+            timestamp: '2026-12-22T05:00:00Z',
+            open: 499,
+            high: 501,
+            low: 498,
+            close: 500,
+            volume: 1000,
+            feed: 'sip',
+          },
+        ])
+      }
+      return Promise.resolve(null)
+    })
+
+    renderPage()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/connection'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/market/detail')),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/market/bars')),
+    ).toHaveLength(0)
+    // watch-quotes still refreshes during regular hours (every 20s -> 3 times in 65s)
+    expect(
+      api.mock.calls.filter(([path]) =>
+        path.startsWith('/api/market/watch-quotes'),
+      ).length,
+    ).toBeLessThanOrEqual(4)
   })
 })

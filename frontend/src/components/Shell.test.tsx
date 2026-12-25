@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {
   act,
   cleanup,
@@ -10,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import css from '../styles.css?raw'
 import Shell from './Shell'
 import { useWsStatus } from './shellContext'
 
@@ -54,6 +56,8 @@ function renderShell(initialEntries = ['/']) {
               }
             />
             <Route path="risk" element={<div>风险中心内容</div>} />
+            <Route path="trading" element={<div>自动交易内容</div>} />
+            <Route path="strategies/new" element={<div>新建策略内容</div>} />
             <Route path="users" element={<div>用户管理内容</div>} />
           </Route>
         </Routes>
@@ -448,5 +452,61 @@ describe('Shell connection status', () => {
     expect(
       screen.queryByRole('dialog', { name: '主导航菜单' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('displays the active route label in the mobile header and updates on navigation', async () => {
+    renderShell(['/trading'])
+
+    const routeTitle = document.querySelector('.mobile-route-title')
+    expect(routeTitle).toHaveTextContent('自动交易')
+
+    const menuBtn = screen.getByRole('button', { name: '打开导航菜单' })
+    fireEvent.click(menuBtn)
+    const drawer = screen.getByRole('dialog', { name: '主导航菜单' })
+    fireEvent.click(within(drawer).getByRole('link', { name: '风险中心' }))
+
+    await waitFor(() => expect(routeTitle).toHaveTextContent('风险中心'))
+  })
+
+  it('maps nested routes like /strategies/new to their parent navigation label', () => {
+    renderShell(['/strategies/new'])
+
+    const routeTitle = document.querySelector('.mobile-route-title')
+    expect(routeTitle).toHaveTextContent('策略库')
+  })
+
+  it('enforces responsive mobile header and action bar CSS rules', () => {
+    const rule = (selector: string, source = css) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return (
+        source.match(
+          new RegExp(`(?:^|[\\s}])${escaped}\\s*\\{([^}]*)\\}`),
+        )?.[1] ?? ''
+      )
+    }
+
+    expect(rule('.button')).toMatch(/white-space:\s*nowrap/)
+    expect(rule('.button svg')).toMatch(/flex-shrink:\s*0/)
+    expect(rule('.form-section-title')).toMatch(/flex-wrap:\s*wrap/)
+    expect(rule('.mobile-route-title')).toMatch(/display:\s*none/)
+
+    const mobile820 =
+      css.match(/@media \(max-width: 820px\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(rule('.sidebar > nav', mobile820)).toMatch(/display:\s*none/)
+    expect(rule('.mobile-route-title', mobile820)).toMatch(/display:\s*block/)
+
+    const mobile540 =
+      css.match(/@media \(max-width: 540px\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(rule('.button', mobile540)).toMatch(/flex:\s*0 1 auto/)
+    expect(rule('.engine-actions', mobile540)).toMatch(
+      /flex-direction:\s*column/,
+    )
+    expect(rule('.engine-actions .button', mobile540)).toMatch(/width:\s*100%/)
+    expect(rule('.form-section-title > .button', mobile540)).toMatch(
+      /width:\s*100%/,
+    )
+    expect(
+      rule('.page-actions > .button,\n  .page-actions > a', mobile540),
+    ).toMatch(/flex:\s*1 1 auto/)
   })
 })

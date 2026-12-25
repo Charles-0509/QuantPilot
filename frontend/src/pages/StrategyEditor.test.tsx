@@ -525,3 +525,197 @@ describe('StrategyEditor save confirmation and cache invalidation', () => {
     })
   })
 })
+
+describe('StrategyEditor AI draft staging, undo, and dirty new-strategy context', () => {
+  beforeEach(() => {
+    api.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('sends dirty edits on /strategies/new, previews diff without mutating form, supports discard, apply, undo, and clears on save', async () => {
+    const proposedDefinition = {
+      ...existingStrategy.definition,
+      name: 'QQQ RSI 反弹策略',
+      symbols: ['QQQ'],
+      timeframe: '1Day' as const,
+      position: {
+        mode: 'percent_equity' as const,
+        value: 5,
+        allow_pyramiding: false,
+        max_additions: 1,
+      },
+      order: {
+        type: 'market' as const,
+        limit_offset_bps: 10,
+        time_in_force: 'day' as const,
+        stop_loss: { mode: 'percent' as const, value: 2, atr_period: 14 },
+        take_profit: { mode: 'percent' as const, value: 5, atr_period: 14 },
+        trailing_stop: null,
+      },
+    }
+
+    const draftPayloads: Array<Record<string, unknown>> = []
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({
+          configured: true,
+          provider: 'openai',
+          base_url: 'http://llm/v1',
+          model: 'gpt',
+          updated_at: null,
+        })
+      }
+      if (path === '/api/ai/strategy-draft' && init?.method === 'POST') {
+        draftPayloads.push(JSON.parse(String(init.body)))
+        return Promise.resolve({
+          definition: proposedDefinition,
+          explanation: '将标的切换为 QQQ 日线并设置 2% 止损、5% 止盈',
+          assumptions: ['使用市价单执行'],
+          warnings: ['这是草稿：请先回测，再保存并决定是否启用。'],
+        })
+      }
+      if (path === '/api/strategies' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body))
+        return Promise.resolve({
+          ...existingStrategy,
+          id: 'saved-ai-1',
+          definition: body.definition,
+        })
+      }
+      if (path === '/api/strategies/saved-ai-1') {
+        return Promise.resolve({
+          ...existingStrategy,
+          id: 'saved-ai-1',
+          definition: proposedDefinition,
+        })
+      }
+      return Promise.reject(new Error(`unexpected request ${path}`))
+    })
+
+    renderEditor('/strategies/new')
+
+    const nameInput = screen.getByLabelText('策略名称') as HTMLInputElement
+    const symbolsInput = screen.getByLabelText('股票池') as HTMLInputElement
+    fireEvent.change(nameInput, { target: { value: '手动命名策略' } })
+    fireEvent.change(symbolsInput, { target: { value: 'NVDA, MSFT' } })
+
+    const promptInput = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.change(promptInput, {
+      target: { value: '改成 QQQ 日线，止损 2%，止盈 5%' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /按描述修改策略/ }))
+
+    const preview = await screen.findByTestId('ai-draft-preview')
+    expect(preview).toBeInTheDocument()
+    expect(preview.textContent).toContain('NVDA, MSFT')
+    expect(preview.textContent).toContain('QQQ')
+    expect(preview.textContent).toContain('止损 2% / 止盈 5%')
+
+    // Verify unsaved new-strategy edits were forwarded in current_definition.
+    expect(draftPayloads).toHaveLength(1)
+    expect(
+      (
+        draftPayloads[0].current_definition as {
+          name: string
+          symbols: string[]
+        }
+      ).name,
+    ).toBe('手动命名策略')
+    expect(
+      (
+        draftPayloads[0].current_definition as {
+          name: string
+          symbols: string[]
+        }
+      ).symbols,
+    ).toEqual(['NVDA', 'MSFT'])
+
+    // Form must remain untouched until user confirms apply.
+    expect(nameInput.value).toBe('手动命名策略')
+    expect(symbolsInput.value).toBe('NVDA, MSFT')
+
+    // Discarding closes preview and keeps form untouched.
+    fireEvent.click(screen.getByRole('button', { name: '放弃草稿' }))
+    expect(screen.queryByTestId('ai-draft-preview')).not.toBeInTheDocument()
+    expect(nameInput.value).toBe('手动命名策略')
+    expect(symbolsInput.value).toBe('NVDA, MSFT')
+
+    // Re-generate, apply, and verify one-click undo restores exact prior state.
+    fireEvent.click(screen.getByRole('button', { name: /按描述修改策略/ }))
+    await screen.findByTestId('ai-draft-preview')
+    fireEvent.click(screen.getByRole('button', { name: /应用到编辑器/ }))
+
+    expect(nameInput.value).toBe('QQQ RSI 反弹策略')
+    expect(symbolsInput.value).toBe('QQQ')
+    const undoBtn = screen.getByRole('button', { name: /撤销应用/ })
+    expect(undoBtn).toBeInTheDocument()
+
+    fireEvent.click(undoBtn)
+    expect(nameInput.value).toBe('手动命名策略')
+    expect(symbolsInput.value).toBe('NVDA, MSFT')
+    expect(
+      screen.queryByRole('button', { name: /撤销应用/ }),
+    ).not.toBeInTheDocument()
+
+    // Apply again and save: undo banner must clear after save.
+    fireEvent.click(screen.getByRole('button', { name: /按描述修改策略/ }))
+    await screen.findByTestId('ai-draft-preview')
+    fireEvent.click(screen.getByRole('button', { name: /应用到编辑器/ }))
+    expect(screen.getByRole('button', { name: /撤销应用/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '保存新版本' }))
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: /撤销应用/ }),
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it('sends effectiveDefinition with linked query symbol on /strategies/new?symbol=NVDA', async () => {
+    const draftPayloads: Array<Record<string, unknown>> = []
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({
+          configured: true,
+          provider: 'openai',
+          base_url: 'http://llm/v1',
+          model: 'gpt',
+          updated_at: null,
+        })
+      }
+      if (path === '/api/ai/strategy-draft' && init?.method === 'POST') {
+        draftPayloads.push(JSON.parse(String(init.body)))
+        return Promise.resolve({
+          definition: {
+            ...existingStrategy.definition,
+            symbols: ['NVDA'],
+          },
+          explanation: '基于 NVDA 生成趋势策略',
+          assumptions: [],
+          warnings: [
+            '没有设置止损，单笔亏损没有上限。',
+            '这是草稿：请先回测。',
+          ],
+        })
+      }
+      return Promise.reject(new Error(`unexpected request ${path}`))
+    })
+
+    const { container } = renderEditor('/strategies/new?symbol=NVDA')
+    const promptInput = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.change(promptInput, { target: { value: '帮我加个均线入场规则' } })
+    fireEvent.click(screen.getByRole('button', { name: /按描述修改策略/ }))
+
+    await screen.findByTestId('ai-draft-preview')
+    expect(draftPayloads).toHaveLength(1)
+    expect(
+      (draftPayloads[0].current_definition as { symbols: string[] }).symbols,
+    ).toEqual(['NVDA'])
+    // Real risk warning should render a danger callout.
+    expect(container.querySelector('.danger-callout')).not.toBeNull()
+  })
+})

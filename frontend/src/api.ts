@@ -130,18 +130,20 @@ export function formatApiErrorDetail(
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || 'GET').toUpperCase()
   const csrf = readCookie('quantpilot_csrf')
+  const defaultSignal =
+    method === 'GET'
+      ? AbortSignal.timeout(
+          path.startsWith('/api/market/') ||
+            path.startsWith('/api/performance/')
+            ? 60000
+            : 15000,
+        )
+      : method === 'POST' && path === '/api/ai/strategy-draft'
+        ? AbortSignal.timeout(95000)
+        : undefined
   const response = await fetch(path, {
     ...init,
-    signal:
-      init?.signal ??
-      (method === 'GET'
-        ? AbortSignal.timeout(
-            path.startsWith('/api/market/') ||
-              path.startsWith('/api/performance/')
-              ? 60000
-              : 15000,
-          )
-        : undefined),
+    signal: init?.signal ?? defaultSignal,
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',

@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -285,8 +291,12 @@ describe('strategy performance', () => {
     expect(await screen.findByText(/亏损主要来自“止损”/)).toBeInTheDocument()
   })
 
-  it('turns a natural-language request into an unsaved editor draft', async () => {
-    const definition = { name: 'RSI 反弹', symbols: ['QQQ'] }
+  it('stages a natural-language draft in preview before applying and avoids danger callout for routine notice', async () => {
+    const definition = {
+      name: 'RSI 反弹',
+      symbols: ['QQQ'],
+      timeframe: '15Min',
+    }
     api.mockImplementation((path: string) =>
       Promise.resolve(
         path === '/api/ai/settings'
@@ -301,18 +311,27 @@ describe('strategy performance', () => {
               definition,
               explanation: 'RSI 低于 30 买入',
               assumptions: ['默认 15 分钟线'],
-              warnings: ['这是草稿：请先回测'],
+              warnings: ['这是草稿：请先回测，再保存并决定是否启用。'],
             },
       ),
     )
     const onDraft = vi.fn()
-    show(<StrategyAssistant current={null} onDraft={onDraft} />)
+    const { container } = show(
+      <StrategyAssistant current={null} onDraft={onDraft} />,
+    )
     fireEvent.change(await screen.findByRole('textbox'), {
       target: { value: 'QQQ 超卖买入' },
     })
     fireEvent.click(screen.getByText('生成策略草稿'))
     expect(await screen.findByText(/默认 15 分钟线/)).toBeInTheDocument()
+    expect(screen.getByTestId('ai-draft-preview')).toBeInTheDocument()
+    expect(screen.getByText('QQQ')).toBeInTheDocument()
+    expect(container.querySelector('.danger-callout')).toBeNull()
+    expect(onDraft).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /应用到编辑器/ }))
     expect(onDraft).toHaveBeenCalledWith(definition)
+    expect(screen.queryByTestId('ai-draft-preview')).not.toBeInTheDocument()
     expect(api.mock.calls.map(([path]) => path)).toEqual([
       '/api/ai/settings',
       '/api/ai/strategy-draft',
@@ -346,5 +365,39 @@ describe('strategy performance', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('还没有策略成交')).toBeInTheDocument()
+  })
+  it('allows canceling an in-flight AI draft request cleanly without an error panel', async () => {
+    let capturedSignal: AbortSignal | undefined
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({
+          configured: true,
+          provider: 'openai',
+          base_url: 'http://llm/v1',
+          model: 'm',
+          updated_at: null,
+        })
+      }
+      capturedSignal = init?.signal ?? undefined
+      return new Promise((_resolve, reject) => {
+        capturedSignal?.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'))
+        })
+      })
+    })
+    const onDraft = vi.fn()
+    show(<StrategyAssistant current={null} onDraft={onDraft} />)
+    const textarea = await screen.findByRole('textbox')
+    fireEvent.change(textarea, { target: { value: 'QQQ 超卖买入策略' } })
+    fireEvent.click(screen.getByRole('button', { name: /生成策略草稿/ }))
+
+    const cancelBtn = await screen.findByRole('button', { name: /取消生成/ })
+    expect(textarea).toBeDisabled()
+    fireEvent.click(cancelBtn)
+
+    await waitFor(() => expect(textarea).toBeEnabled())
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(onDraft).not.toHaveBeenCalled()
   })
 })

@@ -3777,3 +3777,112 @@ select option {
   border-color: rgba(255, 100, 124, 0.36);
   color: #ff8799;
 }
+
+.draft-preview-card {
+  margin-top: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(61, 246, 222, 0.34);
+  background: rgba(7, 13, 24, 0.88);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.draft-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.draft-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+}
+.draft-preview-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cyan);
+  box-shadow: 0 0 10px rgba(61, 246, 222, 0.6);
+  flex-shrink: 0;
+}
+.draft-preview-count {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.draft-preview-table-wrap {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  background: rgba(11, 19, 33, 0.65);
+}
+.draft-preview-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.draft-preview-table th {
+  text-align: left;
+  padding: 9px 12px;
+  font-weight: 500;
+  color: var(--muted);
+  background: rgba(17, 27, 45, 0.72);
+  border-bottom: 1px solid var(--line);
+}
+.draft-preview-table th.draft-preview-proposed-head {
+  color: var(--cyan);
+}
+.draft-preview-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(119, 150, 190, 0.12);
+  vertical-align: top;
+  line-height: 1.5;
+}
+.draft-preview-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.draft-preview-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.025);
+}
+.draft-preview-field {
+  width: 120px;
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.draft-preview-before {
+  width: 38%;
+  color: var(--muted);
+}
+.draft-preview-after {
+  color: var(--cyan);
+  font-weight: 500;
+}
+.draft-preview-callouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+.draft-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.draft-preview-card ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.draft-preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 2px;
+}

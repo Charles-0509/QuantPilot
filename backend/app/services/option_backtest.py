@@ -36,6 +36,7 @@ from .instruments import OPTION_MULTIPLIER, days_to_expiry, parse_option_symbol,
 from .rules import evaluate_tree, required_history
 
 LISTING_CANDIDATES = 6  # contracts tried, in preference order, until one was trading at signal time
+CONTRACT_PREFETCH_WINDOW_DAYS = 60  # keep each Alpaca contract query well below the 10-page cap
 OPTION_DATA_START = pd.Timestamp("2024-02-01", tz="UTC")
 
 
@@ -51,6 +52,10 @@ class OptionHistory(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     def bars(self, symbol: str, start: pd.Timestamp, end: pd.Timestamp) -> pd.DataFrame: ...
+
+    def prefetch_bars(
+        self, symbols: list[str], start: pd.Timestamp, end: pd.Timestamp
+    ) -> dict[str, pd.DataFrame]: ...
 
 
 @dataclass(slots=True)
@@ -76,6 +81,187 @@ def _option_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
 def _et_date(timestamp: pd.Timestamp) -> date:
     stamp = pd.Timestamp(timestamp)
     return (stamp.tz_convert("America/New_York") if stamp.tzinfo else stamp).date()
+
+
+def _normalize_contract_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    normalized: list[dict[str, Any]] = []
+    seen_symbols: set[str] = set()
+    for row in rows:
+        symbol = str(row.get("symbol") or "").upper()
+        if symbol:
+            if symbol in seen_symbols:
+                continue
+            seen_symbols.add(symbol)
+        item = {
+            k: row.get(k)
+            for k in (
+                "symbol",
+                "type",
+                "style",
+                "tradable",
+                "expiration_date",
+                "strike_price",
+                "status",
+            )
+        } | {"tradable": True}
+        if isinstance(item.get("expiration_date"), date):
+            item["expiration_date"] = item["expiration_date"].isoformat()[:10]
+        normalized.append(item)
+    return normalized
+
+
+def _parse_chain_key(key: str) -> tuple[str, str, date, date, float, float] | None:
+    parts = key.split("|")
+    if len(parts) != 6:
+        return None
+    underlying, right, exp_gte_raw, exp_lte_raw, strike_gte_raw, strike_lte_raw = parts
+    try:
+        return (
+            underlying.upper(),
+            right.lower(),
+            date.fromisoformat(exp_gte_raw),
+            date.fromisoformat(exp_lte_raw),
+            float(strike_gte_raw),
+            float(strike_lte_raw),
+        )
+    except ValueError:
+        return None
+
+
+def _contract_expiration(contract: dict[str, Any], parsed: Any) -> date | None:
+    raw = contract.get("expiration_date")
+    if isinstance(raw, date):
+        return raw.date() if hasattr(raw, "hour") else raw
+    if isinstance(raw, str) and raw:
+        try:
+            return date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    return parsed.expiration if parsed is not None else None
+
+
+def _contract_strike(contract: dict[str, Any], parsed: Any) -> float | None:
+    raw = contract.get("strike_price")
+    if raw is not None:
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            pass
+    return parsed.strike if parsed is not None else None
+
+
+def _filter_contracts(
+    rows: list[dict[str, Any]],
+    right: str,
+    expiration_gte: date,
+    expiration_lte: date,
+    strike_gte: float,
+    strike_lte: float,
+) -> list[dict[str, Any]]:
+    wanted_right = right.lower()
+    filtered: list[dict[str, Any]] = []
+    for contract in rows:
+        parsed = parse_option_symbol(contract.get("symbol"))
+        contract_right = str(
+            contract.get("type") or (parsed.right if parsed is not None else "")
+        ).lower()
+        if contract_right.split(".")[-1] != wanted_right:
+            continue
+        expiration = _contract_expiration(contract, parsed)
+        if expiration is None or expiration < expiration_gte or expiration > expiration_lte:
+            continue
+        strike = _contract_strike(contract, parsed)
+        if strike is None or strike < strike_gte or strike > strike_lte:
+            continue
+        filtered.append(contract)
+    return filtered
+
+
+def _find_covering_chain(
+    chains: dict[str, list[dict[str, Any]]],
+    underlying: str,
+    right: str,
+    expiration_gte: date,
+    expiration_lte: date,
+    strike_gte: float,
+    strike_lte: float,
+) -> list[dict[str, Any]] | None:
+    wanted_underlying = underlying.upper()
+    wanted_right = right.lower()
+    for key, rows in chains.items():
+        parsed = _parse_chain_key(key)
+        if parsed is None:
+            continue
+        key_underlying, key_right, key_exp_gte, key_exp_lte, key_strike_gte, key_strike_lte = parsed
+        if (
+            key_underlying == wanted_underlying
+            and key_right == wanted_right
+            and key_exp_gte <= expiration_gte
+            and expiration_lte <= key_exp_lte
+            and key_strike_gte <= strike_gte + 1e-9
+            and strike_lte <= key_strike_lte + 1e-9
+        ):
+            return rows
+    return None
+
+
+def _contract_prefetch_envelopes(
+    definition: RuleDefinition,
+    frames: dict[str, pd.DataFrame],
+    signals: dict[str, tuple[pd.Series, pd.Series]],
+    timeline: pd.DatetimeIndex,
+    required_bars: int,
+) -> dict[str, tuple[date, date, float, float]]:
+    config = definition.option
+    if config is None or timeline.empty:
+        return {}
+    room = max(0.25, config.strike_offset_pct / 100 + 0.15)
+    start_ts = timeline[0]
+    weekdays = set(definition.schedule.weekdays)
+    envelopes: dict[str, tuple[date, date, float, float]] = {}
+    for underlying, frame in frames.items():
+        entry_signal, _exit_signal = signals[underlying]
+        min_date: date | None = None
+        max_date: date | None = None
+        min_strike: float | None = None
+        max_strike: float | None = None
+        last_bar_index = len(frame) - 1
+        for bar_index, ts in enumerate(frame.index):
+            if bar_index >= last_bar_index or ts < start_ts:
+                continue
+            if bar_index + 1 < required_bars:
+                continue
+            signal_date = _et_date(ts)
+            if signal_date.weekday() not in weekdays:
+                continue
+            if not bool(entry_signal.iloc[bar_index]):
+                continue
+            spot = float(frame.iloc[bar_index]["close"])
+            if not spot or not math.isfinite(spot):
+                continue
+            low_strike = spot * (1 - room)
+            high_strike = spot * (1 + room)
+            if min_date is None or signal_date < min_date:
+                min_date = signal_date
+            if max_date is None or signal_date > max_date:
+                max_date = signal_date
+            if min_strike is None or low_strike < min_strike:
+                min_strike = low_strike
+            if max_strike is None or high_strike > max_strike:
+                max_strike = high_strike
+        if (
+            min_date is not None
+            and max_date is not None
+            and min_strike is not None
+            and max_strike is not None
+        ):
+            envelopes[underlying] = (
+                min_date + timedelta(days=config.min_dte),
+                max_date + timedelta(days=config.max_dte),
+                math.floor(min_strike * 100) / 100,
+                math.ceil(max_strike * 100) / 100,
+            )
+    return envelopes
 
 
 def run_option_backtest(
@@ -124,6 +310,13 @@ def run_option_backtest(
     if timeline[0] < OPTION_DATA_START:
         raise ValueError("期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后")
     final_end = pd.Timestamp(end) if end is not None else timeline[-1] + pd.Timedelta(days=1)
+
+    prefetch_contracts = getattr(history, "prefetch_contracts", None)
+    if callable(prefetch_contracts):
+        for underlying, (exp_gte, exp_lte, strike_gte, strike_lte) in _contract_prefetch_envelopes(
+            definition, frames, signals, timeline, required_bars
+        ).items():
+            prefetch_contracts(underlying, config.right, exp_gte, exp_lte, strike_gte, strike_lte)
 
     cash = float(initial_cash)
     positions: dict[str, OptionPosition] = {}  # keyed by underlying
@@ -218,23 +411,30 @@ def run_option_backtest(
         relaxed = config.model_copy(update={"min_open_interest": 0})
         # The contract list includes contracts listed after the signal (e.g. new weeklies).
         # Accept a candidate only if it already printed a bar at or before the signal time.
-        chosen = None
+        bar_start = pd.Timestamp(signal_time) - pd.Timedelta(days=10)
+        candidates: list[tuple[str, Any, pd.Timestamp, pd.Timestamp]] = []
         for candidate in rank_contracts(contracts, spot, relaxed, today)[:LISTING_CANDIDATES]:
             symbol = str(candidate["symbol"]).upper()
             parsed = parse_option_symbol(symbol)
             if parsed is None:
                 continue
-            bars = _option_frame(
-                history.bars(
-                    symbol,
-                    pd.Timestamp(signal_time) - pd.Timedelta(days=10),
-                    min(
-                        final_end,
-                        pd.Timestamp(parsed.expiration, tz="America/New_York")
-                        + pd.Timedelta(days=1),
-                    ),
-                )
+            bar_end = min(
+                final_end,
+                pd.Timestamp(parsed.expiration, tz="America/New_York") + pd.Timedelta(days=1),
             )
+            candidates.append((symbol, parsed, bar_start, bar_end))
+
+        prefetch_bars = getattr(history, "prefetch_bars", None)
+        if candidates and callable(prefetch_bars):
+            prefetch_bars(
+                [symbol for symbol, _parsed, _start, _end in candidates],
+                bar_start,
+                max(bar_end for _symbol, _parsed, _start, bar_end in candidates),
+            )
+
+        chosen = None
+        for symbol, parsed, candidate_start, candidate_end in candidates:
+            bars = _option_frame(history.bars(symbol, candidate_start, candidate_end))
             if not bars.empty and bars.index[0] <= pd.Timestamp(signal_time):
                 chosen = (symbol, parsed, bars)
                 break
@@ -432,45 +632,99 @@ class RecordingOptionHistory:
     def chain_key(underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte) -> str:
         return f"{underlying}|{right}|{expiration_gte}|{expiration_lte}|{strike_gte:.2f}|{strike_lte:.2f}"
 
+    def _fetch_contract_range(
+        self,
+        underlying: str,
+        right: str,
+        expiration_gte: date,
+        expiration_lte: date,
+        strike_gte: float,
+        strike_lte: float,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        slice_start = expiration_gte
+        step = timedelta(days=CONTRACT_PREFETCH_WINDOW_DAYS - 1)
+        while slice_start <= expiration_lte:
+            slice_end = min(expiration_lte, slice_start + step)
+            rows.extend(
+                self.client.get_option_contracts(
+                    underlying,
+                    right=right,
+                    expiration_gte=slice_start,
+                    expiration_lte=slice_end,
+                    strike_gte=strike_gte,
+                    strike_lte=strike_lte,
+                    include_expired=True,
+                )
+            )
+            slice_start = slice_end + timedelta(days=1)
+        return _normalize_contract_rows(rows)
+
+    def prefetch_contracts(
+        self,
+        underlying: str,
+        right: str,
+        expiration_gte: date,
+        expiration_lte: date,
+        strike_gte: float,
+        strike_lte: float,
+    ) -> list[dict[str, Any]]:
+        if (
+            _find_covering_chain(
+                self.chains,
+                underlying,
+                right,
+                expiration_gte,
+                expiration_lte,
+                strike_gte,
+                strike_lte,
+            )
+            is not None
+        ):
+            return self.contracts(
+                underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+            )
+        key = self.chain_key(
+            underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+        )
+        self.chains[key] = self._fetch_contract_range(
+            underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+        )
+        return self.chains[key]
+
     def contracts(self, underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte):
         key = self.chain_key(
             underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
         )
-        if key not in self.chains:
-            rows = self.client.get_option_contracts(
-                underlying,
-                right=right,
-                expiration_gte=expiration_gte,
-                expiration_lte=expiration_lte,
-                strike_gte=strike_gte,
-                strike_lte=strike_lte,
-                include_expired=True,
+        if key in self.chains:
+            return self.chains[key]
+        covering = _find_covering_chain(
+            self.chains, underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+        )
+        if covering is not None:
+            return _filter_contracts(
+                covering, right, expiration_gte, expiration_lte, strike_gte, strike_lte
             )
-            self.chains[key] = [
-                {
-                    k: row.get(k)
-                    for k in (
-                        "symbol",
-                        "type",
-                        "style",
-                        "tradable",
-                        "expiration_date",
-                        "strike_price",
-                        "status",
-                    )
-                }
-                | {"tradable": True}
-                for row in rows
-            ]
+        self.chains[key] = self._fetch_contract_range(
+            underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+        )
         return self.chains[key]
 
-    def bars(self, symbol, start, end):
-        if symbol not in self.frames:
+    def prefetch_bars(
+        self, symbols: list[str], start: pd.Timestamp, end: pd.Timestamp
+    ) -> dict[str, pd.DataFrame]:
+        ordered = list(dict.fromkeys(symbols))
+        missing = [symbol for symbol in ordered if symbol not in self.frames]
+        if missing:
             frames = self.client.get_option_bars(
-                [symbol], self.timeframe, start.to_pydatetime(), end.to_pydatetime()
+                missing, self.timeframe, start.to_pydatetime(), end.to_pydatetime()
             )
-            self.frames[symbol] = frames.get(symbol, pd.DataFrame())
-        return self.frames[symbol]
+            for symbol in missing:
+                self.frames[symbol] = frames.get(symbol, pd.DataFrame())
+        return {symbol: self.frames[symbol] for symbol in ordered}
+
+    def bars(self, symbol, start, end):
+        return self.prefetch_bars([symbol], start, end)[symbol]
 
 
 class ReplayOptionHistory:
@@ -482,9 +736,23 @@ class ReplayOptionHistory:
         key = RecordingOptionHistory.chain_key(
             underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
         )
-        if key not in self.chains:
-            raise ValueError("回测快照缺少期权合约列表，无法复现")
-        return self.chains[key]
+        if key in self.chains:
+            return self.chains[key]
+        covering = _find_covering_chain(
+            self.chains, underlying, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+        )
+        if covering is not None:
+            return _filter_contracts(
+                covering, right, expiration_gte, expiration_lte, strike_gte, strike_lte
+            )
+        raise ValueError("回测快照缺少期权合约列表，无法复现")
+
+    def prefetch_bars(
+        self, symbols: list[str], start: pd.Timestamp, end: pd.Timestamp
+    ) -> dict[str, pd.DataFrame]:
+        return {
+            symbol: self.frames.get(symbol, pd.DataFrame()) for symbol in dict.fromkeys(symbols)
+        }
 
     def bars(self, symbol, start, end):
         return self.frames.get(symbol, pd.DataFrame())

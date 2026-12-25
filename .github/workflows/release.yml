@@ -151,7 +151,7 @@ jobs:
       - name: Backend tests
         env:
           PYTHONPATH: backend
-        run: uv run python -m pytest backend/tests -q -p no:cacheprovider
+        run: uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

@@ -17,7 +17,7 @@ uv run ruff format --check backend scripts
 uv export --frozen --no-hashes --no-emit-project > /tmp/requirements-audit.txt
 uvx pip-audit --no-deps -r /tmp/requirements-audit.txt
 rm -f /tmp/requirements-audit.txt
-PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
+PYTHONPATH=backend uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 ```
 
 When changing dependencies in `pyproject.toml`, refresh the lockfile (`uv lock`) and commit both files together.

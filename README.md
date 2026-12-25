@@ -148,7 +148,7 @@ uv sync --frozen
 PYTHONPATH=backend uv run ruff check backend/app --select E9,F63,F7,F82,F401,F841
 
 # 运行后端测试（与 CI 一致）
-PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
+PYTHONPATH=backend uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 
 # 修改 pyproject.toml 依赖后更新 uv.lock
 uv lock

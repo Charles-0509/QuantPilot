@@ -12,6 +12,7 @@ import {
   Save,
   ShieldCheck,
   Square,
+  Undo2,
   X,
 } from 'lucide-react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -131,6 +132,11 @@ export default function StrategyEditor() {
     ),
   )
   const [jsonOpen, setJsonOpen] = useState(false)
+  const [undoSnapshot, setUndoSnapshot] = useState<{
+    definition: RuleDefinition
+    symbolsText: string
+  } | null>(null)
+  const [assistantResetKey, setAssistantResetKey] = useState(0)
   const [syncedSource, setSyncedSource] = useState<
     string | Strategy | undefined
   >(() => (id ? undefined : `new:${linkedSymbol}`))
@@ -146,6 +152,8 @@ export default function StrategyEditor() {
       setDefinition(nextDef)
       setSymbolsText(nextSymbols.join(', '))
       setBaselineSnapshot(serializeDefinition(nextDef, nextSymbols))
+      setUndoSnapshot(null)
+      setAssistantResetKey((count) => count + 1)
     }
   } else if (strategy.data && syncedSource !== strategy.data) {
     setSyncedSource(strategy.data)
@@ -154,6 +162,8 @@ export default function StrategyEditor() {
     setDefinition(loaded)
     setSymbolsText(loaded.symbols.join(', '))
     setBaselineSnapshot(serializeDefinition(loaded, normalized))
+    setUndoSnapshot(null)
+    setAssistantResetKey((count) => count + 1)
   }
 
   const parsedSymbols = useMemo(() => parseSymbols(symbolsText), [symbolsText])
@@ -204,6 +214,8 @@ export default function StrategyEditor() {
       setDefinition(saved.definition)
       setSymbolsText(saved.definition.symbols.join(', '))
       setBaselineSnapshot(serializeDefinition(saved.definition, normalized))
+      setUndoSnapshot(null)
+      setAssistantResetKey((count) => count + 1)
       queryClient.invalidateQueries({ queryKey: ['strategies'] })
       queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
       toast.success(id ? '策略新版本已保存' : '策略已创建并保存')
@@ -384,13 +396,41 @@ export default function StrategyEditor() {
         </div>
       )}
       <StrategyAssistant
-        current={id ? effectiveDefinition : null}
+        key={`${id ?? `new:${linkedSymbol}`}:${assistantResetKey}`}
+        current={
+          id || isDirty || Boolean(linkedSymbol) ? effectiveDefinition : null
+        }
         disabled={readOnly}
         onDraft={(draft) => {
+          setUndoSnapshot({ definition, symbolsText })
           setDefinition(draft)
           setSymbolsText(draft.symbols.join(', '))
         }}
       />
+      {undoSnapshot && (
+        <Callout
+          variant="info"
+          className="readonly-banner"
+          style={{ marginBottom: 16 }}
+        >
+          <span>
+            已将 AI
+            草稿应用到编辑器（尚未保存）。如需恢复修改前的设置，可一键撤销。
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              setDefinition(undoSnapshot.definition)
+              setSymbolsText(undoSnapshot.symbolsText)
+              setUndoSnapshot(null)
+            }}
+          >
+            <Undo2 size={14} />
+            撤销应用
+          </Button>
+        </Callout>
+      )}
       <div className="editor-layout">
         <div className="stack">
           <Card>

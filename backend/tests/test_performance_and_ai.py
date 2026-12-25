@@ -332,6 +332,54 @@ async def test_responses_api_reasoning_model_drops_unsupported_parameters():
     assert "max_output_tokens" not in bodies[-1] and len(bodies) == 2
 
 
+@pytest.mark.asyncio
+async def test_strategy_draft_aborts_remaining_repairs_when_budget_exhausted(monkeypatch):
+    from app.services import strategy_ai
+
+    calls = 0
+    now = 1000.0
+
+    def fake_monotonic():
+        return now
+
+    monkeypatch.setattr(strategy_ai.time, "monotonic", fake_monotonic)
+
+    def handler(request):
+        nonlocal calls, now
+        calls += 1
+        # Simulate first LLM turn consuming the full 90s budget.
+        now += 91.0
+        return model_reply('{"definition": {"name": "不完整"}}')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(StrategyAIError, match="超时.*90 秒"):
+            await draft_strategy(
+                "给我一个策略",
+                base_url="http://llm/v1",
+                model="m",
+                api_key="k",
+                client=client,
+                timeout_seconds=90.0,
+            )
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_strategy_draft_reports_clear_chinese_timeout_on_httpx_timeout():
+    def handler(request):
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(StrategyAIError, match="AI 生成策略超时"):
+            await draft_strategy(
+                "给我一个策略",
+                base_url="http://llm/v1",
+                model="m",
+                api_key="k",
+                client=client,
+            )
+
+
 def test_signal_query_projects_columns_skips_when_empty_and_chunks_in_clause(tmp_path):
     from datetime import timedelta
 

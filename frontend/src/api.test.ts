@@ -83,4 +83,24 @@ describe('api client error formatting', () => {
       api('/api/strategies/test', { method: 'PUT', body: '{}' }),
     ).rejects.toThrow('该策略仍有持仓，暂不能修改')
   })
+
+  it('attaches a default 95s timeout signal for POST /api/ai/strategy-draft and respects caller signal', async () => {
+    const fetchMock = vi.spyOn(window, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ definition: {} }),
+    } as Response)
+
+    await api('/api/ai/strategy-draft', { method: 'POST', body: '{}' })
+    const defaultSignal = fetchMock.mock.calls[0][1]?.signal
+    expect(defaultSignal).toBeInstanceOf(AbortSignal)
+
+    const controller = new AbortController()
+    await api('/api/ai/strategy-draft', {
+      method: 'POST',
+      body: '{}',
+      signal: controller.signal,
+    })
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(controller.signal)
+  })
 })

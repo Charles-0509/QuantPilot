@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 import httpx
@@ -17,6 +18,8 @@ from app.schemas import RuleDefinition
 from app.templates import TEMPLATES
 
 MAX_REPAIRS = 2
+DRAFT_TOTAL_TIMEOUT_SECONDS = 90.0
+DRAFT_TIMEOUT_MESSAGE = "AI 生成策略超时（已超过 90 秒），请简化描述或稍后重试"
 INDICATORS = {
     "SMA": "简单均线 params.period；field=value",
     "EMA": "指数均线 params.period；field=value",
@@ -107,6 +110,15 @@ def _endpoint(provider: str, base_url: str) -> str:
     return base + "/chat/completions"
 
 
+def _remaining_timeout(deadline: float | None) -> httpx.Timeout | None:
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise StrategyAIError(DRAFT_TIMEOUT_MESSAGE)
+    return httpx.Timeout(remaining, connect=min(10.0, remaining))
+
+
 async def complete(
     client: httpx.AsyncClient,
     *,
@@ -116,6 +128,7 @@ async def complete(
     api_key: str,
     messages: list[dict[str, str]],
     max_tokens: int = 4096,
+    deadline: float | None = None,
 ) -> str:
     """One chat turn against an OpenAI-compatible or Anthropic Messages endpoint."""
     if provider not in PROVIDERS:
@@ -151,7 +164,11 @@ async def complete(
             "messages": ([{"role": "system", "content": system}] if system else []) + turns,
         }
     try:
-        response = await client.post(_endpoint(provider, base_url), headers=headers, json=body)
+        call_timeout = _remaining_timeout(deadline)
+        post_kwargs: dict[str, Any] = {"headers": headers, "json": body}
+        if call_timeout is not None:
+            post_kwargs["timeout"] = call_timeout
+        response = await client.post(_endpoint(provider, base_url), **post_kwargs)
         if (
             provider != "anthropic"
             and response.status_code == 400
@@ -159,7 +176,15 @@ async def complete(
         ):
             # Reasoning models reject sampling/length parameters; retry with defaults.
             body = {key: value for key, value in body.items() if key not in SAMPLING_KEYS}
-            response = await client.post(_endpoint(provider, base_url), headers=headers, json=body)
+            retry_timeout = _remaining_timeout(deadline)
+            retry_kwargs: dict[str, Any] = {"headers": headers, "json": body}
+            if retry_timeout is not None:
+                retry_kwargs["timeout"] = retry_timeout
+            response = await client.post(_endpoint(provider, base_url), **retry_kwargs)
+    except httpx.TimeoutException as exc:
+        if deadline is not None:
+            raise StrategyAIError(DRAFT_TIMEOUT_MESSAGE) from exc
+        raise StrategyAIError(f"无法连接大模型服务：{type(exc).__name__}") from exc
     except httpx.HTTPError as exc:
         raise StrategyAIError(f"无法连接大模型服务：{type(exc).__name__}") from exc
     if response.status_code >= 400:
@@ -227,6 +252,7 @@ async def draft_strategy(
     provider: str = "openai",
     current: dict[str, Any] | None = None,
     client: httpx.AsyncClient | None = None,
+    timeout_seconds: float = DRAFT_TOTAL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     request = f"用户需求：{text.strip()}"
     if current:
@@ -237,8 +263,12 @@ async def draft_strategy(
         {"role": "system", "content": system_prompt()},
         {"role": "user", "content": request},
     ]
+    deadline = time.monotonic() + timeout_seconds
     owns_client = client is None
-    client = client or httpx.AsyncClient(timeout=httpx.Timeout(90, connect=10))
+    client_timeout = max(timeout_seconds, 1.0)
+    client = client or httpx.AsyncClient(
+        timeout=httpx.Timeout(client_timeout, connect=min(10.0, client_timeout))
+    )
     last_error = ""
     try:
         for _attempt in range(MAX_REPAIRS + 1):
@@ -249,6 +279,7 @@ async def draft_strategy(
                 model=model,
                 api_key=api_key,
                 messages=messages,
+                deadline=deadline,
             )
             try:
                 payload = _extract_json(content)

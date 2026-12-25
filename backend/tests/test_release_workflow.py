@@ -80,6 +80,13 @@ def test_release_workflow_image_metadata_and_attestations() -> None:
     assert build_step["with"]["file"] == "./Dockerfile"
     assert build_step["with"]["push"] is True
 
+    build_args = build_step["with"].get("build-args")
+    assert isinstance(build_args, str)
+    build_arg_lines = [line.strip() for line in build_args.splitlines() if line.strip()]
+    assert "QUANTPILOT_RELEASE=${{ github.ref_name }}" in build_arg_lines
+    assert "OCI_IMAGE_REVISION=${{ github.sha }}" in build_arg_lines
+    assert "OCI_IMAGE_SOURCE=${{ github.server_url }}/${{ github.repository }}" in build_arg_lines
+
     image_attest = next(
         s for s in image_steps if s.get("uses", "").startswith("actions/attest-build-provenance@")
     )

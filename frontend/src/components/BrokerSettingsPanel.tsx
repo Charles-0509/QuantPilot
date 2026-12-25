@@ -4,6 +4,7 @@ import { AlertTriangle, PlugZap, ShieldCheck } from 'lucide-react'
 import { api } from '../api'
 import { resetBrokerQueries } from '../queryCache'
 import { Badge, Button, Callout, Card, Field, ToggleSwitch } from './UI'
+import ConfirmDialog from './ConfirmDialog'
 import Modal from './Modal'
 import MarketDataSourcePanel from './MarketDataSourcePanel'
 
@@ -43,6 +44,8 @@ export default function BrokerSettingsPanel() {
   >([])
   const [challenge, setChallenge] = useState<Challenge | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
+  const [paperConfirmOpen, setPaperConfirmOpen] = useState(false)
+  const [paperConfirmError, setPaperConfirmError] = useState('')
   const [confirmation, setConfirmation] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -87,6 +90,8 @@ export default function BrokerSettingsPanel() {
     onSuccess: (saved) => {
       setTarget(saved)
       resetConsent()
+      setPaperConfirmOpen(false)
+      setPaperConfirmError('')
       setError('')
       setNotice(
         saved.trading_mode === 'live'
@@ -153,12 +158,32 @@ export default function BrokerSettingsPanel() {
     setModalOpen(true)
     requestLive.mutate(next)
   }
-  const submit = () => {
-    if (target.broker === 'ibkr' && target.trading_mode === 'live') openLive()
-    else save.mutate({ ...target, trading_mode: 'paper' })
-  }
   const live =
     config.data?.broker === 'ibkr' && config.data.trading_mode === 'live'
+  const stagedSwitchToPaper =
+    live && (target.broker !== 'ibkr' || target.trading_mode !== 'live')
+  const submit = () => {
+    if (target.broker === 'ibkr' && target.trading_mode === 'live') {
+      openLive()
+    } else if (stagedSwitchToPaper) {
+      setPaperConfirmError('')
+      setPaperConfirmOpen(true)
+    } else {
+      save.mutate({ ...target, trading_mode: 'paper' })
+    }
+  }
+  const confirmPaperSwitch = () => {
+    setPaperConfirmError('')
+    save.mutate(
+      { ...target, trading_mode: 'paper' },
+      {
+        onError: (err) =>
+          setPaperConfirmError(
+            (err as Error).message || '切换模拟环境失败，请检查账户配置后重试',
+          ),
+      },
+    )
+  }
 
   return (
     <>
@@ -237,13 +262,17 @@ export default function BrokerSettingsPanel() {
                 checked={target.trading_mode === 'live'}
                 disabled={save.isPending || requestLive.isPending}
                 onChange={(checked) => {
-                  if (checked) openLive()
-                  else
-                    save.mutate({
-                      ...target,
+                  if (checked) {
+                    openLive()
+                  } else {
+                    resetConsent()
+                    setError('')
+                    setNotice('')
+                    setTarget((current) => ({
+                      ...current,
                       trading_mode: 'paper',
-                      ibkr_account_id: '',
-                    })
+                    }))
+                  }
                 }}
               />
               <p className="field-hint">
@@ -256,7 +285,21 @@ export default function BrokerSettingsPanel() {
               保存为当前券商后，在下方填写或更新 Alpaca Paper 密钥。
             </p>
           )}
-          {(error || config.error) && (
+          {stagedSwitchToPaper && (
+            <Callout variant="warning" role="status">
+              <AlertTriangle
+                size={15}
+                style={{
+                  display: 'inline',
+                  verticalAlign: 'middle',
+                  marginRight: 6,
+                }}
+              />
+              已暂存切换为模拟环境，点击“保存券商与账户”后生效；若需连接模拟账户，请清空或替换为模拟账户
+              ID。
+            </Callout>
+          )}
+          {((error && !paperConfirmOpen) || config.error) && (
             <div role="alert" className="form-error">
               {error || '无法读取券商配置，请刷新重试'}
             </div>
@@ -349,6 +392,41 @@ export default function BrokerSettingsPanel() {
             本次确认仅用于上述账户和当前连接配置，切换模拟账户后不能复用。
           </p>
         </Modal>
+        <ConfirmDialog
+          open={paperConfirmOpen}
+          onClose={() => {
+            if (!save.isPending) {
+              setPaperConfirmOpen(false)
+              setPaperConfirmError('')
+              setError('')
+            }
+          }}
+          onConfirm={confirmPaperSwitch}
+          tier="standard"
+          tone="warning"
+          title="确认切换为模拟环境"
+          badge={{ label: 'IBKR 真实账户', tone: 'danger' }}
+          description="保存后将撤销 IBKR 真实账户授权，交易引擎保持暂停；若需连接模拟账户，请清空或替换为模拟账户 ID。"
+          scopeItems={[
+            {
+              label: '当前账户',
+              value: config.data?.ibkr_account_id
+                ? `${config.data.ibkr_account_id}（真实账户）`
+                : 'IBKR 真实账户',
+            },
+            {
+              label: '切换后模式',
+              value:
+                target.broker === 'alpaca'
+                  ? 'Alpaca 模拟环境（引擎保持暂停）'
+                  : 'IBKR 模拟环境（引擎保持暂停）',
+            },
+          ]}
+          confirmLabel="确认切换并保存"
+          pendingLabel="正在验证连接..."
+          pending={save.isPending}
+          error={paperConfirmError}
+        />
       </Card>
       {config.data && (
         <MarketDataSourcePanel

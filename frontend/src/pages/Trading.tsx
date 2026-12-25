@@ -154,6 +154,8 @@ export default function Trading() {
       },
     )
   }
+  const [clearIncidentModalOpen, setClearIncidentModalOpen] = useState(false)
+  const [clearIncidentError, setClearIncidentError] = useState('')
   const clearIncident = useMutation({
     mutationFn: (symbol?: string) =>
       api<unknown>('/api/engine/clear-incidents', {
@@ -165,6 +167,19 @@ export default function Trading() {
       client.invalidateQueries({ queryKey: ['portfolio'] })
     },
   })
+  const confirmClearIncidents = () => {
+    setClearIncidentError('')
+    clearIncident.mutate(undefined, {
+      onSuccess: () => {
+        setClearIncidentModalOpen(false)
+        setClearIncidentError('')
+      },
+      onError: (err) =>
+        setClearIncidentError(
+          (err as Error).message || '解除隔离失败，请稍后重试',
+        ),
+    })
+  }
 
   if (engine.isLoading) return <Loading label="正在读取交易引擎" />
   if (engine.error) {
@@ -320,7 +335,10 @@ export default function Trading() {
           <Button
             variant="secondary"
             disabled={clearIncident.isPending}
-            onClick={() => clearIncident.mutate(undefined)}
+            onClick={() => {
+              setClearIncidentError('')
+              setClearIncidentModalOpen(true)
+            }}
           >
             <CheckCircle size={14} />
             确认安全并解除隔离
@@ -334,7 +352,7 @@ export default function Trading() {
           <ErrorPanel error={action.error} />
         </div>
       )}
-      {clearIncident.error && (
+      {clearIncident.error && !clearIncidentModalOpen && (
         <div style={{ marginTop: 16 }}>
           <ErrorPanel error={clearIncident.error} />
         </div>
@@ -612,6 +630,44 @@ export default function Trading() {
         pendingLabel="正在启动实盘引擎..."
         pending={action.isPending}
         error={resumeError}
+      />
+      <ConfirmDialog
+        open={clearIncidentModalOpen}
+        onClose={() => {
+          if (!clearIncident.isPending) {
+            setClearIncidentModalOpen(false)
+            setClearIncidentError('')
+            clearIncident.reset()
+          }
+        }}
+        onConfirm={confirmClearIncidents}
+        tier="critical"
+        tone="danger"
+        title="确认解除执行安全隔离"
+        badge={
+          engine.data?.broker && engine.data.paper != null
+            ? {
+                label: `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`,
+                tone: engine.data.paper ? 'info' : 'danger',
+              }
+            : undefined
+        }
+        description="解除执行安全隔离后，系统将解锁交易引擎的恢复能力。请先核对相关标的的券商持仓、开放订单与策略归属是否已一致，确认无异常后再解除。"
+        scopeItems={[
+          {
+            label: '受影响标的',
+            value: activeIncidents.join('、') || '全部隔离事件',
+          },
+          {
+            label: '解除后影响',
+            value: '解锁交易引擎启动能力（需手动确认后恢复）',
+          },
+        ]}
+        confirmPhrase="确认解除隔离"
+        confirmLabel="确认安全并解除隔离"
+        pendingLabel="正在解除隔离..."
+        pending={clearIncident.isPending}
+        error={clearIncidentError}
       />
     </>
   )

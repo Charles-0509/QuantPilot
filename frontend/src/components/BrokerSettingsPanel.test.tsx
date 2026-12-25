@@ -167,17 +167,35 @@ describe('IBKR real-account consent', () => {
     await waitFor(() =>
       expect(screen.getByLabelText('启用 IBKR 真实账户')).toBeChecked(),
     )
+    const putCountBeforeToggleOff = api.mock.calls.filter(
+      ([p, i]) => p === '/api/brokers/config' && i?.method === 'PUT',
+    ).length
+
     fireEvent.click(screen.getByLabelText('启用 IBKR 真实账户'))
     await waitFor(() =>
       expect(screen.getByLabelText('启用 IBKR 真实账户')).not.toBeChecked(),
     )
-    await waitFor(() =>
-      expect(screen.getByLabelText('IBKR 账户ID')).toHaveValue(''),
-    )
+    expect(screen.getByLabelText('IBKR 账户ID')).toHaveValue('U123')
+    expect(screen.getByText(/已暂存切换为模拟环境/)).toBeInTheDocument()
+    expect(
+      api.mock.calls.filter(
+        ([p, i]) => p === '/api/brokers/config' && i?.method === 'PUT',
+      ),
+    ).toHaveLength(putCountBeforeToggleOff)
+
     fireEvent.change(screen.getByLabelText('IBKR 账户ID'), {
       target: { value: 'DU999' },
     })
     fireEvent.click(screen.getByRole('button', { name: '保存券商与账户' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: '确认切换为模拟环境',
+    })
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByText('U123（真实账户）')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认切换并保存' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
     await waitFor(() =>
       expect(
         screen.getByRole('button', { name: '保存券商与账户' }),
@@ -227,5 +245,70 @@ describe('IBKR real-account consent', () => {
         queryKey: [defunctKey],
       })
     }
+  })
+
+  it('keeps staged paper switch unsubmitted on cancel, blocks dismissal while pending, and displays API errors inline', async () => {
+    let rejectSave!: (err: Error) => void
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/brokers/config' && !init)
+        return Promise.resolve({
+          ...base,
+          trading_mode: 'live',
+          ibkr_account_id: 'U1234567',
+        })
+      if (path === '/api/brokers/config' && init?.method === 'PUT') {
+        return new Promise((_resolve, reject) => {
+          rejectSave = reject
+        })
+      }
+      return Promise.resolve({ accounts: [] })
+    })
+
+    renderPanel()
+    const toggle = await screen.findByLabelText('启用 IBKR 真实账户')
+    expect(toggle).toBeChecked()
+
+    fireEvent.click(toggle)
+    expect(toggle).not.toBeChecked()
+    expect(screen.getByLabelText('IBKR 账户ID')).toHaveValue('U1234567')
+    expect(screen.getByText(/已暂存切换为模拟环境/)).toBeInTheDocument()
+    expect(
+      api.mock.calls.some(
+        ([p, i]) => p === '/api/brokers/config' && i?.method === 'PUT',
+      ),
+    ).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存券商与账户' }))
+    expect(
+      await screen.findByRole('dialog', { name: '确认切换为模拟环境' }),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      api.mock.calls.some(
+        ([p, i]) => p === '/api/brokers/config' && i?.method === 'PUT',
+      ),
+    ).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: '保存券商与账户' }))
+    expect(
+      await screen.findByRole('dialog', { name: '确认切换为模拟环境' }),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '确认切换并保存' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '取消' })).toBeDisabled(),
+    )
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(
+      screen.getByRole('dialog', { name: '确认切换为模拟环境' }),
+    ).toBeInTheDocument()
+
+    rejectSave(new Error('模拟环境不能使用真实账户 ID'))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('模拟环境不能使用真实账户 ID')
+    expect(
+      screen.getByRole('dialog', { name: '确认切换为模拟环境' }),
+    ).toBeInTheDocument()
   })
 })

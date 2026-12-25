@@ -1,4 +1,4 @@
-import { act,waitFor, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act,waitFor,within, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -412,5 +412,104 @@ describe('Trading operational status', () => {
         expect.objectContaining({ method: 'POST' }),
       ),
     )
+  })
+  it('guards clearing execution safety quarantine behind a critical ConfirmDialog with incident symbols and inline error handling', async () => {
+    let settleClear!: (ok: boolean) => void
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          operational_status: 'paused',
+          broker: 'ibkr',
+          paper: true,
+          reason: '执行安全隔离',
+          active_incidents: ['AAPL', 'TSLA'],
+        })
+      if (path === '/api/engine/clear-incidents' && init?.method === 'POST') {
+        return new Promise((resolve, reject) => {
+          settleClear = (ok: boolean) =>
+            ok
+              ? resolve({ ok: true })
+              : reject(new Error('仍有未核对的开放委托'))
+        })
+      }
+      if (path.startsWith('/api/portfolio'))
+        return Promise.resolve({
+          status: 'ok',
+          as_of: 'now',
+          source: 'ibkr',
+          paper: true,
+          errors: [],
+          checks: [],
+          orders: [],
+        })
+      return Promise.resolve([])
+    })
+
+    renderPage()
+    const trigger = await screen.findByRole('button', {
+      name: '确认安全并解除隔离',
+    })
+    fireEvent.click(trigger)
+
+    const dialog = screen.getByRole('dialog', { name: '确认解除执行安全隔离' })
+    expect(within(dialog).getByText('AAPL、TSLA')).toBeInTheDocument()
+    const confirmButton = within(dialog).getByRole('button', {
+      name: '确认安全并解除隔离',
+    })
+    expect(confirmButton).toBeDisabled()
+    expect(
+      api.mock.calls.some(([p]) => p === '/api/engine/clear-incidents'),
+    ).toBe(false)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      api.mock.calls.some(([p]) => p === '/api/engine/clear-incidents'),
+    ).toBe(false)
+
+    fireEvent.click(trigger)
+    const openDialog = screen.getByRole('dialog', {
+      name: '确认解除执行安全隔离',
+    })
+    fireEvent.change(within(openDialog).getByPlaceholderText('确认解除隔离'), {
+      target: { value: '确认解除隔离' },
+    })
+    const unlockedConfirm = within(openDialog).getByRole('button', {
+      name: '确认安全并解除隔离',
+    })
+    expect(unlockedConfirm).not.toBeDisabled()
+    fireEvent.click(unlockedConfirm)
+
+    await waitFor(() =>
+      expect(
+        within(openDialog).getByRole('button', { name: '取消' }),
+      ).toBeDisabled(),
+    )
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(
+      screen.getByRole('dialog', { name: '确认解除执行安全隔离' }),
+    ).toBeInTheDocument()
+
+    settleClear(false)
+    expect(await within(openDialog).findByRole('alert')).toHaveTextContent(
+      '仍有未核对的开放委托',
+    )
+
+    fireEvent.click(
+      within(openDialog).getByRole('button', { name: '确认安全并解除隔离' }),
+    )
+    await waitFor(() =>
+      expect(
+        within(openDialog).getByRole('button', { name: '取消' }),
+      ).toBeDisabled(),
+    )
+    settleClear(true)
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+    expect(
+      api.mock.calls.filter(([p]) => p === '/api/engine/clear-incidents'),
+    ).toHaveLength(2)
   })
 })

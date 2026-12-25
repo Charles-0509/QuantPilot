@@ -19,9 +19,9 @@ from app.models import (
     Strategy,
 )
 from app.services.engine import UNRESOLVED_ORDER_STATUSES
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, exists, func, literal_column, or_, select
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, aliased, defer
 from sqlalchemy.sql.expression import ClauseElement, Executable
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,6 +109,11 @@ def _seed_populated_db(engine) -> tuple[int, str, datetime, datetime]:
                 )
             )
             sig_id = f"sig-{i}"
+            sig_payload: dict[str, object] = {}
+            if i % 50 == 0:
+                sig_payload["trailing_stop"] = {"mode": "percent", "value": 5.0}
+            if i % 100 == 0:
+                sig_payload["trailing_stop_intent"] = {"status": "pending_submission"}
             signals.append(
                 Signal(
                     id=sig_id,
@@ -120,6 +125,7 @@ def _seed_populated_db(engine) -> tuple[int, str, datetime, datetime]:
                     action="buy",
                     price=100.0,
                     status=signal_statuses[i % len(signal_statuses)],
+                    payload=sig_payload,
                     created_at=ts,
                 )
             )
@@ -435,5 +441,59 @@ def test_hot_queries_use_composite_and_expression_indexes(tmp_path: Path, mode: 
             joined = " | ".join(plan)
             assert "USING INDEX ix_research_studies_user_strategy_created" in joined, joined
             assert "USE TEMP B-TREE FOR ORDER BY" not in joined, joined
+
+            # 17. engine._pending_trailing_signal_ids (partial expression index on signals)
+            trailing_status_expr = func.json_extract(
+                Signal.payload,
+                literal_column("'$.trailing_stop_intent.status'"),
+            )
+            plan = _explain_query_plan(
+                session,
+                select(Signal).where(
+                    Signal.user_id == user_id,
+                    trailing_status_expr.in_(UNRESOLVED_ORDER_STATUSES),
+                ),
+            )
+            joined = " | ".join(plan)
+            assert "USING INDEX ix_signals_user_trailing_intent_status" in joined, joined
+            assert "SCAN" not in joined, joined
+
+            # 18. engine._ensure_trailing_intents_for_filled_entries (NOT EXISTS anti-join on orders)
+            trailing_cfg_expr = func.json_extract(
+                Signal.payload,
+                literal_column("'$.trailing_stop'"),
+            )
+            trailing_order = aliased(OrderRecord)
+            has_trailing = exists(
+                select(1).where(
+                    trailing_order.user_id == user_id,
+                    trailing_order.signal_id == OrderRecord.signal_id,
+                    trailing_order.order_type == "trailing_stop",
+                )
+            )
+            plan = _explain_query_plan(
+                session,
+                select(OrderRecord, Signal)
+                .join(Signal, Signal.id == OrderRecord.signal_id)
+                .where(
+                    OrderRecord.user_id == user_id,
+                    OrderRecord.side == "buy",
+                    OrderRecord.filled_qty > 0,
+                    OrderRecord.strategy_id.is_not(None),
+                    OrderRecord.signal_id.is_not(None),
+                    Signal.user_id == user_id,
+                    trailing_cfg_expr.is_not(None),
+                    or_(
+                        trailing_status_expr.is_(None),
+                        trailing_status_expr.not_in(
+                            ("pending_submission", "pending_reconciliation", "submitted")
+                        ),
+                    ),
+                    ~has_trailing,
+                ),
+            )
+            joined = " | ".join(plan)
+            assert "USING COVERING INDEX ix_orders_user_signal_type" in joined, joined
+            assert "SCAN" not in joined, joined
     finally:
         engine.dispose()

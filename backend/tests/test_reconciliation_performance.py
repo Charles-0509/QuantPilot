@@ -83,11 +83,27 @@ def _seed_reconciliation_dataset(
         )
 
         db_records: list[OrderRecord] = []
+        db_signals: list[Signal] = []
 
         # 1. Bracket orders (each has 2 nested legs -> 3 flattened dicts per broker order)
         for i in range(bracket_orders):
             sym = symbols[i % len(symbols)]
             pid = f"brk-{i}"
+            sig_id = f"sig-brk-{i}"
+            db_signals.append(
+                Signal(
+                    id=sig_id,
+                    user_id=user_id,
+                    unique_key=f"uniq-{sig_id}",
+                    strategy_id="strat-1",
+                    symbol=sym,
+                    bar_timestamp=now - timedelta(hours=2),
+                    action="buy",
+                    price=100.0,
+                    status="submitted",
+                    payload={"client_order_id": f"qp-entry-{pid}"},
+                )
+            )
             leg1_id = f"brk-{i}-tp"
             leg2_id = f"brk-{i}-sl"
             leg1 = {
@@ -133,6 +149,7 @@ def _seed_reconciliation_dataset(
                     user_id=user_id,
                     client_order_id=f"qp-entry-{pid}",
                     strategy_id="strat-1",
+                    signal_id=sig_id,
                     purpose="entry",
                     account_scope=account_scope,
                     symbol=sym,
@@ -168,6 +185,21 @@ def _seed_reconciliation_dataset(
         for i in range(single_orders):
             sym = symbols[i % len(symbols)]
             oid = f"sng-{i}"
+            sig_id = f"sig-sng-{i}"
+            db_signals.append(
+                Signal(
+                    id=sig_id,
+                    user_id=user_id,
+                    unique_key=f"uniq-{sig_id}",
+                    strategy_id="strat-1",
+                    symbol=sym,
+                    bar_timestamp=now - timedelta(hours=2),
+                    action="buy",
+                    price=100.0,
+                    status="submitted",
+                    payload={"client_order_id": f"qp-single-{oid}"},
+                )
+            )
             order = {
                 "id": oid,
                 "client_order_id": f"qp-single-{oid}",
@@ -187,6 +219,7 @@ def _seed_reconciliation_dataset(
                     user_id=user_id,
                     client_order_id=order["client_order_id"],
                     strategy_id="strat-1",
+                    signal_id=sig_id,
                     purpose="entry",
                     account_scope=account_scope,
                     symbol=sym,
@@ -240,12 +273,37 @@ def _seed_reconciliation_dataset(
         for i in range(extra_needed):
             sym = symbols[i % len(symbols)]
             oid = f"hist-{i}"
+            sig_id = f"sig-hist-{i}"
+            has_submitted_trail = i % 10 == 0
+            sig_payload: dict[str, object] = {"client_order_id": f"qp-hist-{oid}"}
+            if has_submitted_trail:
+                sig_payload["trailing_stop"] = {"mode": "percent", "value": 5.0}
+                sig_payload["trailing_stop_intent"] = {
+                    "status": "submitted",
+                    "client_order_id": f"qp-trail-{oid}",
+                    "order_id": f"trail-{oid}",
+                }
+            db_signals.append(
+                Signal(
+                    id=sig_id,
+                    user_id=user_id,
+                    unique_key=f"uniq-{sig_id}",
+                    strategy_id="strat-1",
+                    symbol=sym,
+                    bar_timestamp=now - timedelta(hours=3, minutes=i),
+                    action="buy",
+                    price=100.0,
+                    status="submitted",
+                    payload=sig_payload,
+                )
+            )
             db_records.append(
                 OrderRecord(
                     id=oid,
                     user_id=user_id,
                     client_order_id=f"qp-hist-{oid}",
                     strategy_id="strat-1",
+                    signal_id=sig_id,
                     purpose="entry",
                     account_scope=account_scope,
                     symbol=sym,
@@ -257,7 +315,27 @@ def _seed_reconciliation_dataset(
                     raw={"id": oid, "symbol": sym, "status": "filled", "padding": "x" * 200},
                 )
             )
+            if has_submitted_trail:
+                db_records.append(
+                    OrderRecord(
+                        id=f"trail-{oid}",
+                        user_id=user_id,
+                        client_order_id=f"qp-trail-{oid}",
+                        strategy_id="strat-1",
+                        signal_id=sig_id,
+                        purpose="protective",
+                        account_scope=account_scope,
+                        symbol=sym,
+                        side="sell",
+                        order_type="trailing_stop",
+                        qty=1.0,
+                        status="filled",
+                        filled_qty=1.0,
+                        raw={"id": f"trail-{oid}", "symbol": sym, "status": "filled"},
+                    )
+                )
 
+        db.bulk_save_objects(db_signals)
         db.bulk_save_objects(db_records)
         db.commit()
 
@@ -326,6 +404,60 @@ async def test_reconcile_orders_query_count_stays_bounded(tmp_path, monkeypatch)
 
     # Scaling historical rows (1k -> 5k) and external orders (50 -> 100) must not grow query count.
     assert abs(counts[1] - counts[0]) <= 2, f"Query count grew with scale: {counts}"
+
+
+async def test_ensure_trailing_intents_hydrates_zero_signals_and_constant_queries(
+    tmp_path, monkeypatch
+):
+    """With zero active trailing stops, trailing reconciliation hydrates 0 Signals in O(1) SQL."""
+    query_counts: list[int] = []
+    for label, historical_rows in [("small", 100), ("large", 1000)]:
+        broker = BenchmarkBroker([])
+        engine, db_engine, sessions = _setup_engine(
+            tmp_path, monkeypatch, f"trailing_{label}.db", broker
+        )
+        try:
+            _seed_reconciliation_dataset(
+                sessions,
+                user_id=11,
+                account_scope=order_state.account_scope(broker),
+                historical_rows=historical_rows,
+                bracket_orders=10,
+                single_orders=10,
+                external_orders=5,
+            )
+
+            statements: list[str] = []
+            hydrated_signals: list[str] = []
+
+            def _count_sql(
+                conn, cursor, statement, parameters, context, executemany, _stmts=statements
+            ):
+                _stmts.append(statement)
+
+            def _on_signal_load(target, context, _loaded=hydrated_signals):
+                _loaded.append(target.id)
+
+            event.listen(db_engine, "before_cursor_execute", _count_sql)
+            event.listen(Signal, "load", _on_signal_load)
+            try:
+                await engine._ensure_trailing_intents_for_filled_entries()
+            finally:
+                event.remove(db_engine, "before_cursor_execute", _count_sql)
+                event.remove(Signal, "load", _on_signal_load)
+
+            assert hydrated_signals == [], (
+                f"Expected 0 hydrated Signal ORM objects for {label}, got {len(hydrated_signals)}"
+            )
+            assert len(statements) == 2, (
+                f"Expected exactly 2 SQL queries for {label}, got {len(statements)}:\n"
+                + "\n".join(statements)
+            )
+            query_counts.append(len(statements))
+        finally:
+            db_engine.dispose()
+
+    assert query_counts[0] == query_counts[1] == 2
 
 
 @pytest.mark.parametrize("historical_rows", [1000, 5000, 10000])

@@ -110,6 +110,12 @@ class Signal(Base):
         Index(
             "ix_signals_user_strategy_status_symbol", "user_id", "strategy_id", "status", "symbol"
         ),
+        Index(
+            "ix_signals_user_trailing_intent_status",
+            "user_id",
+            text("json_extract(payload, '$.trailing_stop_intent.status')"),
+            sqlite_where=text("json_extract(payload, '$.trailing_stop_intent.status') IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
@@ -144,6 +150,7 @@ class OrderRecord(Base):
             "ix_orders_user_scope_status_sub", "user_id", "account_scope", "status", "submitted_at"
         ),
         Index("ix_orders_user_symbol", "user_id", "symbol"),
+        Index("ix_orders_user_signal_type", "user_id", "signal_id", "order_type"),
     )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)

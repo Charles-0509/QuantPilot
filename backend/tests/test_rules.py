@@ -453,3 +453,53 @@ def test_guardrails_empty_frame_immutability_errors_and_ephemeral_cache() -> Non
     )
     with pytest.raises(ValueError, match="不支持的指标"):
         indicator_series(frame([10, 11]), bad_operand)
+
+
+def test_operand_indicator_field_normalization_and_validation() -> None:
+    from pydantic import ValidationError
+
+    # Legacy "value" or missing field normalizes to canonical default on multi-output indicators
+    assert (
+        Operand.model_validate(
+            {"kind": "indicator", "indicator": "BOLLINGER", "field": "value"}
+        ).field
+        == "middle"
+    )
+    assert Operand.model_validate({"kind": "indicator", "indicator": "BOLLINGER"}).field == "middle"
+    assert (
+        Operand.model_validate(
+            {"kind": "indicator", "indicator": "BOLLINGER", "field": "upper"}
+        ).field
+        == "upper"
+    )
+
+    assert (
+        Operand.model_validate({"kind": "indicator", "indicator": "MACD", "field": "value"}).field
+        == "macd"
+    )
+    assert Operand.model_validate({"kind": "indicator", "indicator": "MACD"}).field == "macd"
+    assert (
+        Operand.model_validate(
+            {"kind": "indicator", "indicator": "MACD", "field": "histogram"}
+        ).field
+        == "histogram"
+    )
+
+    # Single-output indicators normalize missing field to "value"
+    assert Operand.model_validate({"kind": "indicator", "indicator": "SMA"}).field == "value"
+    assert (
+        Operand.model_validate(
+            {"kind": "indicator", "indicator": "HIGHEST", "field": "value"}
+        ).field
+        == "value"
+    )
+
+    # Unknown fields fail with a clear Chinese error message
+    with pytest.raises(ValidationError, match="指标 BOLLINGER 不支持输出字段 'invalid'"):
+        Operand.model_validate({"kind": "indicator", "indicator": "BOLLINGER", "field": "invalid"})
+
+    with pytest.raises(ValidationError, match="指标 MACD 不支持输出字段 'upper'"):
+        Operand.model_validate({"kind": "indicator", "indicator": "MACD", "field": "upper"})
+
+    with pytest.raises(ValidationError, match="指标 SMA 不支持输出字段 'upper'"):
+        Operand.model_validate({"kind": "indicator", "indicator": "SMA", "field": "upper"})

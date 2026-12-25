@@ -1,4 +1,5 @@
 import type { Condition, Operand } from '../types'
+import { getIndicatorOutputLabel, getIndicatorSpec } from './indicatorCatalog'
 
 export function operatorLabel(value: string) {
   return (
@@ -30,22 +31,37 @@ export function formatOperand(operand: Operand): string {
   if (operand.kind === 'number') {
     return String(operand.value ?? 0)
   }
-  const name = operand.indicator || 'SMA'
-  const numParams = Object.entries(operand.params || {})
-    .filter(([, val]) => typeof val === 'number')
-    .map(([, val]) => String(val))
+  const code = operand.indicator || 'SMA'
+  const spec = getIndicatorSpec(code)
+  const displayName = spec?.label || code
+  const params = operand.params || {}
+  const numParams = spec
+    ? spec.params
+        .filter((param) => param.type === 'number')
+        .map((param) => {
+          const val = params[param.key]
+          return String(typeof val === 'number' ? val : param.defaultValue)
+        })
+    : Object.entries(params)
+        .filter(([, val]) => typeof val === 'number')
+        .map(([, val]) => String(val))
   const paramText = numParams.length > 0 ? `(${numParams.join(', ')})` : ''
-  const outputMap: Record<string, string> = {
-    macd: 'MACD线',
-    signal: '信号线',
-    histogram: '柱状图',
-    upper: '上轨',
-    middle: '中轨',
-    lower: '下轨',
-  }
-  const outputLabel =
-    operand.field && operand.field !== 'value' ? outputMap[operand.field] : ''
-  return `${name}${paramText}${outputLabel ? ` ${outputLabel}` : ''}`
+  const outputLabel = getIndicatorOutputLabel(code, operand.field)
+  const boolSummaries = spec
+    ? spec.params
+        .filter((param) => param.type === 'boolean')
+        .map((param) => {
+          const val = params[param.key]
+          const enabled = typeof val === 'boolean' ? val : param.defaultValue
+          return enabled
+            ? param.trueSummary || param.label
+            : param.falseSummary || ''
+        })
+        .filter(Boolean)
+    : []
+  const boolText =
+    boolSummaries.length > 0 ? `（${boolSummaries.join('、')}）` : ''
+  return `${displayName}${paramText}${outputLabel ? ` ${outputLabel}` : ''}${boolText}`
 }
 
 export function formatConditionLabel(

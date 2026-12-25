@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   actionLabel,
+  backtestStatusLabel,
   cashSweepStateLabel,
   eventCategoryLabel,
   operationLabel,
@@ -59,5 +60,20 @@ describe('centralized Chinese label mappers', () => {
     expect(operationLabel('option_bars')).toBe('期权K线')
     expect(operationLabel('orders:open')).toBe('开放订单')
     expect(operationLabel('custom_op')).toBe('custom_op')
+  })
+
+  it('maps backtest statuses with backtest-specific overrides and safe fallbacks', () => {
+    expect(backtestStatusLabel('rejected')).toBe('风控拒绝')
+    expect(backtestStatusLabel('expired')).toBe('限价单到期')
+    expect(backtestStatusLabel('cancelled')).toBe('已撤单')
+    expect(backtestStatusLabel('accepted')).toBe('已受理')
+    expect(backtestStatusLabel('OrderStatus.REJECTED')).toBe('风控拒绝')
+    expect(backtestStatusLabel('EXPIRED')).toBe('限价单到期')
+    expect(backtestStatusLabel('')).toBe('—')
+    expect(backtestStatusLabel(null)).toBe('—')
+    expect(backtestStatusLabel(undefined)).toBe('—')
+    expect(backtestStatusLabel('unknown_backtest_status')).toBe(
+      'unknown_backtest_status',
+    )
   })
 })

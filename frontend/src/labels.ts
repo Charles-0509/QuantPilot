@@ -70,6 +70,12 @@ const SIGNAL_STATUS_LABELS: Record<string, string> = {
   duplicate: '重复忽略',
 }
 
+const BACKTEST_STATUS_LABELS: Record<string, string> = {
+  ...SIGNAL_STATUS_LABELS,
+  rejected: '风控拒绝',
+  expired: '限价单到期',
+}
+
 const EVENT_CATEGORY_LABELS: Record<string, string> = {
   risk: '风控',
   order: '订单',
@@ -143,6 +149,11 @@ export function orderStatusLabel(status?: string | null): string {
 export function signalStatusLabel(status?: string | null): string {
   if (!status) return '—'
   return SIGNAL_STATUS_LABELS[normalizeCode(status)] ?? status
+}
+
+export function backtestStatusLabel(status?: string | null): string {
+  if (!status) return '—'
+  return BACKTEST_STATUS_LABELS[normalizeCode(status)] ?? status
 }
 
 export function eventCategoryLabel(category?: string | null): string {

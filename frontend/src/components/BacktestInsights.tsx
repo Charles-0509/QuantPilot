@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, formatTime, money, number } from '../api'
+import { actionLabel, backtestStatusLabel, signalStatusLabel } from '../labels'
 import type {
   BacktestDecision,
   FeedComparison,
@@ -9,28 +10,6 @@ import type {
 } from '../types'
 import { Badge, Button, Card, Empty, ErrorPanel, Loading } from './UI'
 
-const STATUS_LABELS: Record<string, string> = {
-  partially_filled: '部分成交',
-  partially_filled_canceled: '部分成交后撤单',
-  pending_reconciliation: '待对账',
-  pending_submission: '等待提交',
-  submitted: '已提交',
-  canceled: '已撤单',
-  new: '待成交',
-  accepted: '已接受',
-  filled: '已成交',
-  rejected: '风控拒绝',
-  expired: '限价单到期',
-  cancelled: '已撤销',
-  unfilled: '未执行',
-  pending: '等待执行',
-}
-const ACTION_LABELS: Record<string, string> = {
-  buy: '买入',
-  sell: '卖出',
-  short: '开空',
-  cover: '平空',
-}
 const PAGE = 50
 
 export function DecisionsTable({
@@ -133,7 +112,7 @@ export function DecisionsTable({
                           </div>
                         ) : null}
                       </td>
-                      <td>{ACTION_LABELS[item.action] || item.action}</td>
+                      <td>{actionLabel(item.action)}</td>
                       <td>
                         {item.requested_notional == null ? (
                           '—'
@@ -168,7 +147,7 @@ export function DecisionsTable({
                                 : 'neutral'
                           }
                         >
-                          {STATUS_LABELS[item.status] || item.status}
+                          {backtestStatusLabel(item.status)}
                         </Badge>
                       </td>
                       <td>
@@ -446,12 +425,11 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
                       >
                         <td>{formatTime(row.signal_time)}</td>
                         <td className="symbol-cell">{row.symbol}</td>
-                        <td>{ACTION_LABELS[row.action] || row.action}</td>
+                        <td>{actionLabel(row.action)}</td>
                         <td>
                           {row.backtest ? (
                             <>
-                              {STATUS_LABELS[row.backtest.status] ||
-                                row.backtest.status}
+                              {backtestStatusLabel(row.backtest.status)}
                               {row.backtest.fill_price
                                 ? ` @ ${money(row.backtest.fill_price)}`
                                 : ''}
@@ -475,8 +453,7 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
                         <td>
                           {row.paper ? (
                             <>
-                              {STATUS_LABELS[row.paper.status] ||
-                                row.paper.status}
+                              {signalStatusLabel(row.paper.status)}
                               {row.paper.fill_price
                                 ? ` @ ${money(row.paper.fill_price)}`
                                 : ''}

@@ -1,15 +1,8 @@
 import { Link } from 'react-router-dom'
 import { BarChart3, Plus } from 'lucide-react'
 import { formatTime } from '../../api'
+import { formatCompactVolume } from '../../format'
 import type { SymbolDetail } from '../../types'
-
-function compact(value: number | null | undefined) {
-  if (value == null) return '—'
-  if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`
-  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`
-  return value.toFixed(0)
-}
 
 const price = (value: number | null | undefined) =>
   value == null ? '—' : value.toFixed(2)
@@ -66,9 +59,9 @@ export default function SymbolDetailPanel({
     ['昨收', price(detail.prev_close)],
     ['最高', price(detail.high)],
     ['最低', price(detail.low)],
-    ['昨日成交量', compact(detail.prev_volume), '全市场 SIP'],
-    ['30日均量', compact(detail.avg_volume_30), '全市场 SIP'],
-    ['今日成交量', compact(detail.volume_live), '仅 IEX，偏小'],
+    ['昨日成交量', formatCompactVolume(detail.prev_volume), '全市场 SIP'],
+    ['30日均量', formatCompactVolume(detail.avg_volume_30), '全市场 SIP'],
+    ['今日成交量', formatCompactVolume(detail.volume_live), '仅 IEX，偏小'],
     [
       '52周区间',
       detail.low_52w != null

@@ -1,23 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import {
-  ColorType,
-  CrosshairMode,
-  LineStyle,
-  createChart,
-  type IChartApi,
-  type IPriceLine,
-  type ISeriesApi,
-  type Time,
-  type UTCTimestamp,
-} from 'lightweight-charts'
+import { LineStyle, type IPriceLine } from 'lightweight-charts'
 import { Eye, EyeOff, X } from 'lucide-react'
 import { api, ApiError } from '../api'
-import {
-  formatShanghaiChartTick,
-  formatShanghaiDateTime,
-  formatTradingDate,
-} from '../time'
+import { formatCompactVolume } from '../format'
 import type { BacktestDecision } from '../types'
 import type { Bar } from './market/indicators'
 import { Card, Empty, ErrorPanel, Loading } from './UI'
@@ -28,16 +14,10 @@ import {
   normalizeBars,
   type ChartFocus,
 } from './backtestChartUtils'
+import { useCandlestickChart, type CandlestickBar } from './useCandlestickChart'
 
 const UP = '#10b981'
 const DOWN = '#f43f5e'
-
-function compactVolume(value: number) {
-  if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`
-  if (value >= 1e6) return `${(value / 1e6).toFixed(2)}M`
-  if (value >= 1e3) return `${(value / 1e3).toFixed(1)}K`
-  return value.toFixed(0)
-}
 
 type Props = {
   runId: string
@@ -70,16 +50,9 @@ export default function BacktestPriceChart({
   showSignalMarkers,
   onToggleSignalMarkers,
 }: Props) {
-  const containerRef = useRef<HTMLDivElement | null>(null)
-  const chartRef = useRef<IChartApi | null>(null)
-  const seriesRef = useRef<{
-    candles: ISeriesApi<'Candlestick'>
-    volume: ISeriesApi<'Histogram'>
-  } | null>(null)
   const priceLinesRef = useRef<IPriceLine[]>([])
   const fittedViewKeyRef = useRef('')
   const appliedFocusKeyRef = useRef('')
-  const [hoverIndex, setHoverIndex] = useState<number | null>(null)
 
   const barsQuery = useQuery({
     queryKey: ['backtest-bars', runId, activeSymbol],
@@ -100,20 +73,21 @@ export default function BacktestPriceChart({
     () => normalizedBars.map((bar) => Number(bar.unix)),
     [normalizedBars],
   )
-  const indexByTime = useMemo(
-    () => new Map(normalizedBars.map((bar, idx) => [bar.unix, idx])),
+  const chartBars = useMemo<CandlestickBar[]>(
+    () =>
+      normalizedBars.map((bar) => ({
+        time: bar.unix,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      })),
     [normalizedBars],
   )
-  const indexRef = useRef(indexByTime)
 
   const effectiveTimeframe = timeframe || normalizedBars[0]?.timeframe || '1Day'
   const daily = effectiveTimeframe === '1Day'
-  const dailyRef = useRef(daily)
-
-  useEffect(() => {
-    indexRef.current = indexByTime
-    dailyRef.current = daily
-  }, [indexByTime, daily])
 
   const markers = useMemo(
     () =>
@@ -148,109 +122,35 @@ export default function BacktestPriceChart({
     !barsQuery.error &&
     normalizedBars.length > 0
 
-  // Create and destroy lightweight-charts instance when chart canvas mounts/unmounts.
-  useEffect(() => {
-    if (!chartReady || !containerRef.current) return
-    const chart = createChart(containerRef.current, {
-      autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: 'transparent' },
-        textColor: '#849396',
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: 'rgba(148, 163, 184, 0.06)' },
-        horzLines: { color: 'rgba(148, 163, 184, 0.08)' },
-      },
-      rightPriceScale: {
-        borderColor: 'rgba(119, 150, 190, 0.2)',
-        scaleMargins: { top: 0.1, bottom: 0.24 },
-      },
-      timeScale: {
-        borderColor: 'rgba(119, 150, 190, 0.2)',
-        timeVisible: !dailyRef.current,
-        rightOffset: 6,
-        tickMarkFormatter: (time: Time, type: number) =>
-          dailyRef.current
-            ? type === 0
-              ? formatTradingDate(Number(time)).slice(0, 4)
-              : formatTradingDate(Number(time), false)
-            : formatShanghaiChartTick(Number(time)),
-      },
-      localization: {
-        timeFormatter: (time: Time) =>
-          dailyRef.current
-            ? formatTradingDate(Number(time))
-            : formatShanghaiDateTime(Number(time) * 1000),
-      },
-      crosshair: { mode: CrosshairMode.Normal },
-    })
-
-    const candles = chart.addCandlestickSeries({
+  const { containerRef, chartRef, candlesRef, hoverIndex, setHoverIndex } =
+    useCandlestickChart({
+      bars: chartBars,
+      daily,
+      ready: chartReady,
       upColor: UP,
       downColor: DOWN,
-      borderVisible: false,
-      wickUpColor: UP,
-      wickDownColor: DOWN,
-    })
-    const volume = chart.addHistogramSeries({
-      priceFormat: { type: 'volume' },
-      priceScaleId: 'volume',
-      lastValueVisible: false,
-      priceLineVisible: false,
-    })
-    chart
-      .priceScale('volume')
-      .applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } })
-
-    chart.subscribeCrosshairMove((param) => {
-      const idx =
-        param.time === undefined
-          ? undefined
-          : indexRef.current.get(param.time as UTCTimestamp)
-      setHoverIndex(idx ?? null)
+      volumeUpColor: 'rgba(16, 185, 129, 0.35)',
+      volumeDownColor: 'rgba(244, 63, 94, 0.35)',
+      textColor: '#849396',
+      vertGridColor: 'rgba(148, 163, 184, 0.06)',
+      horzGridColor: 'rgba(148, 163, 184, 0.08)',
+      borderColor: 'rgba(119, 150, 190, 0.2)',
+      rightPriceScaleMargins: { top: 0.1, bottom: 0.24 },
+      onChartCreated: () => {
+        fittedViewKeyRef.current = ''
+        appliedFocusKeyRef.current = ''
+      },
+      onChartCleanup: () => {
+        priceLinesRef.current = []
+        fittedViewKeyRef.current = ''
+        appliedFocusKeyRef.current = ''
+      },
     })
 
-    chartRef.current = chart
-    seriesRef.current = { candles, volume }
-    fittedViewKeyRef.current = ''
-    appliedFocusKeyRef.current = ''
-
-    return () => {
-      priceLinesRef.current = []
-      chart.remove()
-      chartRef.current = null
-      seriesRef.current = null
-      fittedViewKeyRef.current = ''
-      appliedFocusKeyRef.current = ''
-    }
-  }, [chartReady])
-
-  // Update candlestick & volume data when symbol or bars change.
+  // Fit initial visible range when symbol or bars change.
   const viewKey = `${runId}:${activeSymbol}`
   useEffect(() => {
-    const series = seriesRef.current
-    if (!series || !normalizedBars.length) return
-
-    series.candles.setData(
-      normalizedBars.map((bar) => ({
-        time: bar.unix,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-      })),
-    )
-    series.volume.setData(
-      normalizedBars.map((bar) => ({
-        time: bar.unix,
-        value: bar.volume,
-        color:
-          bar.close >= bar.open
-            ? 'rgba(16, 185, 129, 0.35)'
-            : 'rgba(244, 63, 94, 0.35)',
-      })),
-    )
+    if (!candlesRef.current || !normalizedBars.length) return
     setHoverIndex(null)
 
     if (fittedViewKeyRef.current !== viewKey) {
@@ -270,28 +170,31 @@ export default function BacktestPriceChart({
       }
       fittedViewKeyRef.current = viewKey
     }
-  }, [normalizedBars, viewKey, activeSymbol, selectedFocus])
-
-  // Update timeVisible option when timeframe changes.
-  useEffect(() => {
-    chartRef.current?.applyOptions({ timeScale: { timeVisible: !daily } })
-  }, [daily])
+  }, [
+    normalizedBars,
+    viewKey,
+    activeSymbol,
+    selectedFocus,
+    candlesRef,
+    chartRef,
+    setHoverIndex,
+  ])
 
   // Update markers in isolation so toggling rejected/unfilled signal markers never resets zoom.
   useEffect(() => {
-    seriesRef.current?.candles.setMarkers(markers)
-  }, [markers])
+    candlesRef.current?.setMarkers(markers)
+  }, [markers, candlesRef])
 
   // Draw horizontal entry/exit price lines and center the visible range on selectedFocus.
   useEffect(() => {
-    const series = seriesRef.current
+    const candles = candlesRef.current
     const chart = chartRef.current
-    if (!series || !chart) return
+    if (!candles || !chart) return
 
     // Clear previous price lines
     for (const line of priceLinesRef.current) {
       try {
-        series.candles.removePriceLine(line)
+        candles.removePriceLine(line)
       } catch {
         // Ignore already-removed lines
       }
@@ -310,7 +213,7 @@ export default function BacktestPriceChart({
     if (selectedFocus.kind === 'trade') {
       if (Number.isFinite(selectedFocus.entryPrice)) {
         priceLinesRef.current.push(
-          series.candles.createPriceLine({
+          candles.createPriceLine({
             price: selectedFocus.entryPrice,
             color: selectedFocus.side === 'short' ? '#f59e0b' : '#10b981',
             lineWidth: 1,
@@ -323,7 +226,7 @@ export default function BacktestPriceChart({
       if (Number.isFinite(selectedFocus.exitPrice)) {
         const isStop = Boolean(selectedFocus.reason?.includes('止损'))
         priceLinesRef.current.push(
-          series.candles.createPriceLine({
+          candles.createPriceLine({
             price: selectedFocus.exitPrice,
             color: isStop ? '#f43f5e' : '#00e5ff',
             lineWidth: 1,
@@ -339,7 +242,7 @@ export default function BacktestPriceChart({
       const price = selectedFocus.fillPrice ?? selectedFocus.signalPrice
       if (price != null && Number.isFinite(price)) {
         priceLinesRef.current.push(
-          series.candles.createPriceLine({
+          candles.createPriceLine({
             price,
             color: selectedFocus.status === 'rejected' ? '#f43f5e' : '#00e5ff',
             lineWidth: 1,
@@ -359,7 +262,7 @@ export default function BacktestPriceChart({
       }
       appliedFocusKeyRef.current = focusKey
     }
-  }, [selectedFocus, activeSymbol, barTimes])
+  }, [selectedFocus, activeSymbol, barTimes, candlesRef, chartRef])
 
   const displayBar = normalizedBars[hoverIndex ?? normalizedBars.length - 1]
 
@@ -484,7 +387,7 @@ export default function BacktestPriceChart({
                     </b>
                   </span>
                   <span>
-                    成交量 <b>{compactVolume(displayBar.volume)}</b>
+                    成交量 <b>{formatCompactVolume(displayBar.volume)}</b>
                   </span>
                 </div>
               </div>

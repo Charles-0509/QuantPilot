@@ -223,4 +223,85 @@ describe('BacktestPriceChart', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'AAPL' }))
     expect(onSelectSymbol).toHaveBeenCalledWith('AAPL')
   })
+
+  it('supports roving tabIndex, arrow/Home/End keyboard navigation, and tabpanel wiring on symbol tabs', () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const onSelectSymbol = vi.fn()
+
+    const { rerender } = wrap(
+      <BacktestPriceChart
+        runId="run-kbd"
+        symbols={['GOOGL', 'AAPL', 'MSFT']}
+        activeSymbol="GOOGL"
+        onSelectSymbol={onSelectSymbol}
+        hasSnapshot={false}
+        trades={[]}
+        selectedFocus={null}
+        showSignalMarkers={false}
+        onToggleSignalMarkers={vi.fn()}
+      />,
+    )
+
+    const googlTab = screen.getByRole('tab', { name: 'GOOGL' })
+    const aaplTab = screen.getByRole('tab', { name: 'AAPL' })
+    const msftTab = screen.getByRole('tab', { name: 'MSFT' })
+    const panel = screen.getByRole('tabpanel')
+
+    expect(googlTab).toHaveAttribute('tabindex', '0')
+    expect(aaplTab).toHaveAttribute('tabindex', '-1')
+    expect(msftTab).toHaveAttribute('tabindex', '-1')
+    expect(googlTab).toHaveAttribute('aria-controls', panel.id)
+    expect(panel).toHaveAttribute('aria-labelledby', googlTab.id)
+
+    googlTab.focus()
+    fireEvent.keyDown(googlTab, { key: 'ArrowRight' })
+    expect(aaplTab).toHaveFocus()
+    expect(onSelectSymbol).toHaveBeenLastCalledWith('AAPL')
+
+    fireEvent.keyDown(aaplTab, { key: 'End' })
+    expect(msftTab).toHaveFocus()
+    expect(onSelectSymbol).toHaveBeenLastCalledWith('MSFT')
+
+    fireEvent.keyDown(msftTab, { key: 'ArrowLeft' })
+    expect(aaplTab).toHaveFocus()
+    expect(onSelectSymbol).toHaveBeenLastCalledWith('AAPL')
+
+    fireEvent.keyDown(aaplTab, { key: 'Home' })
+    expect(googlTab).toHaveFocus()
+    expect(onSelectSymbol).toHaveBeenLastCalledWith('GOOGL')
+
+    // Updating activeSymbol updates roving tabIndex and panel aria-labelledby
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    rerender(
+      <QueryClientProvider client={client}>
+        <BacktestPriceChart
+          runId="run-kbd"
+          symbols={['GOOGL', 'AAPL', 'MSFT']}
+          activeSymbol="MSFT"
+          onSelectSymbol={onSelectSymbol}
+          hasSnapshot={false}
+          trades={[]}
+          selectedFocus={null}
+          showSignalMarkers={false}
+          onToggleSignalMarkers={vi.fn()}
+        />
+      </QueryClientProvider>,
+    )
+
+    expect(screen.getByRole('tab', { name: 'MSFT' })).toHaveAttribute(
+      'tabindex',
+      '0',
+    )
+    expect(screen.getByRole('tab', { name: 'GOOGL' })).toHaveAttribute(
+      'tabindex',
+      '-1',
+    )
+    expect(screen.getByRole('tabpanel')).toHaveAttribute(
+      'aria-labelledby',
+      screen.getByRole('tab', { name: 'MSFT' }).id,
+    )
+  })
 })

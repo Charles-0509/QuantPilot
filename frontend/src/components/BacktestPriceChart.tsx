@@ -21,6 +21,7 @@ import {
 import type { BacktestDecision } from '../types'
 import type { Bar } from './market/indicators'
 import { Card, Empty, ErrorPanel, Loading } from './UI'
+import { useTablist } from './useTablist'
 import {
   buildChartMarkers,
   computeFocusRange,
@@ -362,6 +363,13 @@ export default function BacktestPriceChart({
   }, [selectedFocus, activeSymbol, barTimes])
 
   const displayBar = normalizedBars[hoverIndex ?? normalizedBars.length - 1]
+  const { getTabProps, getPanelProps } = useTablist({
+    ids: symbols,
+    activeId: activeSymbol,
+    onSelect: onSelectSymbol,
+  })
+  const chartPanelProps =
+    symbols.length > 0 && activeSymbol ? getPanelProps(activeSymbol) : {}
 
   return (
     <Card className="backtest-chart-card">
@@ -378,10 +386,8 @@ export default function BacktestPriceChart({
                 <button
                   key={sym}
                   type="button"
-                  role="tab"
-                  aria-selected={sym === activeSymbol}
                   className={sym === activeSymbol ? 'active' : ''}
-                  onClick={() => onSelectSymbol(sym)}
+                  {...getTabProps(sym)}
                 >
                   {sym}
                 </button>
@@ -425,7 +431,7 @@ export default function BacktestPriceChart({
         </div>
       </div>
 
-      <div className="backtest-chart-body">
+      <div className="backtest-chart-body" {...chartPanelProps}>
         {isOptionRun ? (
           <Empty
             title="期权回测暂不支持合约 K 线图表"

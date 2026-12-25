@@ -6,6 +6,7 @@ import {
   useState,
   type PropsWithChildren,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react'
 import {
   ToastContext,
@@ -65,43 +66,48 @@ export function ToastProvider({ children }: PropsWithChildren) {
     [showToast, dismissToast],
   )
 
+  const viewport =
+    toasts.length > 0 ? (
+      <div
+        className="toast-viewport"
+        aria-live="polite"
+        aria-relevant="additions removals"
+      >
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={`toast-item toast-${toast.tone}`}
+            role={toast.tone === 'error' ? 'alert' : 'status'}
+          >
+            <span className="toast-icon" aria-hidden="true">
+              {toast.tone === 'error' ? (
+                <AlertCircle size={16} />
+              ) : toast.tone === 'success' ? (
+                <CheckCircle2 size={16} />
+              ) : (
+                <Info size={16} />
+              )}
+            </span>
+            <p className="toast-message">{toast.message}</p>
+            <button
+              type="button"
+              className="toast-close"
+              aria-label="关闭提示"
+              onClick={() => dismissToast(toast.id)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    ) : null
+
   return (
     <ToastContext.Provider value={value}>
       {children}
-      {toasts.length > 0 && (
-        <div
-          className="toast-viewport"
-          aria-live="polite"
-          aria-relevant="additions removals"
-        >
-          {toasts.map((toast) => (
-            <div
-              key={toast.id}
-              className={`toast-item toast-${toast.tone}`}
-              role={toast.tone === 'error' ? 'alert' : 'status'}
-            >
-              <span className="toast-icon" aria-hidden="true">
-                {toast.tone === 'error' ? (
-                  <AlertCircle size={16} />
-                ) : toast.tone === 'success' ? (
-                  <CheckCircle2 size={16} />
-                ) : (
-                  <Info size={16} />
-                )}
-              </span>
-              <p className="toast-message">{toast.message}</p>
-              <button
-                type="button"
-                className="toast-close"
-                aria-label="关闭提示"
-                onClick={() => dismissToast(toast.id)}
-              >
-                <X size={14} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      {viewport && typeof document !== 'undefined'
+        ? createPortal(viewport, document.body)
+        : viewport}
     </ToastContext.Provider>
   )
 }

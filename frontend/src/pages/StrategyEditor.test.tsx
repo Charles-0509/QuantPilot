@@ -217,17 +217,40 @@ describe('StrategyEditor', () => {
     fireEvent.change(screen.getByLabelText('股票池'), {
       target: { value: 'aapl， msft  aapl' },
     })
-    fireEvent.click(screen.getByRole('button', { name: /查看 JSON/ }))
+    const jsonTrigger = screen.getByRole('button', { name: /查看 JSON/ })
+    jsonTrigger.focus()
+    fireEvent.click(jsonTrigger)
 
     const dialog = screen.getByRole('dialog', { name: '规则 JSON 预览' })
     expect(dialog).toBeInTheDocument()
+    expect(dialog.parentElement?.parentElement).toBe(document.body)
+    expect(document.body.style.overflow).toBe('hidden')
     expect(dialog.textContent).toContain('"AAPL"')
     expect(dialog.textContent).toContain('"MSFT"')
 
+    const closeBtn = screen.getByRole('button', { name: '关闭' })
+    expect(closeBtn).toHaveFocus()
+    fireEvent.keyDown(window, { key: 'Tab' })
+    expect(closeBtn).toHaveFocus()
+
+    // Escape closes the drawer, unlocks body scroll, and restores focus to trigger
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(
+      screen.queryByRole('dialog', { name: '规则 JSON 预览' }),
+    ).not.toBeInTheDocument()
+    expect(document.body.style.overflow).toBe('')
+    expect(jsonTrigger).toHaveFocus()
+
+    // Reopen and close via close button
+    fireEvent.click(jsonTrigger)
+    expect(
+      screen.getByRole('dialog', { name: '规则 JSON 预览' }),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
     expect(
       screen.queryByRole('dialog', { name: '规则 JSON 预览' }),
     ).not.toBeInTheDocument()
+    expect(jsonTrigger).toHaveFocus()
 
     expect(screen.getByTestId('position-unit')).toHaveTextContent('%')
     fireEvent.change(screen.getByLabelText('仓位模式'), {

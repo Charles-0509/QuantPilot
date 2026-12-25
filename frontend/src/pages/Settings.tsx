@@ -25,6 +25,7 @@ import {
   Field,
   Loading,
   PageHeader,
+  SubTabPanel,
   SubTabs,
   type CalloutVariant,
 } from '../components/UI'
@@ -209,6 +210,7 @@ export default function SettingsPage() {
         }
       />
       <SubTabs
+        idPrefix="settings-tabs"
         ariaLabel="设置分区"
         value={activeTab}
         onChange={setActiveTab}
@@ -221,7 +223,7 @@ export default function SettingsPage() {
       />
 
       {activeTab === 'broker' && (
-        <>
+        <SubTabPanel idPrefix="settings-tabs" tabId="broker">
           <BrokerSettingsPanel />
           <Card id="broker-credentials">
             <div className="card-header">
@@ -336,13 +338,21 @@ export default function SettingsPage() {
               </div>
             </form>
           </Card>
-        </>
+        </SubTabPanel>
       )}
 
-      {activeTab === 'ai' && <AiSettingsPanel />}
+      {activeTab === 'ai' && (
+        <SubTabPanel idPrefix="settings-tabs" tabId="ai">
+          <AiSettingsPanel />
+        </SubTabPanel>
+      )}
 
       {activeTab === 'diagnostics' && (
-        <div className="stack">
+        <SubTabPanel
+          idPrefix="settings-tabs"
+          tabId="diagnostics"
+          className="stack"
+        >
           <Card>
             <div className="card-header">
               <div>
@@ -482,10 +492,14 @@ export default function SettingsPage() {
               />
             </div>
           </Card>
-        </div>
+        </SubTabPanel>
       )}
 
-      {activeTab === 'security' && <AccountSecurity />}
+      {activeTab === 'security' && (
+        <SubTabPanel idPrefix="settings-tabs" tabId="security">
+          <AccountSecurity />
+        </SubTabPanel>
+      )}
       <ConfirmDialog
         open={removeModalOpen}
         onClose={() => {

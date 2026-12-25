@@ -24,6 +24,7 @@ import { connectionPresentation } from '../status'
 import { useMarketDataInfo } from './marketDataHooks'
 import type { AuthUser, ConnectionStatus } from '../types'
 import { Badge, Loading } from './UI'
+import Drawer from './Drawer'
 import ErrorBoundary from './ErrorBoundary'
 import { useToast } from './toastContext'
 import { WsStatusContext, type WsConnectionState } from './shellContext'
@@ -56,7 +57,6 @@ export default function Shell() {
   const navRef = useRef<HTMLElement>(null)
   const menuToggleRef = useRef<HTMLButtonElement>(null)
   const drawerCloseRef = useRef<HTMLButtonElement>(null)
-  const wasDrawerOpen = useRef(false)
   useEffect(() => {
     let socket: WebSocket | null = null
     let retryTimer: number | undefined
@@ -214,26 +214,6 @@ export default function Shell() {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  useEffect(() => {
-    if (!drawerOpen) {
-      if (wasDrawerOpen.current) {
-        wasDrawerOpen.current = false
-        menuToggleRef.current?.focus()
-      }
-      return
-    }
-    wasDrawerOpen.current = true
-    drawerCloseRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setDrawerOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [drawerOpen])
-
   return (
     <WsStatusContext.Provider value={wsState}>
       <div className="app-shell">
@@ -297,76 +277,71 @@ export default function Shell() {
             </p>
           </div>
         </aside>
-        {drawerOpen && (
-          <>
-            <div
-              className="mobile-drawer-backdrop"
-              aria-hidden="true"
-              onClick={() => setDrawerOpen(false)}
-            />
-            <aside
-              id="mobile-nav-drawer"
-              className="mobile-drawer"
-              role="dialog"
-              aria-modal="true"
-              aria-label="主导航菜单"
-            >
-              <div className="mobile-drawer-scroll">
-                <div className="mobile-drawer-header">
-                  <div className="brand">
-                    <div className="brand-mark">
-                      <Orbit size={20} />
-                    </div>
-                    <div>
-                      <strong>QUANTPILOT</strong>
-                      <span>QUANT CONTROL</span>
-                    </div>
-                  </div>
-                  <button
-                    ref={drawerCloseRef}
-                    type="button"
-                    className="mobile-drawer-close"
-                    aria-label="关闭导航菜单"
-                    onClick={() => setDrawerOpen(false)}
-                  >
-                    <X size={18} />
-                  </button>
+        <Drawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          side="left"
+          id="mobile-nav-drawer"
+          ariaLabel="主导航菜单"
+          initialFocusRef={drawerCloseRef}
+          returnFocusRef={menuToggleRef}
+          backdropClassName="mobile-drawer-backdrop"
+          panelClassName="mobile-drawer"
+        >
+          <div className="mobile-drawer-scroll">
+            <div className="mobile-drawer-header">
+              <div className="brand">
+                <div className="brand-mark">
+                  <Orbit size={20} />
                 </div>
-                <div className={`${paperSealClass} mobile-drawer-seal`}>
-                  <Activity size={14} />
-                  {paperSealLabel}
+                <div>
+                  <strong>QUANTPILOT</strong>
+                  <span>QUANT CONTROL</span>
                 </div>
-                <nav className="mobile-drawer-nav" aria-label="移动端主导航">
-                  {navItems.map(({ to, label, icon: Icon }) => (
-                    <NavLink
-                      key={to}
-                      to={to}
-                      end={to === '/'}
-                      className={({ isActive }) =>
-                        isActive ? 'nav-item active' : 'nav-item'
-                      }
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <Icon size={18} />
-                      <span>{label}</span>
-                    </NavLink>
-                  ))}
-                </nav>
               </div>
-              <footer className="mobile-drawer-footer">
-                <div className={wsStatusClass}>
-                  <span /> {wsStatusLabel}
-                </div>
-                <p>
-                  Version {health.data?.version || '—'}
-                  {health.data?.release && health.data.release !== 'dev'
-                    ? ` · ${health.data.release}`
-                    : ''}
-                </p>
-              </footer>
-            </aside>
-          </>
-        )}
+              <button
+                ref={drawerCloseRef}
+                type="button"
+                className="mobile-drawer-close"
+                aria-label="关闭导航菜单"
+                onClick={() => setDrawerOpen(false)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className={`${paperSealClass} mobile-drawer-seal`}>
+              <Activity size={14} />
+              {paperSealLabel}
+            </div>
+            <nav className="mobile-drawer-nav" aria-label="移动端主导航">
+              {navItems.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  className={({ isActive }) =>
+                    isActive ? 'nav-item active' : 'nav-item'
+                  }
+                  onClick={() => setDrawerOpen(false)}
+                >
+                  <Icon size={18} />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+            </nav>
+          </div>
+          <footer className="mobile-drawer-footer">
+            <div className={wsStatusClass}>
+              <span /> {wsStatusLabel}
+            </div>
+            <p>
+              Version {health.data?.version || '—'}
+              {health.data?.release && health.data.release !== 'dev'
+                ? ` · ${health.data.release}`
+                : ''}
+            </p>
+          </footer>
+        </Drawer>
         <main className="main-panel">
           <div className="topbar">
             <div className="topbar-context">

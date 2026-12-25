@@ -1,15 +1,7 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
+import { useId, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
-
-const FOCUSABLE_SELECTOR = [
-  'a[href]',
-  'button:not(:disabled)',
-  'input:not(:disabled)',
-  'select:not(:disabled)',
-  'textarea:not(:disabled)',
-  '[tabindex]:not([tabindex="-1"])',
-].join(', ')
+import { useFocusTrap } from './useFocusTrap'
 
 export type ModalProps = {
   open: boolean
@@ -42,104 +34,14 @@ export default function Modal({
 }: ModalProps) {
   const titleId = useId()
   const dialogRef = useRef<HTMLElement>(null)
-  const previousFocusRef = useRef<HTMLElement | null>(null)
-  const wasOpenRef = useRef(false)
-  const onCloseRef = useRef(onClose)
-  useEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
 
-  useEffect(() => {
-    if (open) {
-      if (!wasOpenRef.current) {
-        previousFocusRef.current =
-          document.activeElement instanceof HTMLElement
-            ? document.activeElement
-            : null
-        wasOpenRef.current = true
-      }
-
-      const previousOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-
-      const target =
-        initialFocusRef?.current ??
-        dialogRef.current?.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
-        dialogRef.current
-      target?.focus()
-
-      return () => {
-        document.body.style.overflow = previousOverflow
-      }
-    }
-
-    if (wasOpenRef.current) {
-      wasOpenRef.current = false
-      const previous = previousFocusRef.current
-      previousFocusRef.current = null
-      if (previous && previous.isConnected) {
-        previous.focus()
-      }
-    }
-  }, [open, initialFocusRef])
-
-  useEffect(() => {
-    return () => {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false
-        const previous = previousFocusRef.current
-        previousFocusRef.current = null
-        if (previous && previous.isConnected) {
-          previous.focus()
-        }
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!open) return
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        if (dismissible) {
-          event.preventDefault()
-          onCloseRef.current()
-        }
-        return
-      }
-
-      if (event.key !== 'Tab') return
-      const dialog = dialogRef.current
-      if (!dialog) return
-
-      const focusables = Array.from(
-        dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      ).filter((el) => !el.hasAttribute('disabled') && el.tabIndex !== -1)
-
-      if (focusables.length === 0) {
-        event.preventDefault()
-        dialog.focus()
-        return
-      }
-
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      const active = document.activeElement
-
-      if (event.shiftKey) {
-        if (active === first || active === dialog || !dialog.contains(active)) {
-          event.preventDefault()
-          last.focus()
-        }
-      } else if (active === last || !dialog.contains(active)) {
-        event.preventDefault()
-        first.focus()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
-    return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, dismissible])
+  useFocusTrap({
+    open,
+    containerRef: dialogRef,
+    onClose,
+    dismissible,
+    initialFocusRef,
+  })
 
   if (!open) return null
 

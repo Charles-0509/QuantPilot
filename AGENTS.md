@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Canonical local verification commands for contributors and coding agents working on QuantPilot. Every check below mirrors `.github/workflows/ci.yml`.
+Canonical local verification commands for contributors and coding agents working on QuantPilot. Every check below mirrors `.github/workflows/ci.yml` and the `verify` job in `.github/workflows/release.yml`.
 
 ## Runtime & Tooling Baseline
 
@@ -46,6 +46,10 @@ shellcheck scripts/install.sh scripts/quan scripts/docker_smoke_test.sh
 docker build -t quantpilot:local .
 ./scripts/docker_smoke_test.sh quantpilot:local
 ```
+
+## Release Version Parity
+
+Release tags (`vX.Y.Z`) are validated in `.github/workflows/release.yml` before publishing: the tag version must match `backend/app/__init__.py` (`__version__`), `frontend/package.json` (`version`), and `pyproject.toml` (`project.version`), and all backend, frontend, shell, and Docker smoke checks must pass.
 
 ## Guardrails
 

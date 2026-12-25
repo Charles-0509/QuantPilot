@@ -726,3 +726,528 @@ def test_concurrent_submit_keeps_attempted_atomic(client, monkeypatch):
     assert not first_errors
     assert len(first_result) == 1
     assert sum(m == "POST" and p.endswith("/orders") for m, p, _ in state["calls"]) == 1
+
+
+def test_empty_order_references_skip_resolver(client):
+    service, state = client
+    resolver_calls = []
+    batch_calls = []
+
+    def single_resolver(reference):
+        resolver_calls.append(reference)
+        return reference
+
+    def batch_resolver(references):
+        batch_calls.append(list(references))
+        return {}
+
+    service._resolver = single_resolver
+    service._initial_resolver = single_resolver
+    service._batch_resolver = batch_resolver
+
+    state["orders"] = [
+        {
+            "acct": "DU123",
+            "orderId": 401,
+            "order_ref": "",
+            "ticker": "AAPL",
+            "side": "BUY",
+            "status": "Submitted",
+            "filledQuantity": 0,
+            "totalSize": 1,
+        },
+        {
+            "acct": "DU123",
+            "orderId": 402,
+            "order_ref": None,
+            "cOID": "",
+            "ticker": "MSFT",
+            "side": "BUY",
+            "status": "Submitted",
+            "filledQuantity": 0,
+            "totalSize": 2,
+        },
+    ]
+
+    orders = service._orders(fresh=True)
+    assert [o["client_order_id"] for o in orders] == ["", ""]
+    assert resolver_calls == []
+    assert batch_calls == []
+
+    # Direct _normalize_order with empty references also skips resolvers.
+    direct = service._normalize_order({"orderId": 403, "ticker": "NVDA", "side": "BUY"})
+    assert direct["client_order_id"] == ""
+    assert resolver_calls == []
+    assert batch_calls == []
+
+
+def test_orders_batch_prefetch_and_cache_eliminate_per_order_sqlite_queries(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.database import Base
+    from app.models import AuthUser, Signal, Strategy
+    from app.services import runtime as runtime_module
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    db_path = tmp_path / "ibkr_batch.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    now = datetime.now(UTC)
+    with SessionFactory() as db:
+        db.add_all(
+            [
+                AuthUser(
+                    id=1,
+                    username="trader1",
+                    username_normalized="trader1",
+                    password_hash="x",
+                    role="admin",
+                    is_active=True,
+                ),
+                AuthUser(
+                    id=2,
+                    username="trader2",
+                    username_normalized="trader2",
+                    password_hash="x",
+                    role="user",
+                    is_active=True,
+                ),
+            ]
+        )
+        db.flush()
+        db.add(Strategy(id="s1", owner_user_id=1, name="strat", definition={}))
+        db.flush()
+        db.add_all(
+            [
+                Signal(
+                    id=f"sig-{i}",
+                    user_id=1,
+                    unique_key=f"uk-{i}",
+                    strategy_id="s1",
+                    symbol="AAPL",
+                    bar_timestamp=now,
+                    action="buy",
+                    price=100.0,
+                    reason="test",
+                    status="submitted",
+                    payload={"client_order_id": f"qp-order-{i}"},
+                )
+                for i in range(50)
+            ]
+        )
+        db.commit()
+
+    session_opens = 0
+    sql_queries = 0
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def _count_sql(conn, cursor, statement, parameters, context, executemany):
+        nonlocal sql_queries
+        sql_queries += 1
+
+    def counting_session_local():
+        nonlocal session_opens
+        session_opens += 1
+        return SessionFactory()
+
+    monkeypatch.setattr(runtime_module, "SessionLocal", counting_session_local)
+
+    saved = SimpleNamespace(
+        user_id=1,
+        revision=1,
+        ibkr_gateway_url="https://127.0.0.1:5000/v1/api",
+        ibkr_account_id="DU123",
+        trading_mode="paper",
+        ibkr_verify_tls=True,
+    )
+    service = runtime_module.build_ibkr(
+        Settings(_env_file=None, investor_db_path=str(db_path)),
+        saved,
+    )
+
+    broker_orders = [
+        # 5 matching signals, 5 unmatched/manual non-empty refs, 3 empty refs
+        *[
+            {
+                "acct": "DU123",
+                "orderId": 100 + i,
+                "order_ref": f"qp-order-{i}",
+                "ticker": "AAPL",
+                "side": "BUY",
+                "status": "Submitted",
+                "filledQuantity": 0,
+                "totalSize": 1,
+            }
+            for i in range(5)
+        ],
+        *[
+            {
+                "acct": "DU123",
+                "orderId": 200 + i,
+                "cOID": f"manual-ref-{i}",
+                "ticker": "MSFT",
+                "side": "BUY",
+                "status": "Submitted",
+                "filledQuantity": 0,
+                "totalSize": 1,
+            }
+            for i in range(5)
+        ],
+        *[
+            {
+                "acct": "DU123",
+                "orderId": 300 + i,
+                "order_ref": "",
+                "ticker": "NVDA",
+                "side": "BUY",
+                "status": "Submitted",
+                "filledQuantity": 0,
+                "totalSize": 1,
+            }
+            for i in range(3)
+        ],
+    ]
+
+    def fake_request(method, path, **kwargs):
+        if path == "/iserver/auth/status":
+            return {"authenticated": True, "connected": True, "competing": False}
+        if path == "/iserver/accounts":
+            return {"isPaper": True, "selectedAccount": "DU123", "accounts": ["DU123"]}
+        if path == "/portfolio/accounts":
+            return [{"accountId": "DU123", "currency": "USD"}]
+        if path == "/iserver/account/orders":
+            return {"orders": broker_orders}
+        raise AssertionError((method, path))
+
+    monkeypatch.setattr(service, "_request", fake_request)
+
+    try:
+        # Cold poll: 10 uncached non-empty refs + 3 empty refs => at most 1 session & 1 SQL query.
+        first = service._orders(fresh=True)
+        assert len(first) == 13
+        assert [o["client_order_id"] for o in first[:5]] == [f"qp-order-{i}" for i in range(5)]
+        assert [o["client_order_id"] for o in first[5:10]] == [f"manual-ref-{i}" for i in range(5)]
+        assert [o["client_order_id"] for o in first[10:]] == ["", "", ""]
+        assert session_opens == 1
+        assert sql_queries == 1
+
+        # Second fresh poll for the same orders => 0 sessions & 0 SQL queries (served from cache).
+        second = service._orders(fresh=True)
+        assert len(second) == 13
+        assert session_opens == 1
+        assert sql_queries == 1
+
+        # Snapshot with only empty references => 0 additional sessions.
+        broker_orders[:] = [
+            {
+                "acct": "DU123",
+                "orderId": 400,
+                "order_ref": "",
+                "ticker": "GOOG",
+                "side": "BUY",
+                "status": "Submitted",
+                "filledQuantity": 0,
+                "totalSize": 1,
+            }
+        ]
+        third = service._orders(fresh=True)
+        assert [o["client_order_id"] for o in third] == [""]
+        assert session_opens == 1
+        assert sql_queries == 1
+    finally:
+        engine.dispose()
+
+
+def test_negative_cache_ttl_and_bounded_size(client, monkeypatch):
+    from app.services import ibkr_service as ibkr_mod
+
+    service, state = client
+    clock = [1000.0]
+    monkeypatch.setattr(ibkr_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(service, "_CLIENT_ID_CACHE_MAX_SIZE", 4)
+    monkeypatch.setattr(service, "_CLIENT_ID_NEGATIVE_TTL", 30.0)
+
+    db_map: dict[str, str] = {}
+    batch_calls: list[list[str]] = []
+
+    def fake_batch(refs):
+        batch_calls.append(list(refs))
+        return {ref: db_map[ref] for ref in refs if ref in db_map}
+
+    service._batch_resolver = fake_batch
+
+    state["orders"] = [
+        {
+            "acct": "DU123",
+            "orderId": 501,
+            "order_ref": "qp-late-signal",
+            "ticker": "AAPL",
+            "side": "BUY",
+            "status": "Submitted",
+            "filledQuantity": 0,
+            "totalSize": 1,
+        }
+    ]
+
+    # Initial miss is cached negatively.
+    first = service._orders(fresh=True)
+    assert first[0]["client_order_id"] == "qp-late-signal"
+    assert batch_calls == [["qp-late-signal"]]
+
+    # Within TTL, no re-query occurs.
+    clock[0] += 10.0
+    service._orders(fresh=True)
+    assert len(batch_calls) == 1
+
+    # Signal arrives in DB; after negative TTL expires, re-query discovers the resolved mapping.
+    db_map["qp-late-signal"] = "qp-late-signal-full-id"
+    clock[0] += 25.0
+    after_ttl = service._orders(fresh=True)
+    assert after_ttl[0]["client_order_id"] == "qp-late-signal-full-id"
+    assert len(batch_calls) == 2
+
+    # Positive hit stays cached even past negative TTL.
+    clock[0] += 120.0
+    still_cached = service._orders(fresh=True)
+    assert still_cached[0]["client_order_id"] == "qp-late-signal-full-id"
+    assert len(batch_calls) == 2
+
+    # Bound check: inserting more than _CLIENT_ID_CACHE_MAX_SIZE entries caps both caches.
+    for i in range(10):
+        service._reference(f"qp-pos-{i}")
+    assert len(service._client_ids) <= 4
+
+    state["orders"] = [
+        {
+            "acct": "DU123",
+            "orderId": 600 + i,
+            "order_ref": f"manual-miss-{i}",
+            "ticker": "AAPL",
+            "side": "BUY",
+            "status": "Submitted",
+            "filledQuantity": 0,
+            "totalSize": 1,
+        }
+        for i in range(10)
+    ]
+    service._orders(fresh=True)
+    assert len(service._client_id_negative_cache) <= 4
+
+
+def test_resolver_releases_state_lock_and_preserves_custom_single_resolver(tmp_path, monkeypatch):
+    seen_calls = []
+
+    def custom_resolver(ref):
+        acquired = service._state_lock.acquire(blocking=False)
+        assert acquired, "self._state_lock must not be held during client_id_resolver"
+        service._state_lock.release()
+        seen_calls.append(ref)
+        return f"resolved:{ref}" if ref.startswith("short-") else ref
+
+    service = IBKRService(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")),
+        account_id="DU123",
+        client_id_resolver=custom_resolver,
+    )
+
+    def fake_request(method, path, **kwargs):
+        if path == "/iserver/auth/status":
+            return {"authenticated": True, "connected": True, "competing": False}
+        if path == "/iserver/accounts":
+            return {"isPaper": True, "selectedAccount": "DU123", "accounts": ["DU123"]}
+        if path == "/portfolio/accounts":
+            return [{"accountId": "DU123", "currency": "USD"}]
+        if path == "/iserver/account/orders":
+            return {
+                "orders": [
+                    {
+                        "acct": "DU123",
+                        "orderId": 1,
+                        "order_ref": "short-1",
+                        "ticker": "AAPL",
+                        "side": "BUY",
+                        "status": "Submitted",
+                        "filledQuantity": 0,
+                        "totalSize": 1,
+                    },
+                    {
+                        "acct": "DU123",
+                        "orderId": 2,
+                        "order_ref": "short-1",
+                        "ticker": "AAPL",
+                        "side": "SELL",
+                        "status": "PreSubmitted",
+                        "filledQuantity": 0,
+                        "totalSize": 1,
+                    },
+                    {
+                        "acct": "DU123",
+                        "orderId": 3,
+                        "order_ref": "",
+                        "ticker": "MSFT",
+                        "side": "BUY",
+                        "status": "Submitted",
+                        "filledQuantity": 0,
+                        "totalSize": 1,
+                    },
+                ]
+            }
+        raise AssertionError((method, path))
+
+    monkeypatch.setattr(service, "_request", fake_request)
+
+    first = service._orders(fresh=True)
+    assert [o["client_order_id"] for o in first] == ["resolved:short-1", "resolved:short-1", ""]
+    assert seen_calls == ["short-1"]
+
+    # Second poll hits cache without re-invoking custom single-reference resolver.
+    second = service._orders(fresh=True)
+    assert [o["client_order_id"] for o in second] == ["resolved:short-1", "resolved:short-1", ""]
+    assert seen_calls == ["short-1"]
+
+
+def test_build_ibkr_attempted_uses_filtered_sqlite_json_query(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.database import Base
+    from app.models import AuthUser, Signal, Strategy
+    from app.services import runtime as runtime_module
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+
+    db_path = tmp_path / "ibkr_attempted.db"
+    engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    SessionFactory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    now = datetime.now(UTC)
+    with SessionFactory() as db:
+        db.add_all(
+            [
+                AuthUser(
+                    id=1,
+                    username="u1",
+                    username_normalized="u1",
+                    password_hash="x",
+                    role="admin",
+                    is_active=True,
+                ),
+                AuthUser(
+                    id=2,
+                    username="u2",
+                    username_normalized="u2",
+                    password_hash="x",
+                    role="user",
+                    is_active=True,
+                ),
+            ]
+        )
+        db.flush()
+        db.add(Strategy(id="s1", owner_user_id=1, name="strat", definition={}))
+        db.flush()
+        db.add_all(
+            [
+                Signal(
+                    id="sig-attempted",
+                    user_id=1,
+                    unique_key="uk-attempted",
+                    strategy_id="s1",
+                    symbol="AAPL",
+                    bar_timestamp=now,
+                    action="buy",
+                    price=100.0,
+                    reason="test",
+                    status="submitted",
+                    payload={
+                        "client_order_id": "qp-started",
+                        "ibkr_submission_started_at": now.isoformat(),
+                    },
+                ),
+                Signal(
+                    id="sig-not-started",
+                    user_id=1,
+                    unique_key="uk-not-started",
+                    strategy_id="s1",
+                    symbol="AAPL",
+                    bar_timestamp=now,
+                    action="buy",
+                    price=100.0,
+                    reason="test",
+                    status="created",
+                    payload={"client_order_id": "qp-not-started"},
+                ),
+                Signal(
+                    id="sig-empty-ts",
+                    user_id=1,
+                    unique_key="uk-empty-ts",
+                    strategy_id="s1",
+                    symbol="AAPL",
+                    bar_timestamp=now,
+                    action="buy",
+                    price=100.0,
+                    reason="test",
+                    status="created",
+                    payload={
+                        "client_order_id": "qp-empty-ts",
+                        "ibkr_submission_started_at": "",
+                    },
+                ),
+                Signal(
+                    id="sig-other-user",
+                    user_id=2,
+                    unique_key="uk-other-user",
+                    strategy_id="s1",
+                    symbol="AAPL",
+                    bar_timestamp=now,
+                    action="buy",
+                    price=100.0,
+                    reason="test",
+                    status="submitted",
+                    payload={
+                        "client_order_id": "qp-other-user",
+                        "ibkr_submission_started_at": now.isoformat(),
+                    },
+                ),
+            ]
+        )
+        db.commit()
+
+    executed_sql: list[str] = []
+
+    @event.listens_for(engine, "after_cursor_execute")
+    def _record_sql(conn, cursor, statement, parameters, context, executemany):
+        executed_sql.append(statement)
+
+    monkeypatch.setattr(runtime_module, "SessionLocal", SessionFactory)
+
+    saved = SimpleNamespace(
+        user_id=1,
+        revision=1,
+        ibkr_gateway_url="https://127.0.0.1:5000/v1/api",
+        ibkr_account_id="DU123",
+        trading_mode="paper",
+        ibkr_verify_tls=True,
+    )
+    service = runtime_module.build_ibkr(
+        Settings(_env_file=None, investor_db_path=str(db_path)),
+        saved,
+    )
+
+    try:
+        assert service._submission_attempted("qp-started") is True
+        assert service._submission_attempted("qp-not-started") is False
+        assert service._submission_attempted("qp-empty-ts") is False
+        assert service._submission_attempted("qp-other-user") is False
+        assert service._submission_attempted("") is False
+
+        # Empty reference does not issue a query; the 4 non-empty checks filter in SQLite JSON.
+        assert len(executed_sql) == 4
+        for stmt in executed_sql:
+            assert "json_extract" in stmt.lower()
+            assert "signals.payload" in stmt.lower()
+            assert "limit" in stmt.lower()
+    finally:
+        engine.dispose()

@@ -57,4 +57,71 @@ describe('AI settings', () => {
       ),
     ).toBe(false)
   })
+
+  it('preserves unsaved provider, baseUrl, and model across ai-settings refetches and supports reload/keep actions', async () => {
+    let serverSettings = {
+      configured: true,
+      provider: 'openai' as const,
+      base_url: 'https://api.openai.com/v1',
+      model: 'gpt-4.1-mini',
+      updated_at: '2026-07-10T00:00:00Z',
+    }
+    api.mockImplementation((path: string) => {
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({ ...serverSettings })
+      }
+      return Promise.resolve({})
+    })
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <AiSettingsPanel />
+      </QueryClientProvider>,
+    )
+
+    const baseUrlInput = await screen.findByDisplayValue(
+      'https://api.openai.com/v1',
+    )
+    const modelInput = screen.getByDisplayValue('gpt-4.1-mini')
+    const providerSelect = screen.getByLabelText('接口类型')
+
+    // User edits provider, baseUrl, and model
+    fireEvent.change(providerSelect, { target: { value: 'anthropic' } })
+    fireEvent.change(baseUrlInput, {
+      target: { value: 'https://custom.anthropic.local' },
+    })
+    fireEvent.change(modelInput, { target: { value: 'claude-opus-4' } })
+
+    // Refetch with identical server data: preserves edits and does not show banner
+    await client.refetchQueries({ queryKey: ['ai-settings'] })
+    expect(providerSelect).toHaveValue('anthropic')
+    expect(baseUrlInput).toHaveValue('https://custom.anthropic.local')
+    expect(modelInput).toHaveValue('claude-opus-4')
+    expect(
+      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).not.toBeInTheDocument()
+
+    // Refetch with updated server data: preserves edits and shows warning banner
+    serverSettings = {
+      ...serverSettings,
+      model: 'gpt-4.1',
+      updated_at: '2026-07-10T01:00:00Z',
+    }
+    await client.refetchQueries({ queryKey: ['ai-settings'] })
+    expect(
+      await screen.findByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).toBeInTheDocument()
+    expect(providerSelect).toHaveValue('anthropic')
+    expect(baseUrlInput).toHaveValue('https://custom.anthropic.local')
+    expect(modelInput).toHaveValue('claude-opus-4')
+
+    // Clicking reload applies latest server data
+    fireEvent.click(screen.getByRole('button', { name: '加载最新数据' }))
+    expect(await screen.findByDisplayValue('gpt-4.1')).toBeInTheDocument()
+    expect(providerSelect).toHaveValue('openai')
+    expect(baseUrlInput).toHaveValue('https://api.openai.com/v1')
+  })
 })

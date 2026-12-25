@@ -1,5 +1,9 @@
 import { lazy, Suspense } from 'react'
-import { Route, Routes } from 'react-router-dom'
+import {
+  createBrowserRouter,
+  RouterProvider,
+  type RouteObject,
+} from 'react-router-dom'
 import Shell from './components/Shell'
 import AuthGate from './components/AuthGate'
 import { Loading } from './components/UI'
@@ -16,27 +20,38 @@ const SettingsPage = lazy(() => import('./pages/Settings'))
 const Users = lazy(() => import('./pages/Users'))
 const Performance = lazy(() => import('./pages/Performance'))
 
-export default function App() {
+function RootLayout() {
   return (
     <AuthGate>
       <Suspense fallback={<Loading label="正在加载控制模块" />}>
-        <Routes>
-          <Route element={<Shell />}>
-            <Route index element={<Dashboard />} />
-            <Route path="market" element={<Market />} />
-            <Route path="strategies" element={<Strategies />} />
-            <Route path="strategies/new" element={<StrategyEditor />} />
-            <Route path="strategies/:id" element={<StrategyEditor />} />
-            <Route path="backtests" element={<Backtests />} />
-            <Route path="trading" element={<Trading />} />
-            <Route path="performance" element={<Performance />} />
-            <Route path="risk" element={<Risk />} />
-            <Route path="settings" element={<SettingsPage />} />
-            <Route path="users" element={<Users />} />
-            <Route path="*" element={<NotFound />} />
-          </Route>
-        </Routes>
+        <Shell />
       </Suspense>
     </AuthGate>
   )
+}
+
+const appRoutes: RouteObject[] = [
+  {
+    element: <RootLayout />,
+    children: [
+      { index: true, element: <Dashboard /> },
+      { path: 'market', element: <Market /> },
+      { path: 'strategies', element: <Strategies /> },
+      { path: 'strategies/new', element: <StrategyEditor /> },
+      { path: 'strategies/:id', element: <StrategyEditor /> },
+      { path: 'backtests', element: <Backtests /> },
+      { path: 'trading', element: <Trading /> },
+      { path: 'performance', element: <Performance /> },
+      { path: 'risk', element: <Risk /> },
+      { path: 'settings', element: <SettingsPage /> },
+      { path: 'users', element: <Users /> },
+      { path: '*', element: <NotFound /> },
+    ],
+  },
+]
+
+const router = createBrowserRouter(appRoutes)
+
+export default function App() {
+  return <RouterProvider router={router} />
 }

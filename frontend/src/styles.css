@@ -1383,6 +1383,70 @@ select option {
   gap: 12px;
   flex-wrap: wrap;
 }
+.remote-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-color: rgba(242, 189, 92, 0.35);
+  background: rgba(242, 189, 92, 0.08);
+  color: #f6d58e;
+}
+.remote-update-message {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  flex: 1 1 280px;
+}
+.remote-update-icon {
+  color: var(--warning);
+  flex-shrink: 0;
+}
+.remote-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.remote-update-actions .button {
+  min-height: 32px;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.button-warning-outline {
+  color: #f6d58e;
+  border-color: rgba(242, 189, 92, 0.4);
+  background: rgba(242, 189, 92, 0.12);
+}
+.button-warning-outline:hover:not(:disabled) {
+  background: rgba(242, 189, 92, 0.22);
+  border-color: rgba(242, 189, 92, 0.55);
+  color: #fde6b0;
+}
+.unsaved-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(242, 189, 92, 0.1);
+  border: 1px solid rgba(242, 189, 92, 0.32);
+  color: #f2bd5c;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.unsaved-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f2bd5c;
+  flex-shrink: 0;
+}
 .json-drawer-backdrop {
   position: fixed;
   inset: 0;

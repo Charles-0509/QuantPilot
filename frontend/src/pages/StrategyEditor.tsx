@@ -35,9 +35,25 @@ import {
 } from '../components/UI'
 import { useToast } from '../components/toastContext'
 import { parseSymbols } from '../symbols'
+import { useDirtyFormSync } from '../hooks/useDirtyFormSync'
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
+import RemoteUpdateBanner from '../components/RemoteUpdateBanner'
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 
 function serializeDefinition(def: RuleDefinition, symbols: string[]) {
   return JSON.stringify({ ...def, symbols })
+}
+
+function serializeStrategyServer(strategy: Strategy) {
+  const normalized = parseSymbols(strategy.definition.symbols.join(', '))
+  return JSON.stringify({
+    id: strategy.id,
+    enabled: strategy.enabled,
+    version: strategy.version,
+    updated_at: strategy.updated_at,
+    is_template: strategy.is_template,
+    definition: serializeDefinition(strategy.definition, normalized),
+  })
 }
 
 const defaultDefinition: RuleDefinition = {
@@ -131,56 +147,80 @@ export default function StrategyEditor() {
     ),
   )
   const [jsonOpen, setJsonOpen] = useState(false)
-  const [syncedSource, setSyncedSource] = useState<
-    string | Strategy | undefined
-  >(() => (id ? undefined : `new:${linkedSymbol}`))
+  const routeKey = id ? `edit:${id}` : `new:${linkedSymbol}`
+  const [prevRouteKey, setPrevRouteKey] = useState(routeKey)
 
-  if (!id) {
-    const sourceKey = `new:${linkedSymbol}`
-    if (syncedSource !== sourceKey) {
-      setSyncedSource(sourceKey)
+  let effectiveDefinitionState = definition
+  let effectiveSymbolsText = symbolsText
+  let effectiveBaselineSnapshot = baselineSnapshot
+
+  if (routeKey !== prevRouteKey) {
+    setPrevRouteKey(routeKey)
+    if (!id) {
       const nextSymbols = linkedSymbol
         ? [linkedSymbol]
         : defaultDefinition.symbols
       const nextDef = { ...defaultDefinition, symbols: nextSymbols }
+      const nextBaseline = serializeDefinition(nextDef, nextSymbols)
       setDefinition(nextDef)
       setSymbolsText(nextSymbols.join(', '))
-      setBaselineSnapshot(serializeDefinition(nextDef, nextSymbols))
+      setBaselineSnapshot(nextBaseline)
+      effectiveDefinitionState = nextDef
+      effectiveSymbolsText = nextSymbols.join(', ')
+      effectiveBaselineSnapshot = nextBaseline
+    } else {
+      const nextBaseline = serializeDefinition(
+        definition,
+        parseSymbols(symbolsText),
+      )
+      setBaselineSnapshot(nextBaseline)
+      effectiveBaselineSnapshot = nextBaseline
     }
-  } else if (strategy.data && syncedSource !== strategy.data) {
-    setSyncedSource(strategy.data)
-    const loaded = strategy.data.definition
-    const normalized = parseSymbols(loaded.symbols.join(', '))
-    setDefinition(loaded)
-    setSymbolsText(loaded.symbols.join(', '))
-    setBaselineSnapshot(serializeDefinition(loaded, normalized))
   }
 
-  const parsedSymbols = useMemo(() => parseSymbols(symbolsText), [symbolsText])
+  const parsedSymbols = useMemo(
+    () => parseSymbols(effectiveSymbolsText),
+    [effectiveSymbolsText],
+  )
   const effectiveDefinition = useMemo(
-    () => ({ ...definition, symbols: parsedSymbols }),
-    [definition, parsedSymbols],
+    () => ({ ...effectiveDefinitionState, symbols: parsedSymbols }),
+    [effectiveDefinitionState, parsedSymbols],
   )
   const currentSnapshot = useMemo(
-    () => serializeDefinition(definition, parsedSymbols),
-    [definition, parsedSymbols],
+    () => serializeDefinition(effectiveDefinitionState, parsedSymbols),
+    [effectiveDefinitionState, parsedSymbols],
   )
 
   const readOnly = Boolean(strategy.data?.is_template)
   const canToggle = Boolean(id && strategy.data && !readOnly)
   const isEnabled = Boolean(strategy.data?.enabled)
   const isReady = !id || Boolean(strategy.data)
-  const isDirty = !readOnly && isReady && currentSnapshot !== baselineSnapshot
+  const isDirty =
+    !readOnly && isReady && currentSnapshot !== effectiveBaselineSnapshot
 
-  useEffect(() => {
-    if (!isDirty) return
-    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-    window.addEventListener('beforeunload', handleBeforeUnload)
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [isDirty])
+  const applyServerStrategy = (loadedStrategy: Strategy) => {
+    const loaded = loadedStrategy.definition
+    const normalized = parseSymbols(loaded.symbols.join(', '))
+    setDefinition(loaded)
+    setSymbolsText(loaded.symbols.join(', '))
+    setBaselineSnapshot(serializeDefinition(loaded, normalized))
+  }
+
+  const { hasRemoteUpdate, reloadFromServer, keepLocalDraft, markSynced } =
+    useDirtyFormSync({
+      data: id ? strategy.data : undefined,
+      isDirty,
+      resetKey: routeKey,
+      getSnapshot: serializeStrategyServer,
+      onSync: applyServerStrategy,
+    })
+
+  const unsavedGuard = useUnsavedChangesGuard({
+    isDirty,
+    title: '放弃未保存的策略修改？',
+    description:
+      '当前策略有未保存的修改，离开页面将丢失这些更改。确定要放弃修改并继续吗？',
+  })
 
   useEffect(() => {
     if (!jsonOpen) return
@@ -204,6 +244,8 @@ export default function StrategyEditor() {
       setDefinition(saved.definition)
       setSymbolsText(saved.definition.symbols.join(', '))
       setBaselineSnapshot(serializeDefinition(saved.definition, normalized))
+      markSynced(saved)
+      unsavedGuard.allowNextNavigation()
       queryClient.invalidateQueries({ queryKey: ['strategies'] })
       queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
       toast.success(id ? '策略新版本已保存' : '策略已创建并保存')
@@ -269,12 +311,7 @@ export default function StrategyEditor() {
         : '策略只做多；信号生成后在下一次执行阶段提交订单。'
 
   const handleBack = () => {
-    if (
-      !isDirty ||
-      window.confirm('当前策略有未保存的修改，确定要放弃并返回策略库吗？')
-    ) {
-      navigate('/strategies')
-    }
+    navigate('/strategies')
   }
 
   return (
@@ -347,9 +384,22 @@ export default function StrategyEditor() {
               )}
               {save.isPending ? '正在保存...' : '保存新版本'}
             </Button>
+            {isDirty && (
+              <span className="unsaved-pill" role="status">
+                <span className="unsaved-pill-dot" aria-hidden="true" />
+                未保存更改
+              </span>
+            )}
           </>
         }
       />
+      {hasRemoteUpdate && (
+        <RemoteUpdateBanner
+          onReload={reloadFromServer}
+          onKeepDraft={keepLocalDraft}
+          style={{ marginBottom: 16 }}
+        />
+      )}
       {readOnly && (
         <Callout
           variant="info"
@@ -929,6 +979,7 @@ export default function StrategyEditor() {
           </div>
         </div>
       )}
+      <UnsavedChangesDialog {...unsavedGuard.dialogProps} />
     </>
   )
 }

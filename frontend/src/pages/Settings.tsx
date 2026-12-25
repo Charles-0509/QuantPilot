@@ -39,6 +39,8 @@ import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
 import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
 import AiSettingsPanel from '../components/AiSettingsPanel'
 import { useMarketDataInfo } from '../components/marketDataHooks'
+import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
+import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 
 const SETTINGS_TABS = ['broker', 'ai', 'diagnostics', 'security'] as const
 type SettingsTab = (typeof SETTINGS_TABS)[number]
@@ -58,6 +60,14 @@ export default function SettingsPage() {
   const [removeModalOpen, setRemoveModalOpen] = useState(false)
   const [removeError, setRemoveError] = useState('')
   const [savedCredentials, setSavedCredentials] = useState(false)
+  const [brokerDirty, setBrokerDirty] = useState(false)
+  const [aiDirty, setAiDirty] = useState(false)
+  const unsavedGuard = useUnsavedChangesGuard({
+    isDirty: brokerDirty || aiDirty,
+    title: '放弃未保存的设置更改？',
+    description:
+      '当前设置表单有未保存的修改，离开页面将丢失这些更改。确定要放弃修改并继续吗？',
+  })
   const connection = useQuery({
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
@@ -222,7 +232,7 @@ export default function SettingsPage() {
 
       {activeTab === 'broker' && (
         <>
-          <BrokerSettingsPanel />
+          <BrokerSettingsPanel onDirtyChange={setBrokerDirty} />
           <Card id="broker-credentials">
             <div className="card-header">
               <div>
@@ -339,7 +349,7 @@ export default function SettingsPage() {
         </>
       )}
 
-      {activeTab === 'ai' && <AiSettingsPanel />}
+      {activeTab === 'ai' && <AiSettingsPanel onDirtyChange={setAiDirty} />}
 
       {activeTab === 'diagnostics' && (
         <div className="stack">
@@ -516,6 +526,7 @@ export default function SettingsPage() {
         pending={remove.isPending}
         error={removeError}
       />
+      <UnsavedChangesDialog {...unsavedGuard.dialogProps} />
     </>
   )
 }

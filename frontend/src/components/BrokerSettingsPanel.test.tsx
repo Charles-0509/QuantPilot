@@ -195,4 +195,98 @@ describe('IBKR real-account consent', () => {
       api.mock.calls.filter(([p]) => p.endsWith('/live-challenge')),
     ).toHaveLength(2)
   })
+
+  it('preserves unsaved IBKR edits and shows server-update banner when MarketDataSourcePanel switches market data source', async () => {
+    let stored = { ...base, market_data_source: 'alpaca' as 'alpaca' | 'ibkr' }
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/brokers/config' && !init)
+        return Promise.resolve({ ...stored })
+      if (path === '/api/brokers/market-data' && !init)
+        return Promise.resolve({
+          source: stored.market_data_source,
+          label:
+            stored.market_data_source === 'ibkr'
+              ? 'IBKR 行情'
+              : 'Alpaca 免费行情',
+          live: stored.market_data_source === 'ibkr' ? 'IBKR' : 'IEX',
+          history: 'SIP',
+        })
+      if (path === '/api/brokers/market-data' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body))
+        stored = {
+          ...stored,
+          market_data_source: body.source,
+          revision: stored.revision + 1,
+        }
+        return Promise.resolve({
+          source: stored.market_data_source,
+          label: 'IBKR 行情',
+          live: 'IBKR',
+          history: 'SIP',
+        })
+      }
+      if (path === '/api/brokers/config' && init?.method === 'PUT') {
+        stored = {
+          ...stored,
+          ...JSON.parse(String(init.body)),
+          revision: stored.revision + 1,
+        }
+        return Promise.resolve({ ...stored })
+      }
+      return Promise.resolve({ accounts: [] })
+    })
+
+    renderPanel()
+    const gatewayInput = await screen.findByLabelText('IBKR 网关地址')
+    expect(gatewayInput).toHaveValue('https://127.0.0.1:5000/v1/api')
+
+    // Edit unsaved IBKR fields
+    fireEvent.change(gatewayInput, {
+      target: { value: 'https://10.0.0.8:5000/v1/api' },
+    })
+    fireEvent.change(screen.getByLabelText('IBKR 账户ID'), {
+      target: { value: 'DU777' },
+    })
+
+    // Switch market data source -> invalidates ['broker-config']
+    fireEvent.change(screen.getByLabelText('行情来源'), {
+      target: { value: 'ibkr' },
+    })
+
+    // Banner appears and unsaved IBKR edits remain intact
+    expect(
+      await screen.findByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('IBKR 网关地址')).toHaveValue(
+      'https://10.0.0.8:5000/v1/api',
+    )
+    expect(screen.getByLabelText('IBKR 账户ID')).toHaveValue('DU777')
+
+    // Keep local draft dismisses banner while keeping edits
+    fireEvent.click(screen.getByRole('button', { name: '保留当前草稿' }))
+    expect(
+      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).not.toBeInTheDocument()
+    expect(screen.getByLabelText('IBKR 网关地址')).toHaveValue(
+      'https://10.0.0.8:5000/v1/api',
+    )
+
+    // Switch market data source back to alpaca -> banner reappears, reload restores server values
+    fireEvent.change(screen.getByLabelText('行情来源'), {
+      target: { value: 'alpaca' },
+    })
+    expect(
+      await screen.findByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '加载最新数据' }))
+    await waitFor(() =>
+      expect(screen.getByLabelText('IBKR 网关地址')).toHaveValue(
+        'https://127.0.0.1:5000/v1/api',
+      ),
+    )
+    expect(screen.getByLabelText('IBKR 账户ID')).toHaveValue('U123')
+    expect(
+      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).not.toBeInTheDocument()
+  })
 })

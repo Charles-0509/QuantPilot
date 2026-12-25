@@ -929,7 +929,6 @@ class TradingEngine:
                 db,
                 record,
                 leg,
-                records_by_id=records_by_id,
                 intents_by_client_id=intents_by_client_id,
             )
 
@@ -939,7 +938,6 @@ class TradingEngine:
         record: OrderRecord,
         order: dict[str, Any],
         *,
-        records_by_id: dict[str, OrderRecord] | None = None,
         intents_by_client_id: dict[str, AuxiliaryIntent] | None = None,
     ) -> None:
         if record.account_scope is None:
@@ -1767,7 +1765,6 @@ class TradingEngine:
                         db,
                         record,
                         order,
-                        records_by_id=by_id,
                         intents_by_client_id=intents_by_client_id,
                     )
                     if order.get("legs") and record.strategy_id:
@@ -7012,7 +7009,6 @@ class TradingEngine:
                         db,
                         record,
                         order,
-                        records_by_id=records_by_id,
                         intents_by_client_id=intents_by_client_id,
                     )
                     self._register_order_legs(

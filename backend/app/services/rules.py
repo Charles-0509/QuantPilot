@@ -80,10 +80,16 @@ def _evaluate_node(
     return result.fillna(False)
 
 
-def evaluate_tree(frame: pd.DataFrame, node: ConditionNode | dict) -> pd.Series:
-    normalized_frame = ensure_frame(frame)
-    cache: dict[Any, Any] = {}
-    return _evaluate_node(normalized_frame, node, cache)
+def evaluate_tree(
+    frame: pd.DataFrame,
+    node: ConditionNode | dict,
+    *,
+    normalized: bool = False,
+    cache: dict[Any, Any] | None = None,
+) -> pd.Series:
+    normalized_frame = frame if normalized else ensure_frame(frame)
+    indicator_cache: dict[Any, Any] = {} if cache is None else cache
+    return _evaluate_node(normalized_frame, node, indicator_cache)
 
 
 def evaluate_latest(frame: pd.DataFrame, node: ConditionNode | dict) -> RuleResult:

@@ -21,6 +21,8 @@ import gzip
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -29,6 +31,7 @@ import pandas as pd
 
 from app.schemas import RuleDefinition
 
+from .backtest import PreparedMarketWindow, prepare_market_window
 from .backtest_artifacts import engine_identity, frame_from_json, frame_to_json, run_stock_backtest
 
 NEIGHBOR_STEPS = (0.8, 1.2)
@@ -170,10 +173,54 @@ def neighbor_variants(definition: dict[str, Any]) -> list[tuple[str, dict[str, A
     return variants
 
 
+@dataclass(slots=True)
+class PreparedResearchWindow:
+    symbols: tuple[str, ...]
+    start: pd.Timestamp
+    end: pd.Timestamp
+    symbol_frames: dict[str, pd.DataFrame]
+    benchmark_frame: pd.DataFrame | None
+    market_window: PreparedMarketWindow
+
+
+def _utc_timestamp(value: datetime | pd.Timestamp) -> pd.Timestamp:
+    stamp = pd.Timestamp(value)
+    return stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+
+
 def _window(frames: dict[str, pd.DataFrame], end: datetime) -> dict[str, pd.DataFrame]:
-    stamp = pd.Timestamp(end)
-    stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+    stamp = _utc_timestamp(end)
     return {symbol: frame.loc[frame.index < stamp] for symbol, frame in frames.items()}
+
+
+def prepare_window(
+    frames: dict[str, pd.DataFrame],
+    start: datetime,
+    end: datetime,
+    params: dict[str, Any],
+    symbols: Sequence[str],
+) -> PreparedResearchWindow:
+    start_ts = _utc_timestamp(start)
+    end_ts = _utc_timestamp(end)
+    visible = _window(frames, end)
+    symbol_tuple = tuple(symbols)
+    symbol_frames = {symbol: visible[symbol] for symbol in symbol_tuple}
+    benchmark = visible.get(params["benchmark"])
+    benchmark_slice = benchmark.loc[benchmark.index >= start_ts] if benchmark is not None else None
+    market_window = prepare_market_window(
+        symbol_frames,
+        start=start_ts,
+        benchmark=benchmark_slice,
+        initial_cash=params["initial_cash"],
+    )
+    return PreparedResearchWindow(
+        symbols=symbol_tuple,
+        start=start_ts,
+        end=end_ts,
+        symbol_frames=symbol_frames,
+        benchmark_frame=benchmark_slice,
+        market_window=market_window,
+    )
 
 
 def run_window(
@@ -185,22 +232,24 @@ def run_window(
     *,
     slippage_scale: float = 1.0,
     extra_commission: float = 0.0,
+    prepared: PreparedResearchWindow | None = None,
 ):
     rule = RuleDefinition.model_validate(definition)
-    visible = _window(frames, end)
-    benchmark = visible.get(params["benchmark"])
-    stamp = pd.Timestamp(start)
-    stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp.tz_convert("UTC")
+    if prepared is None:
+        prepared = prepare_window(frames, start, end, params, rule.symbols)
+    elif tuple(rule.symbols) != prepared.symbols:
+        raise ValueError("Prepared research window symbols do not match rule symbols")
     result, _, _ = run_stock_backtest(
         rule,
-        {symbol: visible[symbol] for symbol in rule.symbols},
+        prepared.symbol_frames,
         initial_cash=params["initial_cash"],
         slippage_bps=params["slippage_bps"] * slippage_scale,
         commission=params["commission"] + extra_commission,
-        benchmark=benchmark.loc[benchmark.index >= stamp] if benchmark is not None else None,
-        start=stamp,
+        benchmark=prepared.benchmark_frame,
+        start=prepared.start,
         risk_settings=params.get("risk_settings") or {},
         fractionable=params.get("fractionable", True),
+        prepared_window=prepared.market_window,
     )
     return result
 

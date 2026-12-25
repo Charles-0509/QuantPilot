@@ -1940,12 +1940,26 @@ def add_trials(
 
     def work() -> None:
         frames = _load_study_frames(study_id)
+        prepared = (
+            research.prepare_window(
+                frames, train_start, train_end, params, variants[0][1]["symbols"]
+            )
+            if variants
+            else None
+        )
         new_trials = [
             research.make_trial(
                 label,
                 kind,
                 definition,
-                research.run_window(definition, frames, train_start, train_end, params),
+                research.run_window(
+                    definition,
+                    frames,
+                    train_start,
+                    train_end,
+                    params,
+                    prepared=prepared,
+                ),
                 params.get("dataset_sha256", ""),
             )
             for label, definition in variants
@@ -2004,7 +2018,8 @@ def evaluate_study(
 
     def work() -> None:
         frames = _load_study_frames(study_id)
-        oos = research.run_window(frozen, frames, train_end, oos_end, params)
+        prepared = research.prepare_window(frames, train_end, oos_end, params, frozen["symbols"])
+        oos = research.run_window(frozen, frames, train_end, oos_end, params, prepared=prepared)
         stress = []
         for label, slip, extra in research.STRESS_SCENARIOS:
             result = (
@@ -2018,6 +2033,7 @@ def evaluate_study(
                     params,
                     slippage_scale=slip,
                     extra_commission=extra,
+                    prepared=prepared,
                 )
             )
             stress.append(

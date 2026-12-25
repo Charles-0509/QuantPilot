@@ -1,7 +1,7 @@
 import { createRef,useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { Button, Callout, ErrorPanel, SubTabs,SubTabPanel,ToggleSwitch } from './UI'
+import { Field,Button, Callout, ErrorPanel, SubTabs,SubTabPanel,ToggleSwitch } from './UI'
 
 afterEach(cleanup)
 
@@ -156,5 +156,20 @@ describe('UI semantic primitives', () => {
     fireEvent.keyDown(tabC, { key: 'Home' })
     expect(tabA).toHaveFocus()
     expect(tabA).toHaveAttribute('aria-selected', 'true')
+  })
+  it('renders Field with inline error alert and field-invalid class', () => {
+    const { container } = render(
+      <Field
+        label="冷却时间"
+        hint="默认 60 分钟"
+        error="冷却时间须在 0 至 1440 分钟之间"
+      >
+        <input type="number" defaultValue={2000} />
+      </Field>,
+    )
+    expect(container.querySelector('.field')).toHaveClass('field-invalid')
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('冷却时间须在 0 至 1440 分钟之间')
+    expect(screen.queryByText('默认 60 分钟')).not.toBeInTheDocument()
   })
 })

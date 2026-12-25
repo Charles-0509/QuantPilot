@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   formatShanghaiChartTick,
   formatShanghaiDateTime,
+  formatShanghaiDateTimeInput,
   formatTradingDate,
+  formatUtcTimeShort,
+  parseShanghaiDateTimeInput,
   parseUtcDate,
   shanghaiDateOffset,
 } from './time'
@@ -35,5 +38,26 @@ describe('UTC+8 time formatting', () => {
     )
     expect(formatTradingDate(epoch)).toBe('2026/11/20')
     expect(formatTradingDate(epoch, false)).toBe('11/20')
+  })
+
+  it('converts Asia/Shanghai datetime-local inputs to exact UTC ISO timestamps and reloads consistently', () => {
+    const utcIso = parseShanghaiDateTimeInput('2026-12-25T09:30')
+    expect(utcIso).toBe('2026-12-25T01:30:00.000Z')
+    expect(formatShanghaiDateTimeInput(utcIso)).toBe('2026-12-25T09:30')
+    expect(formatUtcTimeShort(utcIso)).toBe('01:30')
+  })
+
+  it('handles invalid or partial datetime inputs safely without throwing RangeError', () => {
+    expect(() => formatShanghaiDateTimeInput('not-a-date')).not.toThrow()
+    expect(formatShanghaiDateTimeInput('not-a-date')).toBe('')
+    expect(formatShanghaiDateTimeInput(null)).toBe('')
+    expect(formatShanghaiDateTimeInput('')).toBe('')
+
+    expect(() => parseShanghaiDateTimeInput('not-a-date')).not.toThrow()
+    expect(parseShanghaiDateTimeInput('not-a-date')).toBeNull()
+    expect(parseShanghaiDateTimeInput('2026-12-')).toBeNull()
+    expect(parseShanghaiDateTimeInput('2026-02-30T09:30')).toBeNull()
+    expect(parseShanghaiDateTimeInput('')).toBeNull()
+    expect(formatUtcTimeShort('not-a-date')).toBe('')
   })
 })

@@ -590,4 +590,49 @@ describe('Backtests', () => {
     ).toBeInTheDocument()
     expect(screen.queryByText(/模拟交易|模拟盘/)).not.toBeInTheDocument()
   })
+  it('shows inline errors, marks .advanced-toggle, and re-expands collapsed advanced drawer on invalid submit', async () => {
+    renderPage('/backtests')
+    expect(
+      await screen.findByRole('heading', { name: '回测实验室' }),
+    ).toBeInTheDocument()
+
+    const toggle = screen.getByRole('button', { name: /高级参数/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    // Open drawer and set invalid capital, slippage, and commission
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+    fireEvent.change(screen.getByLabelText('初始资金'), {
+      target: { value: '0' },
+    })
+    fireEvent.change(screen.getByLabelText('滑点（基点）'), {
+      target: { value: '-5' },
+    })
+    fireEvent.change(screen.getByLabelText('每笔佣金（美元）'), {
+      target: { value: '-1' },
+    })
+
+    expect(toggle).toHaveClass('has-error')
+    expect(screen.getByText('参数有误')).toBeInTheDocument()
+    const alerts = screen.getAllByRole('alert').map((el) => el.textContent)
+    expect(alerts.some((msg) => msg?.includes('初始资金'))).toBe(true)
+    expect(alerts.some((msg) => msg?.includes('滑点'))).toBe(true)
+    expect(alerts.some((msg) => msg?.includes('每笔佣金'))).toBe(true)
+
+    // Collapse drawer while invalid, then click submit -> should re-expand instead of silently blocking or posting
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    const submitBtn = screen.getByRole('button', { name: '运行回测' })
+    expect(submitBtn).not.toBeDisabled()
+    fireEvent.click(submitBtn)
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      api.mock.calls.filter(
+        ([path, init]) => path === '/api/backtests' && init?.method === 'POST',
+      ),
+    ).toHaveLength(0)
+  })
 })

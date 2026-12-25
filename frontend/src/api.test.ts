@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api } from './api'
+import { api, formatApiErrorDetail } from './api'
 
 describe('api client authentication transport', () => {
   afterEach(() => {
@@ -102,5 +102,41 @@ describe('api client error formatting', () => {
       signal: controller.signal,
     })
     expect(fetchMock.mock.calls[1][1]?.signal).toBe(controller.signal)
+  })
+  it('localizes cash-sweep, option, and LlmSettingsUpdate.base_url pattern 422 errors', () => {
+    const formatted = formatApiErrorDetail(
+      {
+        detail: [
+          {
+            loc: ['body', 'cash_sweep_cooldown_minutes'],
+            msg: 'Input should be less than or equal to 1440',
+          },
+          {
+            loc: ['body', 'cash_sweep_min_trade_usd'],
+            msg: 'Input should be greater than or equal to 0',
+          },
+          {
+            loc: ['body', 'definition', 'option', 'close_dte'],
+            msg: 'Value error, 到期前平仓天数必须小于最短到期天数',
+          },
+          {
+            loc: ['body', 'base_url'],
+            msg: "String should match pattern '^https?://'",
+          },
+        ],
+      },
+      'fallback',
+    )
+
+    expect(formatted).toContain(
+      '买入/赎回后冷却（分钟）: 数值必须小于或等于 1440',
+    )
+    expect(formatted).toContain('最小买入金额（USD）: 数值必须大于或等于 0')
+    expect(formatted).toContain(
+      '期权到期前平仓天数: 到期前平仓天数必须小于最短到期天数',
+    )
+    expect(formatted).toContain(
+      '接口地址: 格式不正确，必须以 http:// 或 https:// 开头',
+    )
   })
 })

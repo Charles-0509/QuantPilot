@@ -1328,9 +1328,67 @@ select option {
   animation: spin 1s linear infinite;
 }
 
-.chart-frame {
+.chart-frame,
+.candle-chart {
+  position: relative;
   width: 100%;
   min-height: 310px;
+}
+.equity-chart-canvas {
+  width: 100%;
+  height: 310px;
+}
+.equity-chart-tooltip {
+  position: absolute;
+  top: 12px;
+  z-index: 3;
+  min-width: 180px;
+  padding: 10px 12px;
+  background: #0b1320;
+  border: 1px solid #24354d;
+  border-radius: 12px;
+  pointer-events: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.equity-chart-tooltip-date {
+  margin-bottom: 6px;
+  color: #cbd5e1;
+  font-weight: 600;
+}
+.equity-chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.6;
+}
+.equity-chart-tooltip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.equity-chart-tooltip-label {
+  color: #94a3b8;
+}
+.equity-chart-tooltip-value {
+  margin-left: auto;
+  color: #f8fafc;
+  font-weight: 600;
+}
+.candle-chart {
+  min-height: 420px;
+}
+.chart-toolbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 20px;
+}
+.chart-toolbar .field {
+  min-width: 120px;
 }
 
 .strategy-grid {

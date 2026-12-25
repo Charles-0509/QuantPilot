@@ -11,8 +11,24 @@ import {
   Loading,
   PageHeader,
 } from '../components/UI'
+import ConfirmDialog from '../components/ConfirmDialog'
 import Modal from '../components/Modal'
 import type { AuthUser } from '../types'
+
+type PendingUserAction =
+  | {
+      kind: 'role'
+      user: AuthUser
+      nextRole: 'admin' | 'user'
+    }
+  | {
+      kind: 'deactivate'
+      user: AuthUser
+    }
+
+function roleLabel(role: 'admin' | 'user') {
+  return role === 'admin' ? '管理员' : '普通用户'
+}
 
 export default function Users() {
   const client = useQueryClient()
@@ -21,6 +37,10 @@ export default function Users() {
   const [role, setRole] = useState<'admin' | 'user'>('user')
   const [resetUser, setResetUser] = useState<AuthUser | null>(null)
   const [resetPassword, setResetPassword] = useState('')
+  const [pendingAction, setPendingAction] = useState<PendingUserAction | null>(
+    null,
+  )
+  const [confirmError, setConfirmError] = useState('')
   const [error, setError] = useState('')
   const resetInputRef = useRef<HTMLInputElement>(null)
   const me = useQuery({
@@ -106,6 +126,32 @@ export default function Users() {
     if (resetPassword.length < 12) return setError('新密码至少需要12位')
     reset.mutate()
   }
+  const confirmUserAction = () => {
+    if (!pendingAction) return
+    setConfirmError('')
+    const body =
+      pendingAction.kind === 'role'
+        ? { role: pendingAction.nextRole }
+        : { is_active: false }
+    update.mutate(
+      { id: pendingAction.user.id, body },
+      {
+        onSuccess: () => {
+          setPendingAction(null)
+          setConfirmError('')
+        },
+        onError: (requestError) =>
+          setConfirmError(
+            message(
+              requestError as Error,
+              pendingAction.kind === 'role'
+                ? '变更用户角色失败'
+                : '停用用户失败',
+            ),
+          ),
+      },
+    )
+  }
 
   return (
     <>
@@ -164,7 +210,7 @@ export default function Users() {
                 <option value="admin">管理员</option>
               </select>
             </Field>
-            {error && !resetUser && (
+            {error && !resetUser && !pendingAction && (
               <div className="form-error" role="alert">
                 {error}
               </div>
@@ -223,12 +269,17 @@ export default function Users() {
                           aria-label={`${user.username}角色`}
                           value={user.role}
                           disabled={user.id === me.data?.id || update.isPending}
-                          onChange={(event) =>
-                            update.mutate({
-                              id: user.id,
-                              body: { role: event.target.value },
+                          onChange={(event) => {
+                            const nextRole = event.target.value as
+                              'admin' | 'user'
+                            if (nextRole === user.role) return
+                            setConfirmError('')
+                            setPendingAction({
+                              kind: 'role',
+                              user,
+                              nextRole,
                             })
-                          }
+                          }}
                         >
                           <option value="user">普通用户</option>
                           <option value="admin">管理员</option>
@@ -266,12 +317,20 @@ export default function Users() {
                             disabled={
                               user.id === me.data?.id || update.isPending
                             }
-                            onClick={() =>
-                              update.mutate({
-                                id: user.id,
-                                body: { is_active: !user.is_active },
-                              })
-                            }
+                            onClick={() => {
+                              if (user.is_active) {
+                                setConfirmError('')
+                                setPendingAction({
+                                  kind: 'deactivate',
+                                  user,
+                                })
+                              } else {
+                                update.mutate({
+                                  id: user.id,
+                                  body: { is_active: true },
+                                })
+                              }
+                            }}
                           >
                             {user.is_active ? '停用' : '启用'}
                           </Button>
@@ -340,6 +399,72 @@ export default function Users() {
           </div>
         </form>
       </Modal>
+      <ConfirmDialog
+        open={Boolean(pendingAction)}
+        onClose={() => {
+          if (!update.isPending) {
+            setPendingAction(null)
+            setConfirmError('')
+            setError('')
+          }
+        }}
+        onConfirm={confirmUserAction}
+        tier="standard"
+        tone={pendingAction?.kind === 'deactivate' ? 'danger' : 'warning'}
+        title={
+          pendingAction
+            ? pendingAction.kind === 'deactivate'
+              ? `确认停用用户 ${pendingAction.user.username}`
+              : `确认变更 ${pendingAction.user.username} 的角色`
+            : ''
+        }
+        badge={
+          pendingAction
+            ? pendingAction.kind === 'deactivate'
+              ? { label: '停用账户', tone: 'danger' }
+              : {
+                  label:
+                    pendingAction.nextRole === 'admin'
+                      ? '提升为管理员'
+                      : '降为普通用户',
+                  tone: 'warning',
+                }
+            : undefined
+        }
+        description={
+          pendingAction
+            ? pendingAction.kind === 'deactivate'
+              ? `停用后将立即禁止 ${pendingAction.user.username} 登录并撤销其当前会话，但保留其历史策略与交易记录。`
+              : pendingAction.nextRole === 'admin'
+                ? `将 ${pendingAction.user.username} 设为管理员后，该用户将获得管理所有账户与系统权限的能力。`
+                : `将 ${pendingAction.user.username} 调整为普通用户后，该用户将无法访问用户管理等管理员功能。`
+            : ''
+        }
+        scopeItems={
+          pendingAction
+            ? pendingAction.kind === 'deactivate'
+              ? [
+                  { label: '目标用户', value: pendingAction.user.username },
+                  { label: '状态变更', value: '启用 → 停用' },
+                ]
+              : [
+                  { label: '目标用户', value: pendingAction.user.username },
+                  {
+                    label: '角色变更',
+                    value: `${roleLabel(pendingAction.user.role)} → ${roleLabel(pendingAction.nextRole)}`,
+                  },
+                ]
+            : undefined
+        }
+        confirmLabel={
+          pendingAction?.kind === 'deactivate' ? '确认停用' : '确认变更角色'
+        }
+        pendingLabel={
+          pendingAction?.kind === 'deactivate' ? '正在停用...' : '正在保存...'
+        }
+        pending={update.isPending}
+        error={confirmError}
+      />
     </>
   )
 }

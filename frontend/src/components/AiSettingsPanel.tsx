@@ -4,6 +4,13 @@ import { Sparkles } from 'lucide-react'
 import { api } from '../api'
 import type { AiProvider, AiSettings } from '../types'
 import { Badge, Button, Callout, Card, ErrorPanel, Field } from './UI'
+import ConfirmDialog from './ConfirmDialog'
+
+const PROVIDER_LABELS: Record<AiProvider, string> = {
+  openai: 'OpenAI Chat Completions',
+  openai_responses: 'OpenAI Responses',
+  anthropic: 'Anthropic (Claude)',
+}
 
 const PRESETS: Array<{
   label: string
@@ -71,6 +78,8 @@ export default function AiSettingsPanel() {
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [removeModalOpen, setRemoveModalOpen] = useState(false)
+  const [removeError, setRemoveError] = useState('')
   const [syncedSettings, setSyncedSettings] = useState<AiSettings | undefined>(
     undefined,
   )
@@ -97,6 +106,19 @@ export default function AiSettingsPanel() {
     mutationFn: () => api<AiSettings>('/api/ai/settings', { method: 'DELETE' }),
     onSuccess: done,
   })
+  const confirmRemove = () => {
+    setRemoveError('')
+    remove.mutate(undefined, {
+      onSuccess: () => {
+        setRemoveModalOpen(false)
+        setRemoveError('')
+      },
+      onError: (err) =>
+        setRemoveError(
+          (err as Error).message || '删除 AI 配置失败，请稍后重试',
+        ),
+    })
+  }
   const test = useMutation({
     mutationFn: () =>
       api<{ ok: boolean; reply: string }>('/api/ai/test', {
@@ -107,7 +129,12 @@ export default function AiSettingsPanel() {
   const ready = Boolean(
     baseUrl && model && (apiKey || settings.data?.configured),
   )
-  const error = save.error || remove.error || test.error
+  const error =
+    save.error || (!removeModalOpen ? remove.error : null) || test.error
+  const configuredProvider = settings.data?.provider
+    ? PROVIDER_LABELS[settings.data.provider] || settings.data.provider
+    : PROVIDER_LABELS[provider]
+  const configuredModel = settings.data?.model || model || '未指定'
 
   return (
     <Card style={{ marginTop: 16 }}>
@@ -243,9 +270,12 @@ export default function AiSettingsPanel() {
           </Button>
           {settings.data?.configured && (
             <Button
-              variant="ghost"
+              variant="danger"
               disabled={remove.isPending}
-              onClick={() => remove.mutate()}
+              onClick={() => {
+                setRemoveError('')
+                setRemoveModalOpen(true)
+              }}
             >
               删除配置
             </Button>
@@ -267,6 +297,29 @@ export default function AiSettingsPanel() {
           </div>
         )}
       </div>
+      <ConfirmDialog
+        open={removeModalOpen}
+        onClose={() => {
+          if (!remove.isPending) {
+            setRemoveModalOpen(false)
+            setRemoveError('')
+            remove.reset()
+          }
+        }}
+        onConfirm={confirmRemove}
+        tier="standard"
+        tone="danger"
+        title="确认删除 AI 配置"
+        description="删除后将清除服务器上加密保存的 AI API Key 与当前配置，自然语言写策略功能将暂停，直到重新配置。"
+        scopeItems={[
+          { label: '接口类型', value: configuredProvider },
+          { label: '模型名称', value: configuredModel },
+        ]}
+        confirmLabel="确认删除"
+        pendingLabel="正在删除..."
+        pending={remove.isPending}
+        error={removeError}
+      />
     </Card>
   )
 }

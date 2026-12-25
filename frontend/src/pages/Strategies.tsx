@@ -27,6 +27,8 @@ import {
   PageHeader,
 } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
+import LiveAccountBanner from '../components/LiveAccountBanner'
+import { useTradingMode } from '../components/shellContext'
 import { useToast } from '../components/toastContext'
 import { TRADE_KIND_LABEL, tradeKind } from '../components/instrumentHelpers'
 
@@ -58,10 +60,13 @@ export default function Strategies() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const toast = useToast()
+  const tradingMode = useTradingMode()
   const [filter, setFilter] = useState('ALL')
   const [search, setSearch] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<Strategy | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  const [enableTarget, setEnableTarget] = useState<Strategy | null>(null)
+  const [enableError, setEnableError] = useState('')
   const pendingIdsRef = useRef<Set<string>>(new Set())
 
   const strategies = useQuery({
@@ -156,6 +161,7 @@ export default function Strategies() {
           </div>
         }
       />
+      <LiveAccountBanner />
 
       <div
         style={{
@@ -204,7 +210,7 @@ export default function Strategies() {
       <div className="card-header" style={{ padding: '0 0 13px' }}>
         <div>
           <h2>我的策略</h2>
-          <p>自定义策略支持一键快速回测、编辑与实盘模拟启停</p>
+          <p>{tradingMode.copy.strategiesSectionSubtitle}</p>
         </div>
         <Badge tone="info">{custom.length} 个策略</Badge>
       </div>
@@ -215,12 +221,20 @@ export default function Strategies() {
             <StrategyCard
               key={strategy.id}
               strategy={strategy}
+              enableLabel={tradingMode.copy.strategyEnableButton}
               pendingAction={
                 mutate.isPending && mutate.variables?.id === strategy.id
                   ? mutate.variables.action
                   : null
               }
-              onAction={(action) => handleAction(strategy.id, action)}
+              onAction={(action) => {
+                if (action === 'enable' && tradingMode.isLive) {
+                  setEnableError('')
+                  setEnableTarget(strategy)
+                  return
+                }
+                handleAction(strategy.id, action)
+              }}
               onRequestDelete={() => {
                 setDeleteError('')
                 setDeleteTarget(strategy)
@@ -235,7 +249,7 @@ export default function Strategies() {
         <Card style={{ marginBottom: 32 }}>
           <Empty
             title="没有符合条件的自定义策略"
-            detail="复制内置模板或创建空白策略，完成回测后再启用模拟交易。"
+            detail={tradingMode.copy.strategiesEmptyDetail}
           />
         </Card>
       )}
@@ -272,11 +286,63 @@ export default function Strategies() {
         </Card>
       )}
 
-      {mutate.error && !deleteTarget && (
+      {mutate.error && !deleteTarget && !enableTarget && (
         <div style={{ marginTop: 16 }}>
           <ErrorPanel error={mutate.error} />
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(enableTarget)}
+        onClose={() => {
+          if (!mutate.isPending) {
+            setEnableTarget(null)
+            setEnableError('')
+          }
+        }}
+        onConfirm={() => {
+          if (!enableTarget) return
+          setEnableError('')
+          if (pendingIdsRef.current.has(enableTarget.id)) return
+          pendingIdsRef.current.add(enableTarget.id)
+          mutate.mutate(
+            { id: enableTarget.id, action: 'enable' },
+            {
+              onSuccess: () => setEnableTarget(null),
+              onError: (err) =>
+                setEnableError(
+                  formatErrorMessage(err, '启用实盘策略失败，请稍后重试'),
+                ),
+            },
+          )
+        }}
+        tier="standard"
+        tone="danger"
+        title="确认启用实盘策略"
+        badge={{ label: tradingMode.accountName, tone: 'danger' }}
+        description={
+          enableTarget
+            ? `启用策略“${enableTarget.name}”后，当交易引擎运行且触发信号时，系统将向 ${tradingMode.accountName} 提交真实资金委托。`
+            : ''
+        }
+        scopeItems={
+          enableTarget
+            ? [
+                {
+                  label: '目标账户',
+                  value: tradingMode.accountName,
+                },
+                {
+                  label: '策略与标的',
+                  value: `${enableTarget.name}（${enableTarget.definition.symbols.join(' · ')}）`,
+                },
+              ]
+            : undefined
+        }
+        confirmLabel="确认启用实盘交易"
+        pendingLabel="正在启用..."
+        pending={mutate.isPending}
+        error={enableError}
+      />
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         onClose={() => {
@@ -320,12 +386,14 @@ export default function Strategies() {
 
 function StrategyCard({
   strategy,
+  enableLabel = '启用',
   pendingAction,
   onAction,
   onRequestDelete,
   onQuickBacktest,
 }: {
   strategy: Strategy
+  enableLabel?: string
   pendingAction: StrategyAction | null
   onAction: (action: StrategyAction) => void
   onRequestDelete?: () => void
@@ -438,7 +506,7 @@ function StrategyCard({
                   ? ACTION_PENDING_LABELS.disable
                   : strategy.enabled
                     ? '停止'
-                    : '启用'}
+                    : enableLabel}
             </Button>
             {strategy.enabled && (
               <Link to={`/trading?strategy=${strategy.id}`}>

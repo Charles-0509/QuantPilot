@@ -1,7 +1,8 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, useMemo, useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   BookOpenCheck,
   Bot,
@@ -18,7 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
 import { api } from '../api'
 import { formatErrorMessage } from '../errors'
 import { connectionPresentation } from '../status'
@@ -31,6 +32,9 @@ import {
   WsReconnectContext,
   WsStatusContext,
   wsAwareRefetchInterval,
+  TradingModeContext,
+
+  createTradingModeValue,
   type WsConnectionState,
 } from './shellContext'
 
@@ -257,6 +261,10 @@ export default function Shell() {
     connection.data,
     Boolean(connection.error),
   )
+  const tradingMode = useMemo(
+    () => createTradingModeValue(connection.data, Boolean(connection.error)),
+    [connection.data, connection.error],
+  )
   const marketData = useMarketDataInfo()
   const navItems = [
     ...navigation,
@@ -334,7 +342,30 @@ export default function Shell() {
   return (
     <WsReconnectContext.Provider value={reconnect}>
       <WsStatusContext.Provider value={wsState}>
-        <div className="app-shell">
+      <TradingModeContext.Provider value={tradingMode}>
+        <div
+          className={`app-shell ${tradingMode.isLive ? 'app-shell-live' : ''}`.trim()}
+        >
+          {tradingMode.isLive && (
+            <div
+              className="live-safety-rail"
+              role="region"
+              aria-label="实盘安全状态栏"
+            >
+              <div className="live-safety-rail-main">
+                <span className="live-safety-dot" aria-hidden="true" />
+                <span>
+                  LIVE 实盘环境 · {tradingMode.accountName}
+                  {tradingMode.connected ? '已连接' : ''} ·
+                  所有策略委托将使用真实资金
+                </span>
+              </div>
+              <Link className="live-safety-rail-action" to="/risk">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>风险与紧急控制</span>
+              </Link>
+            </div>
+          )}
           <div className="ambient ambient-one" />
           <div className="ambient ambient-two" />
           <aside className="sidebar">
@@ -541,6 +572,7 @@ export default function Shell() {
             </div>
           </main>
         </div>
+      </TradingModeContext.Provider>
       </WsStatusContext.Provider>
     </WsReconnectContext.Provider>
   )

@@ -40,8 +40,9 @@ import {
 } from '../components/InlinePortfolioDialogs'
 import { portfolioReady } from '../components/portfolioHelpers'
 import ExecutionIncidents from '../components/ExecutionIncidents'
+import LiveAccountBanner from '../components/LiveAccountBanner'
 import { ProtectionPanel } from '../components/RiskActions'
-import { useWsStatus, wsAwareRefetchInterval } from '../components/shellContext'
+import { resolveEffectiveTradingMode,useTradingMode,useWsStatus, wsAwareRefetchInterval } from '../components/shellContext'
 
 export default function Dashboard() {
   const wsStatus = useWsStatus()
@@ -49,6 +50,7 @@ export default function Dashboard() {
     useState<PortfolioOrder | null>(null)
   const [closePositionTarget, setClosePositionTarget] =
     useState<PortfolioPosition | null>(null)
+  const tradingMode = useTradingMode()
   const query = useQuery({
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
@@ -89,15 +91,16 @@ export default function Dashboard() {
     engineView.operationalStatus === 'paused'
       ? data.engine.reason
       : data.engine.operational_reason || data.engine.reason
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    data.connection.paper,
+    data.connection.broker,
+  )
 
   return (
     <>
       <PageHeader
-        eyebrow={
-          data.connection.paper === false
-            ? 'MISSION CONTROL / LIVE ACCOUNT'
-            : 'MISSION CONTROL / PAPER ENVIRONMENT'
-        }
+        eyebrow={effectiveMode.copy.dashboardEyebrow}
         title="量化交易控制台"
         description="集中查看当前券商账户、策略引擎、持仓、信号与系统健康状态。交易环境以当前账户标识为准。"
         actions={
@@ -110,11 +113,11 @@ export default function Dashboard() {
           </Badge>
         }
       />
-      {data.connection.paper === false && (
-        <Callout variant="danger" style={{ marginBottom: 16 }}>
-          当前连接 IBKR 真实账户，策略下单将影响真实资金。
-        </Callout>
-      )}
+      <LiveAccountBanner
+        isLive={effectiveMode.isLive}
+        broker={effectiveMode.broker}
+        accountId={data.connection.account_id}
+      />
       {isUnconfigured ? (
         <Card className="onboarding-card">
           <div className="onboarding-head">

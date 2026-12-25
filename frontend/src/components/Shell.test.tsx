@@ -13,7 +13,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import css from '../styles.css?raw'
 import Shell from './Shell'
-import { useWsStatus } from './shellContext'
+import { useTradingMode, useWsStatus } from './shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({ api }))
@@ -34,7 +34,13 @@ class MockWebSocket {
 
 function StatusProbe() {
   const status = useWsStatus()
-  return <div data-testid="ws-status">{status}</div>
+  const mode = useTradingMode()
+  return (
+    <>
+      <div data-testid="ws-status">{status}</div>
+      <div data-testid="trading-mode">{`${mode.mode}:${mode.broker ?? 'none'}:${mode.copy.accountLabel}`}</div>
+    </>
+  )
 }
 
 function renderShell(initialEntries = ['/']) {
@@ -508,5 +514,75 @@ describe('Shell connection status', () => {
     expect(
       rule('.page-actions > .button,\n  .page-actions > a', mobile540),
     ).toMatch(/flex:\s*1 1 auto/)
+  })
+  it('renders persistent live top safety rail and exposes live TradingModeContext when paper === false', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/health')
+        return Promise.resolve({ status: 'ok', version: '1.7.1' })
+      if (path === '/api/connection')
+        return Promise.resolve({
+          broker: 'ibkr',
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: false,
+          feed: 'ibkr',
+          message: 'IBKR 真实账户已连接',
+        })
+      if (path === '/api/auth/me')
+        return Promise.resolve({
+          id: 1,
+          username: 'charles',
+          role: 'admin',
+          is_active: true,
+          alpaca_configured: true,
+          created_at: '2026-07-15T00:00:00Z',
+          last_login_at: null,
+        })
+      return Promise.resolve({})
+    })
+
+    renderShell()
+
+    const rail = await screen.findByRole('region', { name: '实盘安全状态栏' })
+    expect(rail).toHaveTextContent(/LIVE 实盘环境/)
+    expect(rail).toHaveTextContent(/IBKR 真实账户已连接/)
+    expect(document.querySelector('.app-shell')).toHaveClass('app-shell-live')
+    expect(screen.getByTestId('trading-mode')).toHaveTextContent(
+      'live:ibkr:实盘',
+    )
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/connection'),
+    ).toHaveLength(1)
+  })
+
+  it('falls back to neutral unknown TradingModeContext when /api/connection fails and hides live rail', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/health')
+        return Promise.resolve({ status: 'ok', version: '1.7.1' })
+      if (path === '/api/connection')
+        return Promise.reject(new Error('network error'))
+      if (path === '/api/auth/me')
+        return Promise.resolve({
+          id: 1,
+          username: 'charles',
+          role: 'user',
+          is_active: true,
+          alpaca_configured: false,
+          created_at: '2026-07-15T00:00:00Z',
+          last_login_at: null,
+        })
+      return Promise.resolve({})
+    })
+
+    renderShell()
+
+    await screen.findByText('QuantPilot 服务在线')
+    expect(screen.getByTestId('trading-mode')).toHaveTextContent(
+      'unknown:none:当前账户',
+    )
+    expect(
+      screen.queryByRole('region', { name: '实盘安全状态栏' }),
+    ).not.toBeInTheDocument()
   })
 })

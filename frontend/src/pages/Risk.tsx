@@ -32,6 +32,11 @@ import {
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
 import ConfirmDialog from '../components/ConfirmDialog'
+import LiveAccountBanner from '../components/LiveAccountBanner'
+import {
+  resolveEffectiveTradingMode,
+  useTradingMode,
+} from '../components/shellContext'
 import { useToast } from '../components/toastContext'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 import { SnapshotNotice } from '../components/PortfolioPanels'
@@ -73,6 +78,7 @@ export default function Risk() {
   const engineInterval = useWsAwareRefetchInterval(5000, 60_000)
   const portfolioInterval = useWsAwareRefetchInterval(10_000, 60_000)
   const sweepInterval = useWsAwareRefetchInterval(30_000, 120_000)
+  const tradingMode = useTradingMode()
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
@@ -91,6 +97,11 @@ export default function Risk() {
     engine.data.paper != null
       ? engine.data
       : null
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    engine.data?.paper,
+    engine.data?.broker,
+  )
   const accountLabel = active
     ? `${active.broker?.toUpperCase()} ${active.paper ? '模拟账户' : '真实账户'}`
     : '账户环境待核实'
@@ -214,6 +225,10 @@ export default function Risk() {
         eyebrow="RISK SENTINEL"
         title="风险中心"
         description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎停止新开仓，只撤销策略尚未成交的入场单；已有持仓的止损止盈单和你的手工订单保持有效。"
+      />
+      <LiveAccountBanner
+        isLive={effectiveMode.isLive}
+        broker={effectiveMode.broker}
       />
       <SubTabs
         ariaLabel="风险中心分区"
@@ -402,9 +417,7 @@ export default function Risk() {
                   />
                   闲置资金自动收益管理
                 </h3>
-                <p>
-                  只用模拟盘可核实的现金与现金管理份额；启用后将按冷却期与最小买入阈值管理闲置资金。
-                </p>
+                <p>{effectiveMode.copy.riskCashSweepSubtitle}</p>
               </div>
               <Button
                 disabled={saveCash.isPending}

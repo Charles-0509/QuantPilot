@@ -10,6 +10,11 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Strategies from './Strategies'
 import { ToastProvider } from '../components/Toast'
+import {
+  TradingModeContext,
+  createTradingModeValue,
+  type TradingModeContextValue,
+} from '../components/shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({ api }))
@@ -53,7 +58,14 @@ const makeStrategy = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
-function renderPage() {
+function renderPage(
+  tradingMode: TradingModeContextValue = createTradingModeValue({
+    broker: 'alpaca',
+    configured: true,
+    connected: true,
+    paper: true,
+  }),
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -61,7 +73,9 @@ function renderPage() {
     <ToastProvider>
       <MemoryRouter>
         <QueryClientProvider client={client}>
-          <Strategies />
+          <TradingModeContext.Provider value={tradingMode}>
+            <Strategies />
+          </TradingModeContext.Provider>
         </QueryClientProvider>
       </MemoryRouter>
     </ToastProvider>,
@@ -160,5 +174,65 @@ describe('Strategies reliability and mutation guards', () => {
         '复制策略失败：配额已满',
       )
     })
+  })
+
+  it('shows LiveAccountBanner, live copy, and ConfirmDialog before enabling in live mode', async () => {
+    const strat = makeStrategy({ id: 'live-1', name: '趋势实盘策略' })
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/strategies') return Promise.resolve([strat])
+      if (path === '/api/strategies/live-1/enable' && init?.method === 'POST') {
+        return Promise.resolve({ ...strat, enabled: true })
+      }
+      return Promise.resolve({})
+    })
+
+    const liveMode = createTradingModeValue({
+      broker: 'ibkr',
+      configured: true,
+      connected: true,
+      paper: false,
+    })
+    renderPage(liveMode)
+
+    expect(await screen.findByText('趋势实盘策略')).toBeInTheDocument()
+    expect(
+      screen.getByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('自定义策略支持一键快速回测、编辑与实盘启停'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/模拟盘|模拟交易/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '启用实盘交易' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText('确认启用实盘策略')).toBeInTheDocument()
+    expect(api).not.toHaveBeenCalledWith(
+      '/api/strategies/live-1/enable',
+      expect.anything(),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '确认启用实盘交易' }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith(
+        '/api/strategies/live-1/enable',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    )
+  })
+
+  it('uses neutral account wording in empty state when connection mode is unknown', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/strategies') return Promise.resolve([])
+      return Promise.resolve({})
+    })
+
+    renderPage(createTradingModeValue(null))
+
+    expect(
+      await screen.findByText(
+        '复制内置模板或创建空白策略，完成回测后再启用当前账户交易。',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/模拟盘|模拟交易/)).not.toBeInTheDocument()
   })
 })

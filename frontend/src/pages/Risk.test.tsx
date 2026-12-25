@@ -561,4 +561,30 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
       screen.getByRole('button', { name: '保存现金管理设置' }),
     ).toBeDisabled()
   })
+  it('renders a calm BrokerSetupGate banner instead of a red danger callout when broker is unconfigured', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'paused',
+          broker: 'alpaca',
+          paper: true,
+        })
+      if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          as_of: '2026-12-24T00:00:00Z',
+          source: 'alpaca',
+          paper: true,
+          status: 'unavailable',
+          errors: ['券商未配置'],
+          checks: [],
+        })
+      return Promise.resolve([])
+    })
+
+    const { container } = renderRisk('/risk')
+    const link = await screen.findByRole('link', { name: '配置券商 →' })
+    expect(link).toHaveAttribute('href', '/settings#broker-credentials')
+    expect(container.querySelector('.danger-callout')).toBeNull()
+  })
 })

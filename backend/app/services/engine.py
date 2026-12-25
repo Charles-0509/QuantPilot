@@ -140,6 +140,16 @@ class ConnectionReconfigurationBlockedError(RuntimeError):
         super().__init__("仍有策略持仓、待对账信号或未结订单，暂不能更换券商、账户或连接配置")
 
 
+class BrokerNotConfiguredError(RuntimeError):
+    """Raised when an operation requires configured broker credentials."""
+
+    default_message = "请先在设置页完成当前券商的模拟/真实账户连接配置"
+
+    def __init__(self, user_message: str | None = None):
+        self.user_message = user_message or self.default_message
+        super().__init__(self.user_message)
+
+
 class ExecutionQuarantineError(RuntimeError):
     """Automatic trading remains paused until long-only invariants are restored."""
 
@@ -7571,7 +7581,7 @@ class TradingEngine:
 
     async def resume(self, reason: str = "用户开启") -> None:
         if not self.alpaca.configured:
-            raise RuntimeError("请先完成当前券商的模拟/真实账户连接配置")
+            raise BrokerNotConfiguredError()
         async with self._account_op_lock:
             start_epoch = self._control_epoch
 

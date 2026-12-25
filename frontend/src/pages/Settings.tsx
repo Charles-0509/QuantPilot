@@ -39,6 +39,7 @@ import {
 } from '../status'
 import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
 import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
+import BrokerSetupGate from '../components/BrokerSetupGate'
 import AiSettingsPanel from '../components/AiSettingsPanel'
 import { useMarketDataInfo } from '../components/marketDataHooks'
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
@@ -445,11 +446,20 @@ export default function SettingsPage() {
                   value={`${errorCategoryLabel(item.category)} · ${formatTime(item.at)}`}
                 />
               ))}
-              <Callout variant={statusCalloutVariant}>
-                {connection.error
-                  ? '无法读取券商连接状态，请稍后重试。'
-                  : status?.message || connectionView.label}
-              </Callout>
+              {!connection.error && connectionView.state === 'unconfigured' ? (
+                <BrokerSetupGate
+                  variant="banner"
+                  description="尚未配置券商连接凭据，请切换到「券商与行情」标签页完成配置。"
+                  actionLabel="前往配置券商 →"
+                  onAction={() => setActiveTab('broker')}
+                />
+              ) : (
+                <Callout variant={statusCalloutVariant}>
+                  {connection.error
+                    ? '无法读取券商连接状态，请稍后重试。'
+                    : status?.message || connectionView.label}
+                </Callout>
+              )}
             </div>
           </Card>
           <Card>

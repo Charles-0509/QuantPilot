@@ -21,13 +21,16 @@ import {
 } from '../labels'
 import { enginePresentation } from '../status'
 import type {
+  ConnectionStatus,
   EngineStatus,
   EvaluationHealth,
   PortfolioOrder,
   PortfolioSnapshot,
   Strategy,
 } from '../types'
+import BrokerSetupGate from '../components/BrokerSetupGate'
 import { OrdersTable, SnapshotNotice } from '../components/PortfolioPanels'
+import { isUnconfiguredSnapshot } from '../components/portfolioHelpers'
 import {
   CancelOrderDialog,
   CancelStrategyEntriesDialog,
@@ -59,6 +62,12 @@ export default function Trading() {
   const signalsInterval = useWsAwareRefetchInterval(8000, false)
   const portfolioInterval = useWsAwareRefetchInterval(8000, 60_000)
   const tradingMode = useTradingMode()
+  const connection = useQuery({
+    queryKey: ['connection'],
+    queryFn: () => api<ConnectionStatus>('/api/connection'),
+    retry: false,
+    refetchInterval: 15000,
+  })
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
@@ -194,6 +203,9 @@ export default function Trading() {
     )
   }
   const running = engine.data?.status === 'running'
+  const brokerUnconfigured =
+    connection.data?.configured === false ||
+    connection.data?.state === 'unconfigured'
   const engineView = enginePresentation(engine.data)
   const activeIncidents = engine.data?.active_incidents || []
   const enabled =
@@ -226,6 +238,16 @@ export default function Trading() {
         isLive={effectiveMode.isLive}
         broker={effectiveMode.broker}
       />
+      {brokerUnconfigured && (
+        <BrokerSetupGate
+          variant="card"
+          badge="需要券商连接"
+          title="连接券商模拟账户，解锁自动交易与实时快照"
+          description="完成 Alpaca Paper 或 IBKR 模拟连接后，即可启动策略引擎并查看实时持仓与开放订单。"
+          actionLabel="配置券商连接 →"
+          secondaryAction={{ label: '先浏览策略库', to: '/strategies' }}
+        />
+      )}
       <Card className="engine-hero">
         <div className="engine-visual">
           <div className="reactor">
@@ -246,7 +268,17 @@ export default function Trading() {
         </div>
         <div className="engine-actions">
           <Button
-            disabled={running || action.isPending || activeIncidents.length > 0}
+            disabled={
+              running ||
+              action.isPending ||
+              activeIncidents.length > 0 ||
+              brokerUnconfigured
+            }
+            title={
+              brokerUnconfigured
+                ? '请先在设置页配置券商连接后再启动引擎'
+                : undefined
+            }
             onClick={() => {
               if (effectiveMode.isLive) {
                 setResumeError('')
@@ -461,9 +493,12 @@ export default function Trading() {
           ) : (
             <>
               <div style={{ padding: '0 16px' }}>
-                <SnapshotNotice snapshot={portfolio.data} />
+                <SnapshotNotice
+                  snapshot={portfolio.data}
+                  unconfiguredMessage="尚未配置券商连接，无法读取开放订单"
+                />
               </div>
-              <OrdersTable
+{!isUnconfiguredSnapshot(portfolio.data) && (              <OrdersTable
                 snapshot={portfolio.data}
                 onCancelOrder={(order) => setCancelOrderTarget(order)}
                 actionsDisabled={
@@ -471,6 +506,7 @@ export default function Trading() {
                   !engine.data?.control_context
                 }
               />
+)}
             </>
           )}
         </Card>

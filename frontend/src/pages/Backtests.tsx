@@ -21,8 +21,10 @@ import type {
   BacktestDecision,
   BacktestRun,
   BacktestSummary,
+  ConnectionStatus,
   Strategy,
 } from '../types'
+import BrokerSetupGate from '../components/BrokerSetupGate'
 import EquityChart from '../components/EquityChart'
 import BacktestPriceChart from '../components/BacktestPriceChart'
 import {
@@ -109,6 +111,15 @@ export default function Backtests() {
   const tradingMode = useTradingMode()
   const [enableConfirmOpen, setEnableConfirmOpen] = useState(false)
   const [enableConfirmError, setEnableConfirmError] = useState('')
+  const connection = useQuery({
+    queryKey: ['connection'],
+    queryFn: () => api<ConnectionStatus>('/api/connection'),
+    retry: false,
+    refetchInterval: 15000,
+  })
+  const brokerUnconfigured =
+    connection.data?.configured === false ||
+    connection.data?.state === 'unconfigured'
   const strategies = useQuery({
     queryKey: ['strategies'],
     queryFn: () => api<Strategy[]>('/api/strategies'),
@@ -425,7 +436,7 @@ export default function Backtests() {
       setAdvancedOpen(true)
       return
     }
-    if (!selectedStrategy || symbolError || !start || !end || start >= end)
+    if (brokerUnconfigured || !selectedStrategy || symbolError || !start || !end || start >= end)
       return
     run.mutate()
   }
@@ -443,6 +454,17 @@ export default function Backtests() {
           </>
         }
       />
+
+      {brokerUnconfigured && (
+        <BrokerSetupGate
+          variant="card"
+          badge="需要券商连接"
+          title="连接券商模拟账户，解锁历史行情与回测计算"
+          description="当前可自由浏览策略模板与配置参数；完成 Alpaca Paper 或 IBKR 模拟连接后，即可拉取历史 K 线并运行回测。"
+          actionLabel="配置券商连接 →"
+          secondaryAction={{ label: '先浏览策略库', to: '/strategies' }}
+        />
+      )}
 
       <SubTabs
         idPrefix="backtests-tabs"
@@ -536,6 +558,7 @@ export default function Backtests() {
                 <div className="backtest-submit">
                   <Button
                     disabled={
+                      brokerUnconfigured ||
                       !selectedStrategy ||
                       Boolean(symbolError) ||
                       !start ||
@@ -543,6 +566,11 @@ export default function Backtests() {
                       start >= end ||
                       (hasAdvancedErrors && advancedOpen) ||
                       run.isPending
+                    }
+                    title={
+                      brokerUnconfigured
+                        ? '请先在设置页配置券商连接后再运行回测'
+                        : undefined
                     }
                     onClick={submit}
                   >
@@ -555,6 +583,11 @@ export default function Backtests() {
                   </Button>
                 </div>
               </div>
+              {brokerUnconfigured && (
+                <p className="field-hint" style={{ marginTop: 8 }}>
+                  请先完成券商连接配置以获取历史行情并启用「运行回测」。
+                </p>
+              )}
 
               <div className="backtest-toolbar">
                 <div className="symbol-presets" aria-label="常用回测标的">

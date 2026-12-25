@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Check, Info, Sparkles, X } from 'lucide-react'
-import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { AiSettings, RuleDefinition, StrategyDraft } from '../types'
+import BrokerSetupGate from './BrokerSetupGate'
 import { Badge, Button, Callout, Card, ErrorPanel } from './UI'
 import {
   computeStrategyDraftDiff,
@@ -156,10 +156,12 @@ export default function StrategyAssistant({
           <Badge tone="info">AI DRAFT</Badge>
         </div>
         {settings.data && !settings.data.configured ? (
-          <Callout variant="warning">
-            尚未配置大模型服务。请到 <Link to="/settings">设置页</Link>{' '}
-            选择接口类型（OpenAI 兼容或 Anthropic），填写地址、模型和 API Key。
-          </Callout>
+          <BrokerSetupGate
+            variant="banner"
+            target="ai"
+            description="尚未配置大模型服务。配置接口类型（OpenAI 兼容或 Anthropic）、地址、模型和 API Key 后即可生成策略草稿。"
+            actionLabel="前往配置 AI 服务 →"
+          />
         ) : (
           <>
             <textarea

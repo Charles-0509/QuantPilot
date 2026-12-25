@@ -460,4 +460,17 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: '放弃更改' }))
     expect(await screen.findByText('策略库目标页')).toBeInTheDocument()
   })
+  it('shows a broker tab-switch button in Diagnostics when broker is unconfigured', async () => {
+    renderPage('/settings?tab=diagnostics')
+
+    const switchButton = await screen.findByRole('button', {
+      name: '前往配置券商 →',
+    })
+    fireEvent.click(switchButton)
+
+    expect(await screen.findByLabelText('API Key ID')).toBeInTheDocument()
+    expect(screen.getByTestId('location-search').textContent).toBe(
+      '?tab=broker',
+    )
+  })
 })

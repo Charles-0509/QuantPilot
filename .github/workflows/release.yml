@@ -96,6 +96,13 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check backend scripts
 
+      - name: Python dependency audit
+        run: |
+          req_file="$(mktemp)"
+          trap 'rm -f "$req_file"' EXIT
+          uv export --frozen --no-hashes --no-emit-project > "$req_file"
+          uvx pip-audit --no-deps -r "$req_file"
+
       - name: Backend tests
         env:
           PYTHONPATH: backend
@@ -110,6 +117,14 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      - name: Frontend dependency audit (production)
+        working-directory: frontend
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Frontend dependency audit (critical)
+        working-directory: frontend
+        run: npm audit --audit-level=critical
 
       - name: Frontend lint, format, and typecheck
         working-directory: frontend

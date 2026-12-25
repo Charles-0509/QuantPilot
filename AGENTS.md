@@ -14,6 +14,9 @@ Canonical local verification commands for contributors and coding agents working
 uv sync --frozen
 uv run ruff check backend scripts
 uv run ruff format --check backend scripts
+uv export --frozen --no-hashes --no-emit-project > /tmp/requirements-audit.txt
+uvx pip-audit --no-deps -r /tmp/requirements-audit.txt
+rm -f /tmp/requirements-audit.txt
 PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
 ```
 
@@ -24,6 +27,8 @@ When changing dependencies in `pyproject.toml`, refresh the lockfile (`uv lock`)
 ```bash
 cd frontend
 npm ci
+npm audit --omit=dev --audit-level=high
+npm audit --audit-level=critical
 npm run lint
 npm run format:check
 npm run typecheck

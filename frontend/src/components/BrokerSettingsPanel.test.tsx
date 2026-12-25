@@ -195,4 +195,12 @@ describe('IBKR real-account consent', () => {
       api.mock.calls.filter(([p]) => p.endsWith('/live-challenge')),
     ).toHaveLength(2)
   })
+
+  it('wraps the primary broker save button in .settings-actions', async () => {
+    renderPanel()
+    const saveButton = await screen.findByRole('button', {
+      name: '保存券商与账户',
+    })
+    expect(saveButton.closest('.settings-actions')).not.toBeNull()
+  })
 })

@@ -125,6 +125,12 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
       })
       expect(toggle).toHaveAttribute('aria-checked', 'true')
 
+      const cashHeading = screen.getByRole('heading', {
+        name: '闲置资金自动收益管理',
+      })
+      expect(cashHeading).toHaveClass('section-heading-inline')
+      expect(cashHeading.querySelector('svg')).not.toBeNull()
+
       const statusLabel = await screen.findByText(
         `当前执行状态：${expectedLabel}`,
       )

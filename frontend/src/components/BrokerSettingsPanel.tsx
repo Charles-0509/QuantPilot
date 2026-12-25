@@ -294,15 +294,17 @@ export default function BrokerSettingsPanel() {
               {notice}
             </Callout>
           )}
-          <Button
-            disabled={
-              save.isPending || requestLive.isPending || Boolean(config.error)
-            }
-            onClick={submit}
-          >
-            <ShieldCheck size={15} />
-            {save.isPending ? '正在验证连接...' : '保存券商与账户'}
-          </Button>
+          <div className="settings-actions">
+            <Button
+              disabled={
+                save.isPending || requestLive.isPending || Boolean(config.error)
+              }
+              onClick={submit}
+            >
+              <ShieldCheck size={15} />
+              {save.isPending ? '正在验证连接...' : '保存券商与账户'}
+            </Button>
+          </div>
         </div>
         <Modal
           open={modalOpen}

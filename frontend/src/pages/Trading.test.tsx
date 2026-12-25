@@ -66,6 +66,9 @@ describe('Trading operational status', () => {
     expect(screen.queryByText('运行中')).not.toBeInTheDocument()
     expect(await screen.findByText('暂时无法确认开放订单')).toBeInTheDocument()
     expect(screen.queryByText('没有开放订单')).not.toBeInTheDocument()
+
+    const reconcileHint = screen.getByText(/最近成功对账/)
+    expect(reconcileHint.closest('.engine-hero .engine-copy')).not.toBeNull()
   })
 
   it('shows the actual partial fill instead of only submitted status', async () => {

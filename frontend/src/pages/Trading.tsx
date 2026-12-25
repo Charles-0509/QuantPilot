@@ -195,6 +195,11 @@ export default function Trading() {
               {engineReason} · 最后心跳{' '}
               {formatTime(engine.data?.last_heartbeat)}
             </p>
+            <p className="field-hint">
+              最近成功对账 {formatTime(engine.data?.last_reconciled_at)}
+              {engine.data?.reconciliation_error &&
+                ` · 最新对账失败 ${engine.data.reconciliation_error}`}
+            </p>
           </div>
         </div>
         <div className="engine-actions">
@@ -235,11 +240,6 @@ export default function Trading() {
           </Button>
         </div>
       </Card>
-      <p className="field-hint">
-        最近成功对账 {formatTime(engine.data?.last_reconciled_at)}
-        {engine.data?.reconciliation_error &&
-          ` · 最新对账失败 ${engine.data.reconciliation_error}`}
-      </p>
       {!!engine.data?.blocked_symbols?.length && (
         <div className="warning-callout">
           暂缓新增风险 · {engine.data.blocked_symbols.join('、')}

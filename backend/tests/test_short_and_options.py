@@ -700,6 +700,299 @@ def test_option_backtest_requires_data_from_2024():
         )
 
 
+def test_option_backtest_stop_before_take_profit_and_gap_fills():
+    closes = [100.0] * 31 + [101.0, 102.0, 103.0]
+    underlying = daily_frame(closes, start="2025-03-03")
+    signal_day = underlying.index[30]
+    expiry = (signal_day.tz_convert("America/New_York") + pd.Timedelta(days=31)).date()
+    symbol = option_symbol("SPY", expiry, "call", 100)
+    chain = [
+        {
+            "symbol": symbol,
+            "type": "call",
+            "style": "american",
+            "tradable": True,
+            "expiration_date": expiry.isoformat(),
+            "strike_price": "100",
+        }
+    ]
+
+    class History(ReplayOptionHistory):
+        def contracts(self, *args):
+            return chain
+
+    defn = RuleDefinition.model_validate(
+        option_definition(
+            timeframe="1Day",
+            entry=condition(">", 0),
+            option={
+                **OPTION_CONFIG,
+                "min_dte": 20,
+                "max_dte": 40,
+                "stop_loss_pct": 50,
+                "take_profit_pct": 100,
+            },
+            risk={"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 5},
+        )
+    )
+
+    # Bar 2 (after entry at 2.0 on bar 1) hits BOTH stop (low 0.8 <= 1.0) and take (high 4.5 >= 4.0)
+    # with open 0.9 < stop_level 1.0: conservative order picks stop at min(open=0.9, stop=1.0) = 0.9.
+    both_bars = pd.DataFrame(
+        {
+            "open": [2.0, 2.0, 0.9, 2.0],
+            "high": [2.1, 2.1, 4.5, 2.1],
+            "low": [1.9, 1.9, 0.8, 1.9],
+            "close": [2.0, 2.0, 2.0, 2.0],
+            "volume": 100.0,
+        },
+        index=underlying.index[30:34],
+    )
+    res_stop = run_option_backtest(
+        defn,
+        {"SPY": underlying},
+        History({}, {symbol: both_bars}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    assert len(res_stop.trades) == 1
+    assert res_stop.trades[0]["reason"] == "权利金止损"
+    assert res_stop.trades[0]["exit_price"] == pytest.approx(0.9)
+
+    # Gap-up above take_level (open 4.3 > 4.0) fills at max(open=4.3, take=4.0) = 4.3.
+    gap_take_bars = pd.DataFrame(
+        {
+            "open": [2.0, 2.0, 4.3, 4.3],
+            "high": [2.1, 2.1, 4.5, 4.5],
+            "low": [1.9, 1.9, 4.1, 4.1],
+            "close": [2.0, 2.0, 4.3, 4.3],
+            "volume": 100.0,
+        },
+        index=underlying.index[30:34],
+    )
+    res_take = run_option_backtest(
+        defn,
+        {"SPY": underlying},
+        History({}, {symbol: gap_take_bars}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    assert len(res_take.trades) == 1
+    assert res_take.trades[0]["reason"] == "权利金止盈"
+    assert res_take.trades[0]["exit_price"] == pytest.approx(4.3)
+
+
+def test_option_backtest_pre_expiry_close_and_put_expiration_settlement():
+    # 31 warmup bars + 16 trading days (~22 calendar days)
+    closes = [100.0] * 31 + [95.0] * 16
+    underlying = daily_frame(closes, start="2025-03-03")
+    signal_day = underlying.index[30]
+    expiry = (signal_day.tz_convert("America/New_York") + pd.Timedelta(days=15)).date()
+    symbol = option_symbol("SPY", expiry, "put", 100)
+    chain = [
+        {
+            "symbol": symbol,
+            "type": "put",
+            "style": "american",
+            "tradable": True,
+            "expiration_date": expiry.isoformat(),
+            "strike_price": "100",
+        }
+    ]
+    option_bars = pd.DataFrame(
+        {
+            "open": 2.5,
+            "high": 2.6,
+            "low": 2.4,
+            "close": 2.5,
+            "volume": 100.0,
+        },
+        index=underlying.index[29:],
+    )
+
+    class History(ReplayOptionHistory):
+        def contracts(self, *args):
+            return chain
+
+    pre_expiry_def = RuleDefinition.model_validate(
+        option_definition(
+            timeframe="1Day",
+            entry=condition(">", 0),
+            option={
+                **OPTION_CONFIG,
+                "right": "put",
+                "min_dte": 14,
+                "max_dte": 20,
+                "close_dte": 2,
+                "stop_loss_pct": None,
+                "take_profit_pct": None,
+            },
+            risk={"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 20},
+        )
+    )
+    pre_res = run_option_backtest(
+        pre_expiry_def,
+        {"SPY": underlying},
+        History({}, {symbol: option_bars}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    assert len(pre_res.trades) == 1
+    assert pre_res.trades[0]["reason"] == "临近到期平仓"
+    assert pre_res.trades[0]["exit_price"] == pytest.approx(2.5)
+
+    # With close_dte=0 and no option bar on expiry day, contract settles at put intrinsic (100 - 95 = 5).
+    settle_def = RuleDefinition.model_validate(
+        option_definition(
+            timeframe="1Day",
+            entry=condition(">", 0),
+            option={
+                **OPTION_CONFIG,
+                "right": "put",
+                "min_dte": 14,
+                "max_dte": 20,
+                "close_dte": 0,
+                "stop_loss_pct": None,
+                "take_profit_pct": None,
+            },
+            risk={"max_symbol_pct": 10, "max_positions": 8, "cooldown_bars": 20},
+        )
+    )
+    early_option_bars = option_bars.iloc[:5]
+    settle_res = run_option_backtest(
+        settle_def,
+        {"SPY": underlying},
+        History({}, {symbol: early_option_bars}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    assert len(settle_res.trades) == 1
+    assert settle_res.trades[0]["reason"] == "到期按内在价值结算"
+    assert settle_res.trades[0]["exit_price"] == pytest.approx(5.0)
+
+
+def test_option_backtest_multisymbol_missing_bars_units_and_naive_timestamps():
+    closes = [100.0] * 31 + [101.0, 103.0, 106.0, 108.0, 109.0]
+    spy = daily_frame(closes, start="2025-03-03")
+    # QQQ misses two bars inside the active window (get_indexer == -1 on those timeline steps).
+    qqq = daily_frame(closes, start="2025-03-03").drop(index=[spy.index[32], spy.index[34]])
+    signal_day = spy.index[30]
+    expiry = (signal_day.tz_convert("America/New_York") + pd.Timedelta(days=31)).date()
+    spy_occ = option_symbol("SPY", expiry, "call", 100)
+    qqq_occ = option_symbol("QQQ", expiry, "call", 100)
+    empty_occ = option_symbol("SPY", expiry, "call", 105)
+    premiums = [1.9, 1.9, 2.0, 2.4, 3.5, 3.9, 5.0]
+    opt_ns = pd.DataFrame(
+        {
+            "open": premiums,
+            "high": [p * 1.05 for p in premiums],
+            "low": [p * 0.95 for p in premiums],
+            "close": premiums,
+            "volume": 100.0,
+        },
+        index=spy.index[29:36],
+    )
+    # Same option bars indexed with datetime64[s, UTC] to exercise searchsorted unit differences.
+    opt_sec = opt_ns.copy()
+    opt_sec.index = opt_sec.index.as_unit("s")
+
+    chains = {
+        "SPY": [
+            {
+                "symbol": empty_occ,
+                "type": "call",
+                "style": "american",
+                "tradable": True,
+                "expiration_date": expiry.isoformat(),
+                "strike_price": "105",
+            },
+            {
+                "symbol": spy_occ,
+                "type": "call",
+                "style": "american",
+                "tradable": True,
+                "expiration_date": expiry.isoformat(),
+                "strike_price": "100",
+            },
+        ],
+        "QQQ": [
+            {
+                "symbol": qqq_occ,
+                "type": "call",
+                "style": "american",
+                "tradable": True,
+                "expiration_date": expiry.isoformat(),
+                "strike_price": "100",
+            }
+        ],
+    }
+
+    class MultiHistory(ReplayOptionHistory):
+        def contracts(self, underlying, *args):
+            return chains[underlying]
+
+    defn = RuleDefinition.model_validate(
+        option_definition(
+            symbols=["SPY", "QQQ"],
+            timeframe="1Day",
+            entry=condition(">", 0),
+            option={**OPTION_CONFIG, "min_dte": 20, "max_dte": 40},
+            risk={"max_symbol_pct": 10, "max_positions": 1, "cooldown_bars": 1},
+        )
+    )
+
+    res_ns = run_option_backtest(
+        defn,
+        {"SPY": spy, "QQQ": qqq},
+        MultiHistory({}, {empty_occ: pd.DataFrame(), spy_occ: opt_ns, qqq_occ: opt_ns}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    res_sec = run_option_backtest(
+        defn,
+        {"SPY": spy, "QQQ": qqq},
+        MultiHistory({}, {empty_occ: pd.DataFrame(), spy_occ: opt_sec, qqq_occ: opt_sec}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    assert res_ns.trades == res_sec.trades
+    assert res_ns.equity_curve == res_sec.equity_curve
+    assert res_ns.metrics == res_sec.metrics
+    assert res_ns.metrics["skipped_option_entries"]["已达到持仓数量上限"] > 0
+
+    # Naive timestamps (localized to ET wall-clock with tz stripped) work cleanly without TypeError.
+    spy_naive = spy.copy()
+    spy_naive.index = spy_naive.index.tz_convert("America/New_York").tz_localize(None)
+    opt_naive = opt_ns.copy()
+    opt_naive.index = opt_naive.index.tz_convert("America/New_York").tz_localize(None)
+    single_def = RuleDefinition.model_validate(
+        option_definition(
+            symbols=["SPY"],
+            timeframe="1Day",
+            entry=condition(">", 0),
+            option={**OPTION_CONFIG, "min_dte": 20, "max_dte": 40},
+        )
+    )
+    res_utc = run_option_backtest(
+        single_def,
+        {"SPY": spy},
+        MultiHistory({}, {empty_occ: pd.DataFrame(), spy_occ: opt_ns}),
+        slippage_bps=0,
+        start=signal_day,
+    )
+    res_naive = run_option_backtest(
+        single_def,
+        {"SPY": spy_naive},
+        MultiHistory({}, {empty_occ: pd.DataFrame(), spy_occ: opt_naive}),
+        slippage_bps=0,
+        start=spy_naive.index[30],
+    )
+    assert len(res_naive.trades) == len(res_utc.trades)
+    assert res_naive.trades[0]["reason"] == "权利金止盈"
+    assert res_naive.trades[0]["exit_price"] == pytest.approx(4.0)
+    assert res_naive.metrics == res_utc.metrics
+
+
 # ----- performance ------------------------------------------------------------
 def test_performance_attributes_short_and_option_pnl(env):
     _engine, _broker, sessions = env

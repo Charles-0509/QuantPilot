@@ -33,7 +33,7 @@ jobs:
       - name: Ruff format check
         run: uv run ruff format --check backend scripts
       - name: Tests
-        run: uv run python -m pytest backend/tests -q -p no:cacheprovider
+        run: uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 
   frontend:
     runs-on: ubuntu-latest

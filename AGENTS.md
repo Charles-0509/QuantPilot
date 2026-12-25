@@ -14,7 +14,7 @@ Canonical local verification commands for contributors and coding agents working
 uv sync --frozen
 uv run ruff check backend scripts
 uv run ruff format --check backend scripts
-PYTHONPATH=backend uv run python -m pytest backend/tests -q -p no:cacheprovider
+PYTHONPATH=backend uv run python -m pytest backend/tests -n auto --dist worksteal -q -p no:cacheprovider
 ```
 
 When changing dependencies in `pyproject.toml`, refresh the lockfile (`uv lock`) and commit both files together.

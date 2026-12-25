@@ -357,13 +357,25 @@ def test_ibkr_close_position_rejects_short_position(monkeypatch, tmp_path):
         positions=[
             {"contractDesc": "AAPL", "position": -15, "avgCost": 180.0, "mktPrice": 190.0},
         ],
-        orders=[],
+        orders=[
+            {
+                "orderId": 101,
+                "acct": "DU123",
+                "ticker": "AAPL",
+                "side": "BUY",
+                "orderType": "STP",
+                "totalSize": 15,
+                "filledQuantity": 0,
+                "status": "Submitted",
+            }
+        ],
     )
 
     with pytest.raises(IBKRError, match="当前接入仅支持多头平仓，账户存在空头，请在IBKR处理"):
         service.close_position("AAPL")
 
     assert state["submitted"] == []
+    assert state["deleted"] == []
 
 
 def test_ibkr_close_position_rejects_unconfirmed_cancel(monkeypatch, tmp_path):

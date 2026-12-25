@@ -421,7 +421,9 @@ describe('Shell connection status', () => {
     })
     expect(drawerCloseBtn).toHaveFocus()
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })
-    expect(drawerLinks[drawerLinks.length - 1]).toHaveFocus()
+    expect(
+      within(drawer).getByRole('button', { name: /重新连接/ }),
+    ).toHaveFocus()
     fireEvent.keyDown(window, { key: 'Tab' })
     expect(drawerCloseBtn).toHaveFocus()
 

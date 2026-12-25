@@ -201,8 +201,10 @@ def _sqlite_indexes(db_path: Path) -> dict[str, dict[str, str]]:
 
 
 def test_0017_composite_indexes_upgrade_downgrade_and_init_db_parity(tmp_path: Path) -> None:
-    from app import models  # noqa: F401
+    from app import models
     from app.database import Base
+
+    assert models.OrderRecord.__table__.metadata is Base.metadata
 
     expected_new_indexes = {
         "event_logs": {"ix_event_logs_user_created"},
@@ -295,8 +297,10 @@ def test_0017_composite_indexes_upgrade_downgrade_and_init_db_parity(tmp_path: P
 
 
 def test_0018_trailing_stop_indexes_upgrade_downgrade_and_init_db_parity(tmp_path: Path) -> None:
-    from app import models  # noqa: F401
+    from app import models
     from app.database import Base
+
+    assert models.OrderRecord.__table__.metadata is Base.metadata
 
     expected_new_indexes = {
         "orders": {"ix_orders_user_signal_type"},

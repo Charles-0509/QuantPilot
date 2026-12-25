@@ -198,6 +198,7 @@ class TradingEngine:
         self._control_lock = asyncio.Lock()
         self._control_epoch = 0
         self._submission_freeze_lock = asyncio.Lock()
+        self._broker_post_lock = asyncio.Lock()
         # Backward-compatible alias for the submission freeze gate.
         self._order_submission_lock = self._submission_freeze_lock
         self._account_op_lock = asyncio.Lock()
@@ -3015,7 +3016,8 @@ class TradingEngine:
                     status=auxiliary.REVIEW if _review else auxiliary.UNCONFIRMED,
                 )
 
-            async with self._submission_freeze_lock:
+            order: dict[str, Any] | None
+            async with self._submission_freeze_lock, self._broker_post_lock:
                 async with self._control_lock:
                     state_ok = (
                         self._control_epoch == start_epoch
@@ -5150,7 +5152,7 @@ class TradingEngine:
         try:
             start_epoch = self._control_epoch
             expected_account = order_state.account_scope(self.alpaca)
-            async with self._submission_freeze_lock:
+            async with self._submission_freeze_lock, self._broker_post_lock:
                 async with self._control_lock:
                     current_running = (
                         self._control_epoch == start_epoch
@@ -5442,6 +5444,7 @@ class TradingEngine:
         )
         if isinstance(definition, tuple):
             return definition
+        assert account is not None and positions is not None
         freshness, err = await self._revalidate_entry_bar_freshness(
             signal,
             definition,
@@ -5755,6 +5758,7 @@ class TradingEngine:
         )
         if isinstance(definition, tuple):
             return definition
+        assert account is not None and positions is not None
         unsupported = self._supports(definition)
         if unsupported:
             return "reject", unsupported, False, {}
@@ -6358,23 +6362,6 @@ class TradingEngine:
         self._remove_pending_reservation(open_orders, signal.id)
         return True
 
-    async def _mark_ibkr_pending_reconciliation(self, signal_id: str) -> None:
-        if getattr(self.alpaca, "broker_name", "alpaca") != "ibkr":
-            return
-        # IBKR's recent-order list cannot establish a permanent
-        # 404 by cOID. Persist the attempt before a possible POST;
-        # after a crash, absence remains unknown and is never replayed.
-        await asyncio.to_thread(
-            self._update_signal_state,
-            signal_id,
-            "pending_reconciliation",
-            extra={
-                "broker": "ibkr",
-                "broker_account_id": getattr(self.alpaca, "account_id", ""),
-                "ibkr_submission_started_at": datetime.now(UTC).isoformat(),
-            },
-        )
-
     async def _submit_entry_order(
         self,
         signal: Signal,
@@ -6709,7 +6696,7 @@ class TradingEngine:
                         )
                     return True
 
-            async with self._submission_freeze_lock:
+            async with self._submission_freeze_lock, self._broker_post_lock:
                 async with self._control_lock:
                     refreshed_gate = await _validate_gate_locked()
                 if refreshed_gate is None:
@@ -7473,7 +7460,8 @@ class TradingEngine:
             async with self._control_lock:
                 await _run_db(_pause_for_reconfig)
                 self._bump_control_epoch()
-            yield
+            async with self._broker_post_lock:
+                yield
             async with self._control_lock:
                 self._bump_control_epoch()
             completed = True
@@ -8172,9 +8160,13 @@ class TradingEngine:
     async def _halt_locked(self, reason: str, kind: str) -> int | None:
         return await self.halt_new_risk(reason, kind=kind)
 
-    async def cancel_strategy_entries(self, strategy_id: str, reason: str) -> int | None:
+    async def cancel_strategy_entries(
+        self, strategy_id: str, reason: str, *, expected: str | None = None
+    ) -> int | None:
         """Cancel one strategy's unfilled entries; its protections stay active."""
-        details = await self._scoped_cancel("strategy", strategy_id)
+        async with self._account_op_lock, self._broker_post_lock:
+            self._check_control_context(expected)
+            details = await self._scoped_cancel("strategy", strategy_id)
         return await asyncio.to_thread(
             self._save_risk_action,
             "strategy_entries",
@@ -8197,7 +8189,8 @@ class TradingEngine:
             async with self._control_lock:
                 self._check_control_context(expected)
                 self._bump_control_epoch()
-            details = await self._scoped_cancel("account")
+            async with self._broker_post_lock:
+                details = await self._scoped_cancel("account")
             action_id = await asyncio.to_thread(
                 self._save_risk_action, "account_cancel", "account", reason, details
             )
@@ -8218,7 +8211,7 @@ class TradingEngine:
     ) -> dict[str, Any]:
         """Cancel one specific open order without touching any other orders."""
         target_id = order_id.strip()
-        async with self._order_submission_lock:
+        async with self._account_op_lock, self._submission_freeze_lock:
             self._check_control_context(expected)
             details = await self._scoped_cancel("account", only_ids={target_id})
             action_id = await asyncio.to_thread(
@@ -8245,9 +8238,18 @@ class TradingEngine:
     ) -> dict[str, Any]:
         """Close one open position and cancel open orders for that symbol only."""
         target_symbol = symbol.strip().upper()
-        async with self._order_submission_lock:
+        async with self._account_op_lock, self._submission_freeze_lock:
             self._check_control_context(expected)
-            outcome = await asyncio.to_thread(self.alpaca.close_position, target_symbol)
+            try:
+                outcome = await asyncio.to_thread(self.alpaca.close_position, target_symbol)
+            except Exception as exc:
+                await self.log(
+                    "error",
+                    "risk",
+                    f"{target_symbol} 平仓请求异常，请核实持仓与保护单后再操作",
+                    {"symbol": target_symbol, "error_type": type(exc).__name__},
+                )
+                raise
             action_id = await asyncio.to_thread(
                 self._save_risk_action,
                 "single_position_close",
@@ -8334,7 +8336,11 @@ class TradingEngine:
                 if kind == "single_position_close":
                     continue
                 details = await self._scoped_cancel(
-                    "account" if scope=="order" else scope if scope in {"strategy", "account"} else "entries",
+                    "account"
+                    if scope == "order"
+                    else scope
+                    if scope in {"strategy", "account"}
+                    else "entries",
                     strategy_id,
                     only_ids=targets,
                 )
@@ -8391,7 +8397,9 @@ class TradingEngine:
                 self._check_control_context(expected)
                 action_id = await _run_db(_pause_and_reserve_emergency)
                 self._bump_control_epoch()
-            result = await asyncio.to_thread(self.alpaca.close_all_positions)
+            # Drain any POST which passed its final gate before the pause.
+            async with self._broker_post_lock:
+                result = await asyncio.to_thread(self.alpaca.close_all_positions)
             requests = []
             for item in result or []:
                 body = item.get("body", item) if isinstance(item, dict) else None
@@ -8951,7 +8959,7 @@ class TradingEngine:
                 )
                 return decision, client_key, reserved
 
-            async with self._submission_freeze_lock:
+            async with self._submission_freeze_lock, self._broker_post_lock:
                 async with self._control_lock:
                     if (
                         self._control_epoch != start_epoch

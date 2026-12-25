@@ -243,7 +243,14 @@ def run_stock_backtest(
     )
     minute_frames = dict(minute_frames or {})
     if (fetch_minutes_batch is not None or fetch_minutes is not None) and not minute_frames:
-        probe = run_backtest(definition, frames, intrabar="conservative", prepared_window=window, prepared_signals=signals, **kwargs)
+        probe = run_backtest(
+            definition,
+            frames,
+            intrabar="conservative",
+            prepared_window=window,
+            prepared_signals=signals,
+            **kwargs,
+        )
         windows = _dedupe_intrabar_windows(probe.intrabar_windows, MAX_INTRABAR_RESOLUTIONS)
         collected: dict[str, list[pd.DataFrame]] = {}
         if fetch_minutes_batch is not None and windows:

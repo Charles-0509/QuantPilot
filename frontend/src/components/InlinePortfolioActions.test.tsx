@@ -122,7 +122,7 @@ describe('Inline order cancel, position close, and strategy cancel-entries', () 
     const onCancel = vi.fn()
     const onClose = vi.fn()
     render(
-      <>
+      <MemoryRouter>
         <PositionsTable
           snapshot={okSnapshot}
           onClosePosition={onClose}
@@ -133,7 +133,7 @@ describe('Inline order cancel, position close, and strategy cancel-entries', () 
           onCancelOrder={onCancel}
           actionsDisabled
         />
-      </>,
+      </MemoryRouter>,
     )
 
     const closeBtn = screen.getByRole('button', { name: '平仓 NVDA' })
@@ -150,10 +150,10 @@ describe('Inline order cancel, position close, and strategy cancel-entries', () 
       status: 'suspect',
     }
     render(
-      <>
+      <MemoryRouter>
         <PositionsTable snapshot={suspectSnapshot} onClosePosition={vi.fn()} />
         <OrdersTable snapshot={suspectSnapshot} onCancelOrder={vi.fn()} />
-      </>,
+      </MemoryRouter>,
     )
 
     expect(
@@ -314,6 +314,32 @@ describe('Inline order cancel, position close, and strategy cancel-entries', () 
     expect(within(dialog).getByText('确认平仓 · NVDA')).toBeInTheDocument()
     expect(within(dialog).getByText('动量突破策略 20')).toBeInTheDocument()
 
+    client.setQueryData(
+      ['dashboard'],
+      (old: { engine: Record<string, unknown> } | undefined) =>
+        old && {
+          ...old,
+          engine: { ...old.engine, control_context: 'different-account' },
+        },
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+    expect(
+      api.mock.calls.some(([path]) => path === '/api/positions/NVDA/close'),
+    ).toBe(false)
+    client.setQueryData(
+      ['dashboard'],
+      (old: { engine: Record<string, unknown> } | undefined) =>
+        old && {
+          ...old,
+          engine: { ...old.engine, control_context: CONTROL_CONTEXT },
+        },
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
+    fireEvent.click(await screen.findByRole('button', { name: '平仓 NVDA' }))
     fireEvent.click(screen.getByRole('button', { name: '确认平仓' }))
 
     await waitFor(() => {

@@ -444,13 +444,13 @@ export default function Risk() {
               <div className="form-section-title">
                 <div>
                   <h3 className="section-heading-inline">
-                  <Coins size={16} aria-hidden="true" />
-                  闲置资金自动收益管理
-                </h3>
+                    <Coins size={16} aria-hidden="true" />
+                    闲置资金自动收益管理
+                  </h3>
                   <p>{effectiveMode.copy.riskCashSweepSubtitle}</p>
                 </div>
                 <Button
-                  disabled={saveCash.isPending||hasCashErrors}
+                  disabled={saveCash.isPending || hasCashErrors}
                   onClick={() => {
                     setCashNotice('')
                     saveCash.mutate()
@@ -479,118 +479,122 @@ export default function Risk() {
                   }}
                 />
                 <div className="form-grid-responsive">
-                <Field
-                  label="现金管理标的 (默认 SGOV)"
-                  error={cashErrors.cash_sweep_symbol}
-                >
-                  <input
-                    type="text"
-                    maxLength={16}
-                    aria-invalid={Boolean(cashErrors.cash_sweep_symbol)}
-                    value={form.cash_sweep_symbol}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_symbol: e.target.value.toUpperCase().trim(),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field
-                  label="暂停自动买入至（北京时间，留空为不暂停）"
-                  hint={pausedHint}
-                >
-                  <input
-                    type="datetime-local"
-                    value={formatShanghaiDateTimeInput(
-                      form.cash_sweep_paused_until,
-                    )}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_paused_until: parseShanghaiDateTimeInput(
-                          e.target.value,
-                        ),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field
-                  label="买入/赎回后冷却（分钟）"
-                  error={cashErrors.cash_sweep_cooldown_minutes}
-                >
-                  <input
-                    type="number"
-                    {...numberInputAttrs(
-                      CASH_SWEEP_RULES.cash_sweep_cooldown_minutes,
-                    )}
-                    aria-invalid={Boolean(
-                      cashErrors.cash_sweep_cooldown_minutes,
-                    )}
-                    value={form.cash_sweep_cooldown_minutes}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_cooldown_minutes: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field
-                  label="最小买入金额（USD）"
-                  error={cashErrors.cash_sweep_min_trade_usd}
-                >
-                  <input
-                    type="number"
-                    {...numberInputAttrs(
-                      CASH_SWEEP_RULES.cash_sweep_min_trade_usd,
-                    )}
-                    aria-invalid={Boolean(cashErrors.cash_sweep_min_trade_usd)}
-                    value={form.cash_sweep_min_trade_usd}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_min_trade_usd: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-                <Field
-                  label="赎回缓冲超额 % (默认 2%)"
-                  error={cashErrors.cash_sweep_buffer_pct}
-                >
-                  <input
-                    type="number"
-                    {...numberInputAttrs(
-                      CASH_SWEEP_RULES.cash_sweep_buffer_pct,
-                    )}
-                    aria-invalid={Boolean(cashErrors.cash_sweep_buffer_pct)}
-                    value={form.cash_sweep_buffer_pct}
-                    onChange={(e) => {
-                      setCashNotice('')
-                      setForm({
-                        ...form,
-                        cash_sweep_buffer_pct: Number(e.target.value),
-                      })
-                    }}
-                    disabled={!form.cash_sweep_enabled}
-                  />
-                </Field>
-              </div>
-              {cashNotice && (
-                <Callout variant="success" role="status">
-                  {cashNotice}
-                </Callout>
-              )}
-              {sweepStatus.data && (
+                  <Field
+                    label="现金管理标的 (默认 SGOV)"
+                    error={cashErrors.cash_sweep_symbol}
+                  >
+                    <input
+                      type="text"
+                      maxLength={16}
+                      aria-invalid={Boolean(cashErrors.cash_sweep_symbol)}
+                      value={form.cash_sweep_symbol}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_symbol: e.target.value
+                            .toUpperCase()
+                            .trim(),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field
+                    label="暂停自动买入至（北京时间，留空为不暂停）"
+                    hint={pausedHint}
+                  >
+                    <input
+                      type="datetime-local"
+                      value={formatShanghaiDateTimeInput(
+                        form.cash_sweep_paused_until,
+                      )}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_paused_until: parseShanghaiDateTimeInput(
+                            e.target.value,
+                          ),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field
+                    label="买入/赎回后冷却（分钟）"
+                    error={cashErrors.cash_sweep_cooldown_minutes}
+                  >
+                    <input
+                      type="number"
+                      {...numberInputAttrs(
+                        CASH_SWEEP_RULES.cash_sweep_cooldown_minutes,
+                      )}
+                      aria-invalid={Boolean(
+                        cashErrors.cash_sweep_cooldown_minutes,
+                      )}
+                      value={form.cash_sweep_cooldown_minutes}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_cooldown_minutes: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field
+                    label="最小买入金额（USD）"
+                    error={cashErrors.cash_sweep_min_trade_usd}
+                  >
+                    <input
+                      type="number"
+                      {...numberInputAttrs(
+                        CASH_SWEEP_RULES.cash_sweep_min_trade_usd,
+                      )}
+                      aria-invalid={Boolean(
+                        cashErrors.cash_sweep_min_trade_usd,
+                      )}
+                      value={form.cash_sweep_min_trade_usd}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_min_trade_usd: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                  <Field
+                    label="赎回缓冲超额 % (默认 2%)"
+                    error={cashErrors.cash_sweep_buffer_pct}
+                  >
+                    <input
+                      type="number"
+                      {...numberInputAttrs(
+                        CASH_SWEEP_RULES.cash_sweep_buffer_pct,
+                      )}
+                      aria-invalid={Boolean(cashErrors.cash_sweep_buffer_pct)}
+                      value={form.cash_sweep_buffer_pct}
+                      onChange={(e) => {
+                        setCashNotice('')
+                        setForm({
+                          ...form,
+                          cash_sweep_buffer_pct: Number(e.target.value),
+                        })
+                      }}
+                      disabled={!form.cash_sweep_enabled}
+                    />
+                  </Field>
+                </div>
+                {cashNotice && (
+                  <Callout variant="success" role="status">
+                    {cashNotice}
+                  </Callout>
+                )}
+                {sweepStatus.data && (
                   <Callout
                     variant={sweepCalloutVariant(sweepStatus.data.state)}
                   >

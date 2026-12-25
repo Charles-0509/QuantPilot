@@ -17,7 +17,7 @@ import math
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import numpy as np
@@ -174,8 +174,8 @@ def _normalize_contract_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "status",
             )
         } | {"tradable": True}
-        if isinstance(item.get("expiration_date"), date):
-            item["expiration_date"] = item["expiration_date"].isoformat()[:10]
+        if isinstance(expiry := item.get("expiration_date"), date):
+            item["expiration_date"] = expiry.isoformat()[:10]
         normalized.append(item)
     return normalized
 
@@ -201,7 +201,7 @@ def _parse_chain_key(key: str) -> tuple[str, str, date, date, float, float] | No
 def _contract_expiration(contract: dict[str, Any], parsed: Any) -> date | None:
     raw = contract.get("expiration_date")
     if isinstance(raw, date):
-        return raw.date() if hasattr(raw, "hour") else raw
+        return raw.date() if isinstance(raw, datetime) else raw
     if isinstance(raw, str) and raw:
         try:
             return date.fromisoformat(raw[:10])
@@ -617,9 +617,9 @@ def run_option_backtest(
         today = session_dates[step_idx]
         allow_signals = weekday_allowed[step_idx]
         for symbol, data in symbol_items:
-            bar_idx = int(data.positions[step_idx])
-            if bar_idx >= 0:
-                underlying_close[symbol] = float(data.close[bar_idx])
+            underlying_idx = int(data.positions[step_idx])
+            if underlying_idx >= 0:
+                underlying_close[symbol] = float(data.close[underlying_idx])
 
         # Pending entries/exits execute on the next option bar after their signal.
         for underlying, (action, created_at, reason, signal_bar_index, signal_date) in list(

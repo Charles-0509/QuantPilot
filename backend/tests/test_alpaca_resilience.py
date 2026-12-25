@@ -82,6 +82,30 @@ def api_error(status: int, *, retry_after: str | None = None) -> APIError:
     return APIError(response.text, requests.HTTPError(response=response))
 
 
+@pytest.mark.parametrize("cycle", [False, True])
+def test_option_chain_follows_long_pagination_and_rejects_cycles(tmp_path, cycle):
+    def get_page(request):
+        index = int(request.page_token or 0)
+        return {
+            "option_contracts": [{"symbol": str(index)}],
+            "next_page_token": str(index + 1) if index < 10 else ("1" if cycle else None),
+        }
+
+    broker = attached_service(tmp_path, SimpleNamespace(get_option_contracts=get_page))
+    day = datetime(2026, 12, 18, tzinfo=UTC).date()
+
+    def load():
+        return broker.get_option_contracts(
+            "SPY", right="call", expiration_gte=day, expiration_lte=day
+        )
+
+    if cycle:
+        with pytest.raises(RuntimeError, match="分页重复"):
+            load()
+    else:
+        assert [c["symbol"] for c in load()] == [str(n) for n in range(11)]
+
+
 def test_position_lookup_does_not_mistake_generic_404_or_wrong_symbol_for_flat(tmp_path):
     class Trading:
         def get_open_position(self, symbol):

@@ -2916,6 +2916,7 @@ async def close_single_position(
 @router.post("/strategies/{strategy_id}/cancel-entries")
 async def cancel_strategy_entries(
     strategy_id: str,
+    payload: OrderCancelAction,
     engine: ActiveEngine,
     user_id: CurrentUserId,
 ) -> dict[str, Any]:
@@ -2935,8 +2936,12 @@ async def cancel_strategy_entries(
     strategy_name = await asyncio.to_thread(_strategy_name)
     try:
         action_id = await engine.cancel_strategy_entries(
-            strategy_id, f"用户撤销策略 {strategy_name} 未成交入场单"
+            strategy_id,
+            f"用户撤销策略 {strategy_name} 未成交入场单",
+            expected=payload.control_context,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise service_error(exc) from exc
     return {"risk_action_id": action_id}

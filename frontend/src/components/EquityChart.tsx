@@ -23,6 +23,7 @@ type NormalizedEquityPoint = {
 type HoverPoint = {
   label: string
   equity?: number
+  compare?: number
   benchmark?: number
 }
 
@@ -82,42 +83,54 @@ export default function EquityChart({
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<{
     equity: ISeriesApi<'Area'>
+    compare?: ISeriesApi<'Line'>
     benchmark: ISeriesApi<'Line'>
   } | null>(null)
   const [hover, setHover] = useState<HoverState | null>(null)
 
-  const { equityData, benchmarkData, pointsByTime } = useMemo(() => {
-    const normalizedEquity = normalizeEquitySeries(equity)
-    const normalizedBenchmark = normalizeEquitySeries(benchmark)
-    const lookup = new Map<UTCTimestamp, HoverPoint>()
+  const { equityData, benchmarkData, compareData, pointsByTime } =
+    useMemo(() => {
+      const normalizedEquity = normalizeEquitySeries(equity)
+      const normalizedBenchmark = normalizeEquitySeries(benchmark)
+      const lookup = new Map<UTCTimestamp, HoverPoint>()
 
-    for (const point of normalizedEquity) {
-      lookup.set(point.time, {
-        label: point.label,
-        equity: point.value,
-      })
-    }
-    for (const point of normalizedBenchmark) {
-      const existing = lookup.get(point.time)
-      if (existing) {
-        existing.benchmark = point.value
-      } else {
+      for (const point of normalizedEquity) {
         lookup.set(point.time, {
           label: point.label,
-          benchmark: point.value,
+          equity: point.value,
         })
       }
-    }
+      for (const point of normalizedBenchmark) {
+        const existing = lookup.get(point.time)
+        if (existing) {
+          existing.benchmark = point.value
+        } else {
+          lookup.set(point.time, {
+            label: point.label,
+            benchmark: point.value,
+          })
+        }
+      }
 
-    return {
-      equityData: normalizedEquity.map(({ time, value }) => ({ time, value })),
-      benchmarkData: normalizedBenchmark.map(({ time, value }) => ({
-        time,
-        value,
-      })),
-      pointsByTime: lookup,
-    }
-  }, [benchmark, equity])
+      const compareData = normalizeEquitySeries(compareEquity).map(
+        ({ time, value, label }) => {
+          lookup.set(time, { label, ...lookup.get(time), compare: value })
+          return { time, value }
+        },
+      )
+      return {
+        compareData,
+        equityData: normalizedEquity.map(({ time, value }) => ({
+          time,
+          value,
+        })),
+        benchmarkData: normalizedBenchmark.map(({ time, value }) => ({
+          time,
+          value,
+        })),
+        pointsByTime: lookup,
+      }
+    }, [benchmark, equity, compareEquity])
 
   useEffect(() => {
     const container = containerRef.current
@@ -212,6 +225,14 @@ export default function EquityChart({
     const chart = chartRef.current
     if (!series || !chart) return
 
+    if (compareData.length && !series.compare)
+      series.compare = chart.addLineSeries({
+        color: '#ffac42',
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      })
+    series.compare?.setData(compareData)
     series.equity.setData(equityData)
     series.benchmark.applyOptions({ visible: benchmarkData.length > 0 })
     series.benchmark.setData(benchmarkData)
@@ -219,7 +240,7 @@ export default function EquityChart({
     if (equityData.length > 0 || benchmarkData.length > 0) {
       chart.timeScale().fitContent()
     }
-  }, [equityData, benchmarkData])
+  }, [equityData, benchmarkData, compareData])
 
   const hoveredPoint = hover ? pointsByTime.get(hover.time) : undefined
   const tooltipLeft =
@@ -230,10 +251,11 @@ export default function EquityChart({
       : 12
 
   return (
-    <div className="chart-frame">
+    <div className="chart-frame" style={{ height, minHeight: height }}>
       <div
         ref={containerRef}
         className="equity-chart-canvas"
+        style={{ height, minHeight: height }}
         data-testid="equity-chart-canvas"
       />
       {hoveredPoint && (
@@ -249,10 +271,15 @@ export default function EquityChart({
                 className="equity-chart-tooltip-dot"
                 style={{ background: '#3df6de' }}
               />
-              <span className="equity-chart-tooltip-label">策略净值</span>
+              <span className="equity-chart-tooltip-label">{primaryLabel}</span>
               <span className="equity-chart-tooltip-value">
                 {formatEquityValue(hoveredPoint.equity)}
               </span>
+            </div>
+          )}
+          {hoveredPoint.compare !== undefined && (
+            <div className="equity-chart-tooltip-row">
+              {compareLabel} {formatEquityValue(hoveredPoint.compare)}
             </div>
           )}
           {benchmarkData.length > 0 && hoveredPoint.benchmark !== undefined && (

@@ -305,27 +305,28 @@ def _patch_alpaca_streams() -> None:
                 finally:
                     await asyncio.sleep(0.05)
 
-    stream_cls1: Any = StockDataStream
         return safe_run_forever
 
+    data_stream_cls: Any = StockDataStream
+
     if not getattr(StockDataStream, "_quantpilot_patched", False):
-        StockDataStream._run_forever = _build_safe_run_forever(
+        data_stream_cls._run_forever = _build_safe_run_forever(
             has_handlers=lambda self: any(
                 v for k, v in self._handlers.items() if k not in ("cancelErrors", "corrections")
             ),
             send_subscribe=True,
             stop_on_insufficient_subscription=True,
         )
-        StockDataStream._quantpilot_patched = True
+        data_stream_cls._quantpilot_patched = True
 
-    stream_cls2: Any = TradingStream
-    if not getattr(stream_cls2, "_quantpilot_patched", False):
-        stream_cls2._run_forever = _build_safe_run_forever(
+    trading_stream_cls: Any = TradingStream
+    if not getattr(trading_stream_cls, "_quantpilot_patched", False):
+        trading_stream_cls._run_forever = _build_safe_run_forever(
             has_handlers=lambda self: bool(self._trade_updates_handler),
             send_subscribe=False,
             stop_on_insufficient_subscription=False,
         )
-        stream_cls2._quantpilot_patched = True
+        trading_stream_cls._quantpilot_patched = True
 
 
 _patch_alpaca_streams()
@@ -1690,7 +1691,8 @@ class AlpacaService:
         contracts: list[dict[str, Any]] = []
         for status in statuses:
             page_token = None
-            for _page in range(10):
+            seen_tokens: set[str] = set()
+            while True:
                 request = GetOptionContractsRequest(
                     underlying_symbols=[underlying.upper()],
                     status=status,
@@ -1714,6 +1716,9 @@ class AlpacaService:
                 page_token = data.get("next_page_token")
                 if not page_token:
                     break
+                if page_token in seen_tokens:
+                    raise RuntimeError("期权链分页重复，无法确认完整性")
+                seen_tokens.add(page_token)
         return contracts
 
     def get_option_activities(self, after: date) -> list[dict[str, Any]]:
@@ -2051,7 +2056,13 @@ class AlpacaService:
                 )
 
     def close_position(self, symbol: str) -> dict[str, Any]:
+        if not self.get_position_qty(symbol):
+            raise ValueError("当前账户没有该标的持仓")
         self.cancel_symbol_orders(symbol)
+        if any(order.get("symbol") == symbol for order in self.get_open_orders_fresh()):
+            raise AlpacaTransientError("撤单尚未确认，请核对开放订单")
+        if not self.get_position_qty(symbol):
+            raise ValueError("撤单期间持仓已平")
         return serialize_model(
             self._trading_mutation_once(
                 "close_position", lambda client: client.close_position(symbol)

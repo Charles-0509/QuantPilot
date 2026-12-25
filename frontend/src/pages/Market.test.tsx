@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent,, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -183,16 +183,19 @@ describe('Market unconfigured broker prompt', () => {
       if (path.startsWith('/api/market/bars')) {
         barCalls += 1
         if (barCalls === 1) return Promise.reject(timeoutErr)
-        return Promise.resolve([
-          {
-            timestamp: '2026-12-22T15:00:00Z',
-            open: 500,
-            high: 502,
-            low: 499,
-            close: 501,
-            volume: 1000,
-          },
-        ])
+        return Promise.resolve({
+          symbol: 'SPY',
+          bars: [
+            {
+              timestamp: '2026-12-22T15:00:00Z',
+              open: 500,
+              high: 502,
+              low: 499,
+              close: 501,
+              volume: 1000,
+            },
+          ],
+        })
       }
       if (path.startsWith('/api/market/watch-quotes')) {
         return Promise.resolve({ as_of: '2026-12-22T15:00:00Z', quotes: [] })
@@ -356,17 +359,20 @@ describe('Market unconfigured broker prompt', () => {
         })
       }
       if (path.startsWith('/api/market/bars')) {
-        return Promise.resolve([
-          {
-            timestamp: '2026-12-22T05:00:00Z',
-            open: 499,
-            high: 501,
-            low: 498,
-            close: 500,
-            volume: 1000,
-            feed: 'sip',
-          },
-        ])
+        return Promise.resolve({
+          symbol: 'SPY',
+          bars: [
+            {
+              timestamp: '2026-12-22T05:00:00Z',
+              open: 499,
+              high: 501,
+              low: 498,
+              close: 500,
+              volume: 1000,
+              feed: 'sip',
+            },
+          ],
+        })
       }
       return Promise.resolve(null)
     })

@@ -1089,6 +1089,21 @@ class IBKRService:
         target = symbol.strip().upper()
         if not target:
             raise IBKRError("平仓标的不能为空")
+
+        def long_quantity() -> float:
+            positions = self.get_positions_fresh()
+            position = next(
+                (p for p in positions if str(p.get("symbol") or "").upper() == target),
+                None,
+            )
+            if position is None or float(position["qty"]) == 0:
+                raise IBKRError(f"当前账户没有 {target} 持仓")
+            qty = float(position["qty"])
+            if qty < 0:
+                raise IBKRError("当前接入仅支持多头平仓，账户存在空头，请在IBKR处理")
+            return qty
+
+        long_quantity()
         open_for_symbol = [
             o for o in self.get_open_orders_fresh() if str(o.get("symbol") or "").upper() == target
         ]
@@ -1096,16 +1111,7 @@ class IBKRService:
             self.cancel_order(order["id"])
         if any(str(o.get("symbol") or "").upper() == target for o in self.get_open_orders_fresh()):
             raise IBKRError("撤单尚未确认，拒绝创建可能导致超卖的平仓单")
-        positions = self.get_positions_fresh()
-        position = next(
-            (p for p in positions if str(p.get("symbol") or "").upper() == target),
-            None,
-        )
-        if position is None or float(position["qty"]) == 0:
-            raise IBKRError(f"当前账户没有 {target} 持仓")
-        qty = float(position["qty"])
-        if qty < 0:
-            raise IBKRError("当前接入仅支持多头平仓，账户存在空头，请在IBKR处理")
+        qty = long_quantity()
         return self.submit_exit_order(
             target,
             qty,

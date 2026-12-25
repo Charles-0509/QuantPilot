@@ -1165,8 +1165,8 @@ def build_benchmark_curve(
         prices = prices.reindex(target, method="ffill")
         if prices.isna().any():
             raise ValueError("基准在回测起始时点缺少价格，不能用未来价格回填")
-    normalized = prices / float(prices.iloc[0]) * initial_cash
+    curve = prices.div(float(prices.iloc[0])).mul(initial_cash)
     return [
         {"timestamp": index.isoformat(), "equity": round(float(value), 2)}
-        for index, value in normalized.items()
+        for index, value in curve.items()
     ]

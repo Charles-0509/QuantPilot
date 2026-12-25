@@ -1,4 +1,12 @@
-import { act,waitFor,within, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import {
+  act,
+  waitFor,
+  within,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,10 +40,9 @@ function renderPage(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={client}>
         <WsStatusContext.Provider value={wsStatus}>
-                  <TradingModeContext.Provider value={tradingMode}>
-          <Trading />
-        </TradingModeContext.Provider>
-
+          <TradingModeContext.Provider value={tradingMode}>
+            <Trading />
+          </TradingModeContext.Provider>
         </WsStatusContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -356,7 +363,7 @@ describe('Trading operational status', () => {
       connected: true,
       paper: false,
     })
-    renderPage('/trading', liveMode)
+    renderPage('/trading', 'disconnected', liveMode)
 
     expect(
       await screen.findByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
@@ -402,7 +409,7 @@ describe('Trading operational status', () => {
       connected: true,
       paper: true,
     })
-    renderPage('/trading', paperMode)
+    renderPage('/trading', 'disconnected', paperMode)
 
     const startBtn = await screen.findByRole('button', { name: '启动引擎' })
     expect(screen.queryByText(/策略下单将影响真实资金/)).not.toBeInTheDocument()

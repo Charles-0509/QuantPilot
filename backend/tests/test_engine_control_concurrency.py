@@ -759,3 +759,26 @@ async def test_control_latency_benchmark_under_simulated_slow_broker_io(
     assert legacy_single_lock_latency >= slow_io_seconds * 0.7
     assert legacy_single_lock_latency / max(split_pause_latency, 1e-6) >= 5.0
     db_engine.dispose()
+
+
+async def test_emergency_pauses_immediately_but_drains_broker_post_before_close(
+    tmp_path, monkeypatch
+):
+    db_engine, sessions = _make_engine_db(tmp_path, monkeypatch, "emergency-drain")
+    _seed_reconcile_race_db(sessions)
+    broker = _ReconcileRaceBroker()
+    engine = TradingEngine(
+        Settings(_env_file=None, investor_db_path=str(tmp_path / "unused.db")), broker, user_id=1
+    )
+    async with engine._broker_post_lock:
+        initial = engine._control_epoch
+        task = asyncio.create_task(engine.emergency_liquidate())
+        async with asyncio.timeout(2):
+            while engine._control_epoch == initial:
+                await asyncio.sleep(0.01)
+        with sessions() as db:
+            assert db.scalar(select(EngineState.status)) == "paused"
+        assert broker.close_all_calls == 0
+    await asyncio.wait_for(task, timeout=2)
+    assert broker.close_all_calls == 1
+    db_engine.dispose()

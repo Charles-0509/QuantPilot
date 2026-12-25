@@ -161,7 +161,10 @@ describe('Dashboard connection degradation', () => {
 })
 
 describe('Dashboard snapshot consistency', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   it('hides money values when the broker snapshot fails its consistency check', async () => {
     api.mockResolvedValue({
@@ -308,7 +311,10 @@ describe('Dashboard snapshot consistency', () => {
 })
 
 describe('Dashboard unconfigured onboarding', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   beforeEach(() => {
     api.mockReset()
@@ -370,7 +376,10 @@ describe('Dashboard unconfigured onboarding', () => {
 })
 
 describe('Dashboard live event stream badge', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
 
   const baseDashboard = {
     connection: {

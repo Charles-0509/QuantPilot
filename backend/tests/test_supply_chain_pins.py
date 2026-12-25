@@ -21,7 +21,7 @@ def test_supply_chain_pins_pass_on_repository() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert "22 GitHub Actions references" in result.stdout
+    assert "26 GitHub Actions references" in result.stdout
     assert "3 Dockerfile image references" in result.stdout
 
 
@@ -115,8 +115,8 @@ def test_dependabot_config_is_valid_and_complete() -> None:
 
 def test_workflow_uses_lines_have_version_comments() -> None:
     expected_counts = {
-        ROOT / ".github" / "workflows" / "ci.yml": 9,
-        ROOT / ".github" / "workflows" / "release.yml": 13,
+        ROOT / ".github" / "workflows" / "ci.yml": 11,
+        ROOT / ".github" / "workflows" / "release.yml": 15,
     }
     pinned_with_comment = re.compile(r"^\s*(?:-\s*)?uses:\s+\S+@[0-9a-f]{40}\s+#\s+v\d+")
     for wf_path, expected in expected_counts.items():

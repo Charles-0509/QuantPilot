@@ -169,7 +169,7 @@ function MarketChart({
                 <span key={period}>
                   MA{period}{' '}
                   <b style={{ color }}>
-                    {prepared.averages[period][index]?.toFixed(2) ?? '—'}
+                    {averages[period][index]?.toFixed(2) ?? '—'}
                   </b>
                 </span>
               ),

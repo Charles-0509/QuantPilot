@@ -42,7 +42,12 @@ import { portfolioReady } from '../components/portfolioHelpers'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import LiveAccountBanner from '../components/LiveAccountBanner'
 import { ProtectionPanel } from '../components/RiskActions'
-import { resolveEffectiveTradingMode,useTradingMode,useWsStatus, wsAwareRefetchInterval } from '../components/shellContext'
+import {
+  resolveEffectiveTradingMode,
+  useTradingMode,
+  useWsStatus,
+  wsAwareRefetchInterval,
+} from '../components/shellContext'
 
 const EVENT_SEVERITIES = [
   { id: 'all', label: '全部级别' },
@@ -55,10 +60,14 @@ type EventSeverityFilter = (typeof EVENT_SEVERITIES)[number]['id']
 
 export default function Dashboard() {
   const wsStatus = useWsStatus()
-  const [cancelOrderTarget, setCancelOrderTarget] =
-    useState<PortfolioOrder | null>(null)
-  const [closePositionTarget, setClosePositionTarget] =
-    useState<PortfolioPosition | null>(null)
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<{
+    value: PortfolioOrder
+    context: string | undefined
+  } | null>(null)
+  const [closePositionTarget, setClosePositionTarget] = useState<{
+    value: PortfolioPosition
+    context: string | undefined
+  } | null>(null)
   const tradingMode = useTradingMode()
   const [severityFilter, setSeverityFilter] =
     useState<EventSeverityFilter>('all')
@@ -69,6 +78,14 @@ export default function Dashboard() {
     retry: false,
     refetchInterval: wsAwareRefetchInterval(wsStatus, 10_000, 60_000),
   })
+  const validContext =
+    !query.error && portfolioReady(query.data?.portfolio)
+      ? query.data?.engine.control_context
+      : undefined
+  if (cancelOrderTarget && cancelOrderTarget.context !== validContext)
+    setCancelOrderTarget(null)
+  if (closePositionTarget && closePositionTarget.context !== validContext)
+    setClosePositionTarget(null)
   const rawEvents = useMemo(
     () => query.data?.events ?? [],
     [query.data?.events],
@@ -263,7 +280,12 @@ export default function Dashboard() {
             </div>
             <PositionsTable
               snapshot={portfolio}
-              onClosePosition={(position) => setClosePositionTarget(position)}
+              onClosePosition={(position) =>
+                setClosePositionTarget({
+                  value: position,
+                  context: data.engine.control_context,
+                })
+              }
               actionsDisabled={!ready || !data.engine.control_context}
             />
           </Card>
@@ -276,7 +298,12 @@ export default function Dashboard() {
             </div>
             <OrdersTable
               snapshot={portfolio}
-              onCancelOrder={(order) => setCancelOrderTarget(order)}
+              onCancelOrder={(order) =>
+                setCancelOrderTarget({
+                  value: order,
+                  context: data.engine.control_context,
+                })
+              }
               actionsDisabled={!ready || !data.engine.control_context}
             />
           </Card>
@@ -573,13 +600,25 @@ export default function Dashboard() {
         </Card>
       </div>
       <CancelOrderDialog
-        order={cancelOrderTarget}
-        controlContext={data.engine.control_context}
+        order={
+          ready &&
+          cancelOrderTarget?.context &&
+          cancelOrderTarget.context === data.engine.control_context
+            ? cancelOrderTarget.value
+            : null
+        }
+        controlContext={cancelOrderTarget?.context}
         onClose={() => setCancelOrderTarget(null)}
       />
       <ClosePositionDialog
-        position={closePositionTarget}
-        controlContext={data.engine.control_context}
+        position={
+          ready &&
+          closePositionTarget?.context &&
+          closePositionTarget.context === data.engine.control_context
+            ? closePositionTarget.value
+            : null
+        }
+        controlContext={closePositionTarget?.context}
         onClose={() => setClosePositionTarget(null)}
       />
     </>

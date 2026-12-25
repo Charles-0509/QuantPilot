@@ -79,12 +79,9 @@ export default function Market() {
   const [visibleMa, setVisibleMa] = useState<Record<number, boolean>>(
     initial.ma,
   )
-  const [search, setSearch] = useState('')
-  const [searchError, setSearchError] = useState('')
   const selectSymbol = (next: string) => {
     const normalized = next.trim().toUpperCase()
     if (!SYMBOL_PATTERN.test(normalized)) return
-    setSearchError('')
     setSymbol(normalized)
     setSearchParams(
       (prev) => {
@@ -194,40 +191,15 @@ export default function Market() {
     () => (selectedDetail ? { ...selectedDetail, ...current } : undefined),
     [selectedDetail, current],
   )
-  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const next = search.trim().toUpperCase()
-    if (!next) {
-      setSearchError('请输入股票或 ETF 代码，例如 SPY、AAPL')
-      return
-    }
-    if (SYMBOL_PATTERN.test(next)) {
-      selectSymbol(next)
-      setSearch('')
-    } else {
-      setSearchError(
-        `代码“${next}”格式无效，请输入字母开头的 1–15 位美股/ETF 代码（如 SPY、BRK.B）`,
-      )
-    }
-  }
-
   return (
     <div className="market-workspace">
       <section className="market-main" aria-label="K线图">
         <div className="market-toolbar">
-          <form className="market-search" onSubmit={showSymbol}>
-            <Search size={14} />
-            <input
-              aria-label="查看股票"
-              aria-invalid={Boolean(searchError)}
-              placeholder={symbol}
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value.toUpperCase())
-                if (searchError) setSearchError('')
-              }}
-            />
-          </form>
+          <SymbolSearchForm
+            key={symbol}
+            symbol={symbol}
+            selectSymbol={selectSymbol}
+          />
           <div className="market-title">
             <h1>{symbol}</h1>
             {current?.price != null && (
@@ -286,11 +258,6 @@ export default function Market() {
             <RefreshCw size={15} className={bars.isFetching ? 'spin' : ''} />
           </button>
         </div>
-        {searchError && (
-          <div className="form-error market-search-error" role="alert">
-            {searchError}
-          </div>
-        )}
         <div className="market-chart-area">
           {barsUnconfigured && !bars.data ? (
             <div className="market-setup-prompt">
@@ -421,5 +388,56 @@ export default function Market() {
         />
       </aside>
     </div>
+  )
+}
+
+function SymbolSearchForm({
+  symbol,
+  selectSymbol,
+}: {
+  symbol: string
+  selectSymbol: (next: string) => void
+}) {
+  const [search, setSearch] = useState('')
+  const [searchError, setSearchError] = useState('')
+  const showSymbol = (event: SubmitEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const next = search.trim().toUpperCase()
+    if (!next) {
+      setSearchError('请输入股票或 ETF 代码，例如 SPY、AAPL')
+      return
+    }
+    if (SYMBOL_PATTERN.test(next)) {
+      selectSymbol(next)
+      setSearch('')
+    } else {
+      setSearchError(
+        `代码“${next}”格式无效，请输入字母开头的 1–15 位美股/ETF 代码（如 SPY、BRK.B）`,
+      )
+    }
+  }
+
+  return (
+    <>
+      {' '}
+      <form className="market-search" onSubmit={showSymbol}>
+        <Search size={14} />
+        <input
+          aria-label="查看股票"
+          aria-invalid={Boolean(searchError)}
+          placeholder={symbol}
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value.toUpperCase())
+            if (searchError) setSearchError('')
+          }}
+        />
+      </form>
+      {searchError && (
+        <div className="form-error market-search-error" role="alert">
+          {searchError}
+        </div>
+      )}
+    </>
   )
 }

@@ -68,7 +68,7 @@ export default function Trading() {
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
     retry: false,
-    refetchInterval: 15000,
+    refetchInterval: false,
   })
   const engine = useQuery({
     queryKey: ['engine'],
@@ -132,12 +132,30 @@ export default function Trading() {
   })
   const [cancelModalOpen, setCancelModalOpen] = useState(false)
   const [cancelError, setCancelError] = useState('')
-  const [cancelOrderTarget, setCancelOrderTarget] =
-    useState<PortfolioOrder | null>(null)
-  const [cancelStrategyTarget, setCancelStrategyTarget] =
-    useState<Strategy | null>(null)
+  const [cancelOrderTarget, setCancelOrderTarget] = useState<{
+    value: PortfolioOrder
+    context: string | undefined
+  } | null>(null)
+  const [cancelStrategyTarget, setCancelStrategyTarget] = useState<{
+    value: Strategy
+    context: string | undefined
+  } | null>(null)
   const [resumeModalOpen, setResumeModalOpen] = useState(false)
   const [resumeError, setResumeError] = useState('')
+  const [cancelContext, setCancelContext] = useState<string>()
+  const validContext =
+    !engine.error && !portfolio.error && portfolio.data?.status === 'ok'
+      ? engine.data?.control_context
+      : undefined
+  if (cancelOrderTarget && cancelOrderTarget.context !== validContext)
+    setCancelOrderTarget(null)
+  if (cancelStrategyTarget && cancelStrategyTarget.context !== validContext)
+    setCancelStrategyTarget(null)
+  if (
+    cancelModalOpen &&
+    (engine.error || cancelContext !== engine.data?.control_context)
+  )
+    setCancelModalOpen(false)
   const accountCancel = () => {
     const context = engine.data?.control_context
     if (
@@ -148,6 +166,7 @@ export default function Trading() {
     )
       return
     setCancelError('')
+    setCancelContext(context)
     setCancelModalOpen(true)
   }
   const confirmAccountCancel = () => {
@@ -160,6 +179,7 @@ export default function Trading() {
     )
       return
     setCancelError('')
+    if (context !== cancelContext) return
     action.mutate(
       {
         path: 'cancel-orders',
@@ -434,6 +454,11 @@ export default function Trading() {
           </Button>
         </div>
       </Card>
+      {action.error && !cancelModalOpen && !resumeModalOpen && (
+        <div style={{ marginTop: 16 }}>
+          <ErrorPanel error={action.error} />
+        </div>
+      )}
       {!!engine.data?.blocked_symbols?.length && (
         <div className="warning-callout">
           暂缓新增风险 · {engine.data.blocked_symbols.join('、')}
@@ -494,11 +519,6 @@ export default function Trading() {
       )}
       <ExecutionIncidents incidents={engine.data?.execution_incidents} />
       <RiskActions limit={5} />
-      {action.error && !cancelModalOpen && !resumeModalOpen && (
-        <div style={{ marginTop: 16 }}>
-          <ErrorPanel error={action.error} />
-        </div>
-      )}
       {clearIncident.error && !clearIncidentModalOpen && (
         <div style={{ marginTop: 16 }}>
           <ErrorPanel error={clearIncident.error} />
@@ -550,10 +570,17 @@ export default function Trading() {
                       className="table-action-btn"
                       aria-label={`撤未成交单 ${strategy.name}`}
                       disabled={
-                        portfolio.data?.status === 'suspect' ||
-                        portfolio.data?.status === 'unavailable'
+                        portfolio.data?.status !== 'ok' ||
+                        !!portfolio.error ||
+                        !!engine.error ||
+                        !engine.data?.control_context
                       }
-                      onClick={() => setCancelStrategyTarget(strategy)}
+                      onClick={() =>
+                        setCancelStrategyTarget({
+                          value: strategy,
+                          context: engine.data?.control_context,
+                        })
+                      }
                     >
                       撤未成交单
                     </Button>
@@ -613,15 +640,21 @@ export default function Trading() {
                   unconfiguredMessage="尚未配置券商连接，无法读取开放订单"
                 />
               </div>
-{!isUnconfiguredSnapshot(portfolio.data) && (              <OrdersTable
-                snapshot={portfolio.data}
-                onCancelOrder={(order) => setCancelOrderTarget(order)}
-                actionsDisabled={
-                  portfolio.data?.status !== 'ok' ||
-                  !engine.data?.control_context
-                }
-              />
-)}
+              {!isUnconfiguredSnapshot(portfolio.data) && (
+                <OrdersTable
+                  snapshot={portfolio.data}
+                  onCancelOrder={(order) =>
+                    setCancelOrderTarget({
+                      value: order,
+                      context: engine.data?.control_context,
+                    })
+                  }
+                  actionsDisabled={
+                    portfolio.data?.status !== 'ok' ||
+                    !engine.data?.control_context
+                  }
+                />
+              )}
             </>
           )}
         </Card>
@@ -761,7 +794,11 @@ export default function Trading() {
         )}
       </Card>
       <ConfirmDialog
-        open={cancelModalOpen}
+        open={
+          cancelModalOpen &&
+          !engine.error &&
+          engine.data?.control_context === cancelContext
+        }
         onClose={() => {
           if (!action.isPending) {
             setCancelModalOpen(false)
@@ -803,12 +840,29 @@ export default function Trading() {
         error={cancelError}
       />
       <CancelOrderDialog
-        order={cancelOrderTarget}
-        controlContext={engine.data?.control_context}
+        order={
+          !engine.error &&
+          !portfolio.error &&
+          portfolio.data?.status === 'ok' &&
+          cancelOrderTarget?.context &&
+          cancelOrderTarget.context === engine.data?.control_context
+            ? cancelOrderTarget.value
+            : null
+        }
+        controlContext={cancelOrderTarget?.context}
         onClose={() => setCancelOrderTarget(null)}
       />
       <CancelStrategyEntriesDialog
-        strategy={cancelStrategyTarget}
+        controlContext={cancelStrategyTarget?.context}
+        strategy={
+          !engine.error &&
+          !portfolio.error &&
+          portfolio.data?.status === 'ok' &&
+          cancelStrategyTarget?.context &&
+          cancelStrategyTarget.context === engine.data?.control_context
+            ? cancelStrategyTarget.value
+            : null
+        }
         onClose={() => setCancelStrategyTarget(null)}
       />
       <ConfirmDialog

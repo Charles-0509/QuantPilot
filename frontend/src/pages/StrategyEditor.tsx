@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -189,16 +189,6 @@ export default function StrategyEditor() {
       setBaselineSnapshot(nextBaseline)
       effectiveBaselineSnapshot = nextBaseline
     }
-      setUndoSnapshot(null)
-      setAssistantResetKey((count) => count + 1)
-    }
-  } else if (strategy.data && syncedSource !== strategy.data) {
-    setSyncedSource(strategy.data)
-    const loaded = strategy.data.definition
-    const normalized = parseSymbols(loaded.symbols.join(', '))
-    setDefinition(loaded)
-    setSymbolsText(loaded.symbols.join(', '))
-    setBaselineSnapshot(serializeDefinition(loaded, normalized))
     setUndoSnapshot(null)
     setAssistantResetKey((count) => count + 1)
   }
@@ -224,6 +214,8 @@ export default function StrategyEditor() {
     !readOnly && isReady && currentSnapshot !== effectiveBaselineSnapshot
 
   const applyServerStrategy = (loadedStrategy: Strategy) => {
+    setUndoSnapshot(null)
+    setAssistantResetKey((count) => count + 1)
     const loaded = loadedStrategy.definition
     const normalized = parseSymbols(loaded.symbols.join(', '))
     setDefinition(loaded)

@@ -226,8 +226,10 @@ export function ClosePositionDialog({
 
 export function CancelStrategyEntriesDialog({
   strategy,
+  controlContext,
   onClose,
 }: {
+  controlContext?: string
   strategy: Strategy | null
   onClose: () => void
 }) {
@@ -241,6 +243,7 @@ export function CancelStrategyEntriesDialog({
         `/api/strategies/${encodeURIComponent(target.id)}/cancel-entries`,
         {
           method: 'POST',
+          body: JSON.stringify({ control_context: controlContext }),
         },
       ),
     onSuccess: (_data, target) => {

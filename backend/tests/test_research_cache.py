@@ -14,8 +14,11 @@ from app.schemas import RuleDefinition
 from app.services import backtest, indicators, research, rules
 from app.services.backtest_artifacts import run_stock_backtest
 from fastapi.testclient import TestClient
-from tests.test_auth import auth_app, csrf_header, setup  # noqa: F401
+from tests.test_auth import auth_app as auth_fixture
+from tests.test_auth import csrf_header, setup
 from tests.test_intrabar_fills import limit_rule, minutes, scenario
+
+auth_app = auth_fixture
 
 SWEEP_DEFINITION = {
     "name": "缓存回归策略",
@@ -102,7 +105,7 @@ class StudyBroker:
 
 
 def test_add_trials_and_evaluate_study_match_uncached_runs_bit_for_bit(
-    auth_app,  # noqa: F811
+    auth_app,
     monkeypatch,
 ) -> None:
     app, sessions = auth_app
@@ -208,7 +211,7 @@ def test_add_trials_and_evaluate_study_match_uncached_runs_bit_for_bit(
 
 
 def test_sweep_and_evaluation_do_not_repeat_window_normalization_or_unchanged_indicators(
-    auth_app,  # noqa: F811
+    auth_app,
     monkeypatch,
 ) -> None:
     app, sessions = auth_app

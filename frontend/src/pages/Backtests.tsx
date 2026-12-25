@@ -601,7 +601,14 @@ export default function Backtests() {
       setAdvancedOpen(true)
       return
     }
-    if (brokerUnconfigured || !selectedStrategy || symbolError || !start || !end || start >= end)
+    if (
+      brokerUnconfigured ||
+      !selectedStrategy ||
+      symbolError ||
+      !start ||
+      !end ||
+      start >= end
+    )
       return
     run.mutate()
   }
@@ -1717,29 +1724,31 @@ export default function Backtests() {
       )}
 
       {activeTab === 'history' && (
-<SubTabPanel idPrefix="backtests-tabs" tabId="history">        <BacktestHistory
-          items={history.data || []}
-          activeId={activeRunId}
-          compareIds={compareIds}
-          onToggleCompare={toggleCompareId}
-          onClearCompare={() => setCompareIds([])}
-          strategies={available}
-          strategyNames={strategyNames}
-          error={history.error}
-          retrying={history.isFetching}
-          onRetry={() => history.refetch()}
-          onCloneTemplate={(id) => cloneTemplate.mutate(id)}
-          cloningTemplate={cloneTemplate.isPending}
-          clonedNotice={clonedNotice}
-          onOpenResearch={() => setActiveTab('research')}
-          onSelect={(id) => {
-            setActiveRunId(id)
-            setTradePage(0)
-            setResultTab('overview')
-            setActiveTab('run')
-          }}
-        />
-</SubTabPanel>
+        <SubTabPanel idPrefix="backtests-tabs" tabId="history">
+          {' '}
+          <BacktestHistory
+            items={history.data || []}
+            activeId={activeRunId}
+            compareIds={compareIds}
+            onToggleCompare={toggleCompareId}
+            onClearCompare={() => setCompareIds([])}
+            strategies={available}
+            strategyNames={strategyNames}
+            error={history.error}
+            retrying={history.isFetching}
+            onRetry={() => history.refetch()}
+            onCloneTemplate={(id) => cloneTemplate.mutate(id)}
+            cloningTemplate={cloneTemplate.isPending}
+            clonedNotice={clonedNotice}
+            onOpenResearch={() => setActiveTab('research')}
+            onSelect={(id) => {
+              setActiveRunId(id)
+              setTradePage(0)
+              setResultTab('overview')
+              setActiveTab('run')
+            }}
+          />
+        </SubTabPanel>
       )}
 
       <ConfirmDialog

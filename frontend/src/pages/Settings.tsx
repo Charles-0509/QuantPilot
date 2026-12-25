@@ -62,7 +62,6 @@ export default function SettingsPage() {
   const connection = useQuery({
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
-    refetchInterval: 15000,
   })
   const config = useQuery({
     queryKey: ['connection-config'],

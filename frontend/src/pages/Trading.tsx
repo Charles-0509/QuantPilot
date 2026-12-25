@@ -43,15 +43,19 @@ import {
 import ConfirmDialog from '../components/ConfirmDialog'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
+import { useWsAwareRefetchInterval } from '../components/shellContext'
 
 export default function Trading() {
   const [searchParams] = useSearchParams()
   const linkedStrategy = searchParams.get('strategy') || ''
   const client = useQueryClient()
+  const engineInterval = useWsAwareRefetchInterval(5000, 60_000)
+  const signalsInterval = useWsAwareRefetchInterval(8000, false)
+  const portfolioInterval = useWsAwareRefetchInterval(8000, 60_000)
   const engine = useQuery({
     queryKey: ['engine'],
     queryFn: () => api<EngineStatus>('/api/engine'),
-    refetchInterval: 5000,
+    refetchInterval: engineInterval,
   })
   const strategies = useQuery({
     queryKey: ['strategies'],
@@ -72,13 +76,13 @@ export default function Trading() {
   const signals = useQuery({
     queryKey: ['signals'],
     queryFn: () => api<SignalRow[]>('/api/signals?limit=80'),
-    refetchInterval: 8000,
+    refetchInterval: signalsInterval,
   })
   const portfolio = useQuery({
     queryKey: ['portfolio'],
     queryFn: () => api<PortfolioSnapshot>('/api/portfolio'),
     retry: false,
-    refetchInterval: 8000,
+    refetchInterval: portfolioInterval,
   })
   const action = useMutation({
     mutationFn: ({

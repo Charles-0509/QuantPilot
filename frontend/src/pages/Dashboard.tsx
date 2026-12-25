@@ -41,7 +41,7 @@ import {
 import { portfolioReady } from '../components/portfolioHelpers'
 import ExecutionIncidents from '../components/ExecutionIncidents'
 import { ProtectionPanel } from '../components/RiskActions'
-import { useWsStatus } from '../components/shellContext'
+import { useWsStatus, wsAwareRefetchInterval } from '../components/shellContext'
 
 export default function Dashboard() {
   const wsStatus = useWsStatus()
@@ -53,7 +53,7 @@ export default function Dashboard() {
     queryKey: ['dashboard'],
     queryFn: () => api<DashboardData>('/api/dashboard'),
     retry: false,
-    refetchInterval: 10000,
+    refetchInterval: wsAwareRefetchInterval(wsStatus, 10_000, 60_000),
   })
   if (query.isLoading) return <Loading label="正在同步券商账户" />
   if (query.error)

@@ -8,6 +8,7 @@ import type {
   RiskActionItem,
 } from '../types'
 import { Badge, Card, Empty, ErrorPanel, Loading } from './UI'
+import { useWsAwareRefetchInterval } from './shellContext'
 
 const KIND_LABELS: Record<RiskAction['kind'], string> = {
   circuit_breaker: '自动熔断',
@@ -251,10 +252,11 @@ function RiskActionCard({ action }: { action: RiskAction }) {
 }
 
 export default function RiskActions({ limit = 10 }: { limit?: number }) {
+  const refetchInterval = useWsAwareRefetchInterval(15_000, false)
   const query = useQuery({
     queryKey: ['risk-actions', limit],
     queryFn: () => api<RiskAction[]>(`/api/risk/actions?limit=${limit}`),
-    refetchInterval: 15000,
+    refetchInterval,
   })
   if (query.isLoading) return <Loading label="正在核对处置记录" />
   if (query.error) return <ErrorPanel message={query.error.message} />

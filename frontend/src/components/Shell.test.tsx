@@ -111,25 +111,172 @@ describe('Shell connection status', () => {
     expect(screen.getByText('QuantPilot 服务在线')).toBeInTheDocument()
   })
 
-  it('invalidates portfolio, signals, risk-actions, performance, and dashboard on live WebSocket events', async () => {
+  it('coalesces rapid signal and trade_update bursts into one invalidation per affected query key', async () => {
+    vi.useFakeTimers()
     const { client } = renderShell()
     const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
 
-    await screen.findByText('QuantPilot 服务在线')
+    await act(async () => {
+      await Promise.resolve()
+    })
     const socket = sockets[0]
     expect(socket).toBeDefined()
 
-    for (const event of ['signal', 'trade_update', 'engine', 'connection']) {
-      invalidateSpy.mockClear()
+    // Burst of 10 signal events within 300ms
+    invalidateSpy.mockClear()
+    for (let i = 0; i < 10; i += 1) {
       act(() => {
-        socket.onmessage?.({ data: JSON.stringify({ event }) } as MessageEvent)
+        socket.onmessage?.({
+          data: JSON.stringify({ event: 'signal', data: { id: i } }),
+        } as MessageEvent)
       })
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['signals'] })
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['risk-actions'] })
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['performance'] })
+      if (i < 9) {
+        act(() => {
+          vi.advanceTimersByTime(30)
+        })
+      }
     }
+    // No synchronous invalidation before the coalescing window elapses
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['signals'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ['risk-actions'],
+    })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ['performance'],
+    })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['engine'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['connection'] })
+
+    // Burst of trade_update events coalesces to its affected keys only
+    invalidateSpy.mockClear()
+    for (let i = 0; i < 5; i += 1) {
+      act(() => {
+        socket.onmessage?.({
+          data: JSON.stringify({ event: 'trade_update', data: { id: i } }),
+        } as MessageEvent)
+      })
+    }
+    expect(invalidateSpy).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(400)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['signals'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['performance'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['engine'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['connection'] })
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ['risk-actions'],
+    })
+
+    // Engine event maps only to engine, dashboard, risk-actions
+    invalidateSpy.mockClear()
+    act(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({ event: 'engine' }),
+      } as MessageEvent)
+      vi.advanceTimersByTime(400)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['risk-actions'] })
+
+    // Connection event maps only to connection, engine, dashboard, portfolio
+    invalidateSpy.mockClear()
+    act(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({ event: 'connection' }),
+      } as MessageEvent)
+      vi.advanceTimersByTime(400)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
+
+    // Backtest event maps to backtests + specific backtest id
+    invalidateSpy.mockClear()
+    act(() => {
+      socket.onmessage?.({
+        data: JSON.stringify({ event: 'backtest', data: { id: 'run-7' } }),
+      } as MessageEvent)
+      vi.advanceTimersByTime(400)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(2)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['backtests'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['backtest', 'run-7'],
+    })
+  })
+
+  it('triggers a single catch-up invalidation when WebSocket reconnects and slows Shell polling while connected', async () => {
+    vi.useFakeTimers()
+    const { client } = renderShell()
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const firstSocket = sockets[0]
+    expect(firstSocket).toBeDefined()
+
+    // Initial connect does not trigger redundant catch-up invalidations
+    invalidateSpy.mockClear()
+    act(() => {
+      firstSocket.onopen?.()
+      vi.advanceTimersByTime(500)
+    })
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    // While connected, /api/connection (60s) and /api/health (120s) do not poll over 45s
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/connection'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/health'),
+    ).toHaveLength(0)
+
+    // Disconnect -> fallback polling restores (connection every 15s, health every 30s)
+    act(() => {
+      firstSocket.onclose?.({ code: 1006 } as CloseEvent)
+    })
+    expect(screen.getByTestId('ws-status')).toHaveTextContent('reconnecting')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000)
+    })
+    expect(sockets).toHaveLength(2)
+
+    // Reconnect triggers one catch-up invalidation of live queries
+    invalidateSpy.mockClear()
+    act(() => {
+      sockets[1].onopen?.()
+      vi.advanceTimersByTime(400)
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(7)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['signals'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['risk-actions'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['performance'] })
   })
 
   it('tracks WebSocket state and does not schedule retries on 4401 unauthorized close', async () => {

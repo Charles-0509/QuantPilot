@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,10 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Risk from './Risk'
 import { ToastProvider } from '../components/Toast'
+import {
+  WsStatusContext,
+  type WsConnectionState,
+} from '../components/shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
@@ -40,7 +45,10 @@ function LocationSpy() {
   return <div data-testid="location-search">{location.search}</div>
 }
 
-function renderRisk(url = '/risk') {
+function renderRisk(
+  url = '/risk',
+  wsStatus: WsConnectionState = 'disconnected',
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -50,8 +58,10 @@ function renderRisk(url = '/risk') {
       <ToastProvider>
         <MemoryRouter initialEntries={[url]}>
           <QueryClientProvider client={client}>
-            <Risk />
-            <LocationSpy />
+            <WsStatusContext.Provider value={wsStatus}>
+              <Risk />
+              <LocationSpy />
+            </WsStatusContext.Provider>
           </QueryClientProvider>
         </MemoryRouter>
       </ToastProvider>,
@@ -65,6 +75,7 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
   })
   afterEach(() => {
     cleanup()
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -344,5 +355,76 @@ describe('Risk page semantic callouts, toggle switch, and error display', () => 
     const submitted = JSON.parse(String(putCall?.[1]?.body))
     expect(submitted.max_symbol_pct).toBe(15)
     expect(submitted.cash_sweep_enabled).toBe(false)
+  })
+
+  it('slows Risk and RiskActions polling when WebSocket is connected and restores fallback intervals when disconnected', async () => {
+    vi.useFakeTimers()
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          broker: 'alpaca',
+          paper: true,
+          control_context: 'alpaca:paper',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          status: 'ok',
+          as_of: 'now',
+          source: 'alpaca',
+          paper: true,
+          errors: [],
+          checks: [],
+        })
+      if (path === '/api/risk-settings') return Promise.resolve(baseRisk)
+      if (path === '/api/cash-sweep/status')
+        return Promise.resolve({ state: 'ready', reason: 'ok' })
+      return Promise.resolve([])
+    })
+
+    renderRisk('/risk', 'connected')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(35_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/engine'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/portfolio'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/cash-sweep/status'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/risk/actions')),
+    ).toHaveLength(0)
+
+    cleanup()
+    renderRisk('/risk', 'disconnected')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/engine').length,
+    ).toBeGreaterThanOrEqual(6)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/portfolio').length,
+    ).toBeGreaterThanOrEqual(3)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/cash-sweep/status')
+        .length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/risk/actions'))
+        .length,
+    ).toBeGreaterThanOrEqual(2)
   })
 })

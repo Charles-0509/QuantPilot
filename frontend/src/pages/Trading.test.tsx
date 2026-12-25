@@ -1,7 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  WsStatusContext,
+  type WsConnectionState,
+} from '../components/shellContext'
 import Trading from './Trading'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -11,21 +15,29 @@ vi.mock('../api', () => ({
   money: (value: unknown) => String(value),
 }))
 
-function renderPage(url = '/trading') {
+function renderPage(
+  url = '/trading',
+  wsStatus: WsConnectionState = 'disconnected',
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <MemoryRouter initialEntries={[url]}>
       <QueryClientProvider client={client}>
-        <Trading />
+        <WsStatusContext.Provider value={wsStatus}>
+          <Trading />
+        </WsStatusContext.Provider>
       </QueryClientProvider>
     </MemoryRouter>,
   )
 }
 
 describe('Trading operational status', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
   beforeEach(() => {
     api.mockReset()
   })
@@ -209,5 +221,85 @@ describe('Trading operational status', () => {
     renderPage('/trading')
     const emptyLink = await screen.findByRole('link', { name: '前往策略库' })
     expect(emptyLink).toHaveAttribute('href', '/strategies')
+  })
+
+  it('slows or pauses polling when WebSocket is connected and restores fallback intervals when reconnecting', async () => {
+    vi.useFakeTimers()
+    api.mockImplementation((path: string) => {
+      if (path === '/api/engine')
+        return Promise.resolve({
+          status: 'running',
+          operational_status: 'running',
+          reason: '正常',
+        })
+      if (path === '/api/portfolio')
+        return Promise.resolve({
+          status: 'ok',
+          as_of: 'now',
+          source: 'alpaca',
+          paper: true,
+          errors: [],
+          checks: [],
+          orders: [],
+        })
+      return Promise.resolve([])
+    })
+
+    const { rerender } = renderPage('/trading', 'connected')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+
+    // While connected, advance 30s: no engine (60s), portfolio (60s), signals (paused), or risk-actions (paused) polls
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/engine'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/portfolio'),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/signals')),
+    ).toHaveLength(0)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/risk/actions')),
+    ).toHaveLength(0)
+
+    // Switch to reconnecting -> fallback intervals restore (5s engine, 8s signals/portfolio, 15s risk-actions)
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    rerender(
+      <MemoryRouter initialEntries={['/trading']}>
+        <QueryClientProvider client={client}>
+          <WsStatusContext.Provider value="reconnecting">
+            <Trading />
+          </WsStatusContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    api.mockClear()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(16_000)
+    })
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/engine').length,
+    ).toBeGreaterThanOrEqual(3)
+    expect(
+      api.mock.calls.filter(([path]) => path === '/api/portfolio').length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/signals')).length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(
+      api.mock.calls.filter(([path]) => path.startsWith('/api/risk/actions'))
+        .length,
+    ).toBeGreaterThanOrEqual(1)
   })
 })

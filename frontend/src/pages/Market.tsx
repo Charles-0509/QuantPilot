@@ -103,7 +103,6 @@ export default function Market() {
   const connection = useQuery({
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
-    refetchInterval: 15000,
     retry: false,
   })
   const connectionView = connectionPresentation(connection.data ?? undefined)
@@ -129,8 +128,17 @@ export default function Market() {
         `/api/market/watch-quotes?symbols=${encodeURIComponent(quoteSymbols.join(','))}`,
       ),
     enabled: !brokerUnconfigured && quoteSymbols.length > 0,
-    refetchInterval: 15000,
+    refetchInterval: (query) => {
+      const list = query.state.data?.quotes || []
+      const closed =
+        list.length > 0 && list.every((quote) => quote.session === 'closed')
+      return closed ? 60_000 : 20_000
+    },
   })
+  const quoteList = quotes.data?.quotes || []
+  const marketClosed =
+    quoteList.length > 0 &&
+    quoteList.every((quote) => quote.session === 'closed')
   const quoteMap = useMemo(
     () =>
       Object.fromEntries(
@@ -145,9 +153,11 @@ export default function Market() {
         `/api/market/detail?symbol=${encodeURIComponent(symbol)}`,
       ),
     enabled: !brokerUnconfigured,
-    refetchInterval: 15000,
+    refetchInterval: false,
     retry: false,
   })
+  const barsRefetchInterval =
+    timeframe === '1Day' ? 900_000 : marketClosed ? 300_000 : 15_000
   const bars = useQuery({
     queryKey: ['bars', symbol, timeframe, marketData.data?.source],
     queryFn: () =>
@@ -156,7 +166,7 @@ export default function Market() {
       ),
     enabled: !brokerUnconfigured,
     retry: false,
-    refetchInterval: 15000,
+    refetchInterval: barsRefetchInterval,
   })
   const addCurrent = useMutation({
     mutationFn: () =>
@@ -328,7 +338,9 @@ export default function Market() {
             ? ' · 等待配置券商连接'
             : bars.error || barsResponse?.stale
               ? ' · 刷新未成功，当前为缓存'
-              : ' · 每15秒刷新'}
+              : barsRefetchInterval >= 60_000
+                ? ` · 每${Math.round(barsRefetchInterval / 60_000)}分钟刷新`
+                : ` · 每${Math.round(barsRefetchInterval / 1000)}秒刷新`}
           {marketData.data ? ` · ${marketData.data.label}` : ''}
         </p>
       </section>

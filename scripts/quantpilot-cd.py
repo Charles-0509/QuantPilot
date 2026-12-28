@@ -224,7 +224,7 @@ def deploy(image, tag, before):
         else:
             raise RuntimeError("health check timeout")
         health = json.loads(run("docker", "exec", "quantpilot", "curl", "-fsS", "http://127.0.0.1:10000/api/health"))
-        if health.get("release") != tag or read_state(DB) != before:
+        if health.get("release") != tag or snapshot(DB) != before:
             raise RuntimeError("post-deploy identity or state check failed")
         (STATE / "last-release").write_text(tag + "\n")
     except Exception:
@@ -241,14 +241,15 @@ def main():
         if now.weekday() < 5 and 9 <= now.hour < 16:
             return 0
         current = (STATE / "last-release").read_text().strip() if (STATE / "last-release").exists() else "v0.0.0"
-        candidate = release_candidate(current)
+        candidate = candidate(current)
         if candidate is None:
             return 0
         tag, sha = candidate
-        before = read_state(DB)
-        backup = STATE / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{tag}"
-        copy_backup(backup)
+        before = snapshot(DB)
+        backup_dir = STATE / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{tag}"
+        backup(backup_dir)
         image = build(tag, sha)
+        rehearsal(image, backup_dir)
         deploy(image, tag, before)
         print(f"deployed {tag} {sha}")
         return 0

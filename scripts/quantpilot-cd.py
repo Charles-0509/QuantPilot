@@ -90,7 +90,7 @@ def version(tag):
     return tuple(map(int,tag[1:].split(".")))
 
 
-def candidate(current):
+def find_candidate(current):
     releases = github("/releases?per_page=50")
     eligible = [item["tag_name"] for item in releases if item.get("published_at")
                 and not item["draft"] and not item["prerelease"]
@@ -241,10 +241,10 @@ def main():
         if now.weekday() < 5 and 9 <= now.hour < 16:
             return 0
         current = (STATE / "last-release").read_text().strip() if (STATE / "last-release").exists() else "v0.0.0"
-        candidate = candidate(current)
-        if candidate is None:
+        release = find_candidate(current)
+        if release is None:
             return 0
-        tag, sha = candidate
+        tag, sha = release
         before = snapshot(DB)
         backup_dir = STATE / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{tag}"
         backup(backup_dir)

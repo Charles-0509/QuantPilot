@@ -234,7 +234,7 @@ def deploy(image, tag, before):
 
 
 def main():
-    STATE.mkdir(mode=0o700, parents=True)
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(STATE / "runner.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         now = datetime.now(UTC).astimezone(NY)

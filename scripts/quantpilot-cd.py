@@ -1,22 +1,19 @@
 #!/usr/bin/env python3
 """Pull stable QuantPilot releases on a dedicated Paper host. See docs/CD.md."""
 
-import argparse
 import fcntl
-import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 

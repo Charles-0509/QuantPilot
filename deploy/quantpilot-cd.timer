@@ -1,0 +1,11 @@
+[Unit]
+Description=Check QuantPilot stable releases
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+RandomizedDelaySec=90s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

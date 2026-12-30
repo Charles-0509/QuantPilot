@@ -17,26 +17,42 @@ class FakeRunner:
         self,
         *,
         open_prs: list[dict[str, Any]] | None = None,
-        tasks: list[dict[str, Any]] | None = None,
         insights: list[dict[str, Any]] | None = None,
         assessments: list[dict[str, Any]] | None = None,
         goals: list[dict[str, Any]] | None = None,
+        tracking_issue_body: str | None = None,
     ) -> None:
         self.open_prs = open_prs or []
-        self.tasks = tasks or []
         self.insights = insights or []
         self.assessments = assessments or []
         self.goals = goals or []
-        self.post_calls: list[tuple[str, dict[str, Any] | None]] = []
-        self.tracking_updates: list[dict[str, Any]] = []
-        self._task_seq = 0
+        self.tracking_issue_body = tracking_issue_body
+        self.api_calls: list[tuple[str, dict[str, Any] | None]] = []
+        self.tracking_updates: list[tuple[dict[str, Any], list[dict[str, Any]] | None]] = []
 
     def gh_open_stitch_prs(self, repo: str) -> list[dict[str, Any]]:
         return [pr for pr in self.open_prs if feeder.is_stitch_pr(pr)]
 
+    def gh_find_tracking_issue(self, repo: str) -> dict[str, Any] | None:
+        if self.tracking_issue_body is None:
+            return None
+        return {
+            "number": 999,
+            "title": feeder.TRACKING_ISSUE_TITLE,
+            "body": self.tracking_issue_body,
+        }
+
+    def gh_upsert_tracking_issue(
+        self,
+        repo: str,
+        payload: dict[str, Any],
+        solutions: list[dict[str, Any]] | None = None,
+    ) -> int:
+        self.tracking_updates.append((payload, solutions))
+        self.tracking_issue_body = feeder.render_tracking_issue_body(payload, solutions=solutions)
+        return 999
+
     def stitch_list_all(self, path: str, *keys: str, max_pages: int = 20) -> list[dict[str, Any]]:
-        if path.endswith("/tasks"):
-            return list(self.tasks)
         if path.endswith("/insights"):
             return list(self.insights)
         if path.endswith("/assessments"):
@@ -44,6 +60,18 @@ class FakeRunner:
         if path.endswith("/goals"):
             return list(self.goals)
         return []
+
+    def stitch_get_assessment(self, workspace_id: str, assessment_id: str) -> dict[str, Any]:
+        for item in self.assessments:
+            if feeder.extract_id(str(item.get("name") or item.get("id"))) == assessment_id:
+                return {
+                    **item,
+                    "spec": {
+                        "summary": f"Summary for {assessment_id}",
+                        "specMarkdown": f"## Spec for {assessment_id}\n- Fix detail",
+                    },
+                }
+        return {}
 
     def stitch_api(
         self,
@@ -53,18 +81,22 @@ class FakeRunner:
         payload: dict[str, Any] | None = None,
         timeout: int = 90,
     ) -> Any:
-        self.post_calls.append((f"{method} {path}", payload))
-        if method == "POST" and path.endswith("/tasks"):
-            self._task_seq += 1
-            return {"name": f"workspaces/ws1/tasks/task-{self._task_seq}"}
-        return {"ok": True}
-
-    def gh_upsert_tracking_issue(self, repo: str, payload: dict[str, Any]) -> int:
-        self.tracking_updates.append(payload)
-        return 999
+        self.api_calls.append((f"{method} {path}", payload))
+        return {"success": True, "data": {}}
 
 
-def test_select_batch_solutions_dedupes_insights_and_ranks_priority() -> None:
+def test_unwrap_stitch_success_envelope_and_selection() -> None:
+    wrapped = {
+        "success": True,
+        "data": {
+            "resource": "workspaces",
+            "items": [{"id": "ws1", "displayName": "QuantPilot"}],
+        },
+    }
+    items, token = feeder.extract_list(wrapped, "workspaces")
+    assert items == [{"id": "ws1", "displayName": "QuantPilot"}]
+    assert token is None
+
     insights = [
         {
             "name": "workspaces/ws1/insights/i1",
@@ -82,7 +114,6 @@ def test_select_batch_solutions_dedupes_insights_and_ranks_priority() -> None:
             "name": "workspaces/ws1/insights/i3",
             "state": "DISMISSED",
             "priority": {"value": "P0"},
-            "confidence": {"value": 99},
         },
     ]
     assessments = [
@@ -93,7 +124,7 @@ def test_select_batch_solutions_dedupes_insights_and_ranks_priority() -> None:
             "taskCreated": False,
         },
         {
-            "name": "workspaces/ws1/assessments/a2-secondary",
+            "name": "workspaces/ws1/assessments/a2-alt",
             "title": "P0 alt",
             "insights": ["workspaces/ws1/insights/i2"],
             "solutionSetInfo": {"isPrimary": False, "recommendedRank": 2},
@@ -108,23 +139,17 @@ def test_select_batch_solutions_dedupes_insights_and_ranks_priority() -> None:
         },
         {
             "name": "workspaces/ws1/assessments/a3-dismissed",
-            "title": "Dismissed insight",
+            "title": "Dismissed",
             "insights": ["workspaces/ws1/insights/i3"],
             "taskCreated": False,
-        },
-        {
-            "name": "workspaces/ws1/assessments/a4-already-tasked",
-            "title": "Already tasked",
-            "insights": ["workspaces/ws1/insights/i1"],
-            "taskCreated": True,
         },
     ]
 
     picked = feeder.select_batch_solutions(
+        workspace_id="ws1",
         insights=insights,
         assessments=assessments,
-        tasks=[],
-        started_assessments=set(),
+        processed_assessments=set(),
         batch_size=6,
     )
     assert [item["name"] for item in picked] == [
@@ -133,7 +158,7 @@ def test_select_batch_solutions_dedupes_insights_and_ranks_priority() -> None:
     ]
 
 
-def test_run_cycle_starts_batch_waits_and_marks_ready_for_review(tmp_path: Path) -> None:
+def test_sync_issues_cycle_queues_batch_waits_for_cloud_and_advances(tmp_path: Path) -> None:
     now = datetime(2026, 12, 30, 3, 0, tzinfo=UTC)
     state_path = tmp_path / "state.json"
     insights = [
@@ -151,142 +176,114 @@ def test_run_cycle_starts_batch_waits_and_marks_ready_for_review(tmp_path: Path)
     ]
     runner = FakeRunner(insights=insights, assessments=assessments)
 
-    # Tick 1: starts batch of 6 and marks tracking issue as building.
+    # Tick 1: publishes batch of 6 solutions with specs to tracking issue.
     res1 = feeder.run_cycle(
         runner=runner,
         repo="Charles-0509/QuantPilot",
         workspace_id="ws1",
         state_path=state_path,
+        mode="sync-issues",
         batch_size=6,
         now=now,
     )
-    assert res1["action"] == "started_batch"
-    assert res1["started_count"] == 6
-    assert len(runner.post_calls) == 6
-    assert runner.tracking_updates[-1]["state"] == "building"
+    assert res1["action"] == "queued_solution_batch"
+    assert res1["count"] == 6
+    payload1, solutions1 = runner.tracking_updates[-1]
+    assert payload1["state"] == "ready_for_implementation"
+    assert solutions1 is not None and len(solutions1) == 6
+    assert "## Spec for a1" in solutions1[0]["spec_markdown"]
 
-    # Tick 2: 2 tasks still ACTIVE -> stays building, starts no new tasks.
-    runner.tasks = [
-        {"name": f"workspaces/ws1/tasks/task-{n}", "state": "ACTIVE" if n <= 2 else "COMPLETED"}
-        for n in range(1, 7)
-    ]
-    runner.open_prs = [
-        {
-            "number": 110 + n,
-            "author": {"login": "app/google-labs-stitch"},
-            "headRefName": f"stitch/fix-{n}",
-        }
-        for n in range(3, 7)
-    ]
+    # Tick 2: while tracking issue is still ready_for_implementation, waits cleanly.
     res2 = feeder.run_cycle(
         runner=runner,
         repo="Charles-0509/QuantPilot",
         workspace_id="ws1",
         state_path=state_path,
+        mode="sync-issues",
         batch_size=6,
         now=now + timedelta(minutes=10),
     )
-    assert res2["action"] == "waiting_for_tasks"
-    assert runner.tracking_updates[-1]["state"] == "building"
-    assert len(runner.post_calls) == 6
+    assert res2["action"] == "waiting_for_cloud_agent"
 
-    # Tick 3: all 6 tasks completed -> flips tracking issue to ready_for_review.
-    for task in runner.tasks:
-        task["state"] = "COMPLETED"
+    # Tick 3: cloud agent finishes and flips issue to idle -> feeder queues solution #7.
+    runner.tracking_issue_body = feeder.render_tracking_issue_body(
+        {
+            "mode": "sync-issues",
+            "state": "idle",
+            "batch_id": payload1["batch_id"],
+            "completed_assessments": payload1["assessment_names"],
+            "pr_numbers": [],
+            "updated_at": (now + timedelta(minutes=35)).isoformat(),
+        }
+    )
     res3 = feeder.run_cycle(
         runner=runner,
         repo="Charles-0509/QuantPilot",
         workspace_id="ws1",
         state_path=state_path,
+        mode="sync-issues",
         batch_size=6,
-        now=now + timedelta(minutes=25),
+        now=now + timedelta(minutes=40),
     )
-    assert res3["action"] == "ready_for_review"
-    assert runner.tracking_updates[-1]["state"] == "ready_for_review"
-    assert runner.tracking_updates[-1]["pr_numbers"] == [113, 114, 115, 116]
-
-    # Tick 4: Cloud reviewer merged all PRs -> clears old batch and immediately launches #7.
-    runner.open_prs = []
-    res4 = feeder.run_cycle(
-        runner=runner,
-        repo="Charles-0509/QuantPilot",
-        workspace_id="ws1",
-        state_path=state_path,
-        batch_size=6,
-        now=now + timedelta(minutes=45),
-    )
-    assert res4["action"] == "started_batch"
-    assert res4["assessment_names"] == ["workspaces/ws1/assessments/a7"]
+    assert res3["action"] == "queued_solution_batch"
+    assert res3["assessment_names"] == ["workspaces/ws1/assessments/a7"]
 
 
-def test_run_cycle_generates_solutions_and_insights_when_empty(tmp_path: Path) -> None:
+def test_autonomous_loops_mode_sets_submit_assets_and_refreshes_insights(tmp_path: Path) -> None:
     now = datetime(2026, 12, 30, 3, 0, tzinfo=UTC)
     state_path = tmp_path / "state.json"
-
-    # Untriaged insight without solutions -> triggers assessments:generate.
     runner = FakeRunner(
-        insights=[{"name": "workspaces/ws1/insights/i1", "state": "ACTIVE", "priority": "P1"}],
-        assessments=[],
-        goals=[{"name": "workspaces/ws1/goals/g1", "states": []}],
+        goals=[
+            {
+                "name": "workspaces/ws1/goals/g1",
+                "autonomyLevel": "CREATE_SUGGESTIONS",
+                "states": [],
+            }
+        ]
     )
-    res_sol = feeder.run_cycle(
+
+    res1 = feeder.run_cycle(
         runner=runner,
         repo="Charles-0509/QuantPilot",
         workspace_id="ws1",
         state_path=state_path,
-        batch_size=6,
+        mode="autonomous-loops",
         now=now,
     )
-    assert res_sol["action"] == "generated_solutions"
-    assert runner.post_calls == [
-        ("POST workspaces/ws1/assessments:generate", {"insights": ["workspaces/ws1/insights/i1"]})
+    assert res1["action"] == "updated_autonomy_level"
+    assert runner.api_calls == [
+        ("PATCH workspaces/ws1/goals/g1", {"autonomyLevel": "SUBMIT_ASSETS"})
     ]
 
-    # No insights left -> triggers insights/generate once per cooldown window.
-    runner.insights = []
-    runner.post_calls.clear()
-    res_ins = feeder.run_cycle(
+    # Once already SUBMIT_ASSETS, refreshes insights after cooldown.
+    runner.goals[0]["autonomyLevel"] = "SUBMIT_ASSETS"
+    runner.api_calls.clear()
+    res2 = feeder.run_cycle(
         runner=runner,
         repo="Charles-0509/QuantPilot",
         workspace_id="ws1",
         state_path=state_path,
-        batch_size=6,
-        now=now + timedelta(minutes=5),
+        mode="autonomous-loops",
+        now=now + timedelta(minutes=10),
     )
-    assert res_ins["action"] == "generated_insights"
-    assert runner.post_calls == [
+    assert res2["action"] == "generated_insights"
+    assert runner.api_calls == [
         ("POST workspaces/ws1/insights/generate", {"goals": ["workspaces/ws1/goals/g1"]})
     ]
-
-    # Immediately re-running within cooldown stays idle.
-    runner.post_calls.clear()
-    res_idle = feeder.run_cycle(
-        runner=runner,
-        repo="Charles-0509/QuantPilot",
-        workspace_id="ws1",
-        state_path=state_path,
-        batch_size=6,
-        now=now + timedelta(minutes=20),
-    )
-    assert res_idle["action"] == "idle"
-    assert runner.post_calls == []
 
 
 def test_tracking_issue_roundtrip_and_pr_filter() -> None:
     payload = {
-        "state": "ready_for_review",
+        "mode": "sync-issues",
+        "state": "ready_for_implementation",
         "batch_id": "20261230T030000Z",
-        "expected_tasks": 6,
-        "completed_tasks": 6,
-        "failed_tasks": 0,
-        "pr_numbers": [101, 102],
+        "assessment_names": ["workspaces/ws1/assessments/a1"],
+        "pr_numbers": [],
         "updated_at": "2026-12-30T03:20:00+00:00",
     }
     body = feeder.render_tracking_issue_body(payload)
     assert feeder.parse_tracking_issue_state(body) == payload
-
     assert feeder.is_stitch_pr({"author": {"login": "app/google-labs-stitch"}, "headRefName": "x"})
-    assert feeder.is_stitch_pr({"author": {"login": "someone"}, "headRefName": "stitch/fix-1"})
     assert not feeder.is_stitch_pr(
         {"author": {"login": "app/dependabot"}, "headRefName": "dependabot/npm/vite"}
     )

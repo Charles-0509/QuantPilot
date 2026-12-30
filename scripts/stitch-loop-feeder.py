@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
-"""Autonomous local batch feeder for Google Stitch Loop.
+"""Autonomous local Stitch Loop feeder using official CLI endpoints only.
 
-Runs on a developer machine in a Stitch-supported region (via cron, launchd,
-systemd, or ``--daemon``). Coordinates with the cloud PR review/merge agent
-through open GitHub PRs and a single ``[Stitch Autopilot] Batch Status`` issue:
+Runs on a machine in a Stitch-supported region (via cron, launchd, systemd, or
+``--daemon``). Because ``@google/stitch`` CLI intentionally restricts ``tasks``
+and ``activities`` endpoints, this feeder uses only officially supported Loop
+resources (``workspaces``, ``goals``/``loops``, ``insights``, ``assessments``/
+``solutions``) and coordinates with the cloud Antigravity scheduled agent via
+GitHub PRs and a single ``[Stitch Autopilot] Batch Status`` issue.
 
-1. Never launches a new batch while Stitch tasks are running or Stitch PRs are open.
-2. Selects a batch of 5-8 non-conflicting solutions (at most one per insight,
-   ranked by insight priority/confidence and solution recommendation rank).
-3. Starts the whole batch in parallel via ``POST v2alpha/workspaces/{id}/tasks``.
-4. Tracks task completion and flips the GitHub tracking issue from ``building``
-   to ``ready_for_review`` once all tasks in the batch finish (or time out).
-5. Automatically generates solutions for untriaged insights and refreshes loop
-   insights when the backlog empties.
+Two supported modes:
+- ``sync-issues`` (default): selects a batch of 5-8 non-conflicting Stitch
+  solutions (at most one per insight), fetches their full ``specMarkdown``, and
+  publishes them to ``[Stitch Autopilot] Batch Status`` with
+  ``state: "ready_for_implementation"``. The cloud Antigravity agent reviews,
+  implements, verifies against ``AGENTS.md``, pushes to ``main``, and resets
+  the issue to ``idle`` so this feeder launches the next batch.
+- ``autonomous-loops``: sets active loops' ``autonomyLevel`` to
+  ``SUBMIT_ASSETS`` via ``PATCH workspaces/{id}/goals/{goalId}`` and keeps
+  insights/solutions replenished so Stitch Loop submits PRs natively for the
+  cloud agent to review and merge.
 
-Uses only the Python 3.12 standard library plus local ``stitch`` and ``gh`` CLIs.
+Uses only the Python 3.12+ standard library plus local ``stitch`` and ``gh`` CLIs.
 """
 
 from __future__ import annotations
@@ -40,19 +46,18 @@ except ImportError:  # pragma: no cover - Windows fallback
 logger = logging.getLogger("stitch-loop-feeder")
 
 DEFAULT_REPO = "Charles-0509/QuantPilot"
+DEFAULT_MODE = "sync-issues"
 DEFAULT_BATCH_SIZE = 6
-DEFAULT_MAX_BATCH_WAIT_MINUTES = 90
 DEFAULT_INSIGHT_COOLDOWN_HOURS = 6.0
 DEFAULT_SOLUTION_COOLDOWN_MINUTES = 30.0
 DEFAULT_POLL_INTERVAL_SECONDS = 300
+MAX_SPEC_CHARS_PER_SOLUTION = 6000
 
 TRACKING_ISSUE_TITLE = "[Stitch Autopilot] Batch Status"
 STATE_MARKER_START = "<!-- stitch-autopilot-state:start -->"
 STATE_MARKER_END = "<!-- stitch-autopilot-state:end -->"
 
 STITCH_PR_AUTHORS = frozenset({"google-labs-stitch", "app/google-labs-stitch"})
-ACTIVE_TASK_STATES = frozenset({"ACTIVE", "QUEUED", "BLOCKED", "AWAITING_USER_INPUT"})
-TERMINAL_TASK_STATES = frozenset({"COMPLETED", "FAILED", "CANCELLED", "CANCELED"})
 INACTIVE_INSIGHT_STATES = frozenset({"RESOLVED", "DISMISSED"})
 INACTIVE_GOAL_STATES = frozenset({"DELETED", "ARCHIVED"})
 BUSY_GOAL_STATES = frozenset({"ANALYZING", "CREATING_ASSETS"})
@@ -60,7 +65,6 @@ BUSY_GOAL_STATES = frozenset({"ANALYZING", "CREATING_ASSETS"})
 PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 LEVEL_RANK = {"HIGH": 0, "MEDIUM": 1, "LOW": 2}
 RISK_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
-PR_URL_RE = re.compile(r"/pull/(\d+)(?:$|[/?#])")
 
 
 def utcnow() -> datetime:
@@ -92,8 +96,12 @@ def scored_value(field: Any, default: Any = None) -> Any:
 
 
 def unwrap_stitch_payload(raw: Any) -> Any:
-    """Handle both raw REST objects and ``{ok, data}`` CLI envelopes."""
-    if isinstance(raw, dict) and "data" in raw and ("ok" in raw or "meta" in raw):
+    """Handle raw REST objects and ``{success|ok, data}`` CLI envelopes."""
+    if (
+        isinstance(raw, dict)
+        and "data" in raw
+        and ("success" in raw or "ok" in raw or "meta" in raw)
+    ):
         return raw["data"]
     return raw
 
@@ -118,33 +126,6 @@ def is_stitch_pr(pr: dict[str, Any]) -> bool:
     login = str(author.get("login") if isinstance(author, dict) else author or "").lower()
     head = str(pr.get("headRefName") or "")
     return login in STITCH_PR_AUTHORS or head.startswith("stitch/")
-
-
-def is_task_active(task: dict[str, Any]) -> bool:
-    if task.get("archived"):
-        return False
-    state = str(task.get("state") or "").upper()
-    if state in TERMINAL_TASK_STATES:
-        return False
-    if state in ACTIVE_TASK_STATES:
-        return True
-    # Unknown non-empty state is treated conservatively as active.
-    return bool(state)
-
-
-def extract_pr_numbers_from_task(task: dict[str, Any]) -> list[int]:
-    numbers: list[int] = []
-    for artifact in task.get("artifacts") or []:
-        if not isinstance(artifact, dict):
-            continue
-        pr = artifact.get("pullRequest")
-        if not isinstance(pr, dict):
-            continue
-        url = str(pr.get("url") or "")
-        match = PR_URL_RE.search(url)
-        if match:
-            numbers.append(int(match.group(1)))
-    return numbers
 
 
 def _solution_sort_key(
@@ -181,23 +162,31 @@ def _solution_sort_key(
         rank_val,
         LEVEL_RANK.get(value_level, 2),
         RISK_RANK.get(risk_level, 1),
-        str(solution.get("name") or ""),
+        str(solution.get("name") or solution.get("id") or ""),
     )
+
+
+def canonical_resource_name(item: dict[str, Any], workspace_id: str, collection: str) -> str:
+    name = str(item.get("name") or "").strip()
+    if name:
+        return name
+    item_id = str(item.get("id") or "").strip()
+    return f"workspaces/{workspace_id}/{collection}/{item_id}" if item_id else ""
 
 
 def select_batch_solutions(
     *,
+    workspace_id: str,
     insights: list[dict[str, Any]],
     assessments: list[dict[str, Any]],
-    tasks: list[dict[str, Any]],
-    started_assessments: set[str],
+    processed_assessments: set[str],
     batch_size: int,
 ) -> list[dict[str, Any]]:
     """Choose up to ``batch_size`` non-overlapping solutions (at most one per insight)."""
     insights_by_name: dict[str, dict[str, Any]] = {}
     inactive_insights: set[str] = set()
     for insight in insights:
-        name = str(insight.get("name") or "")
+        name = canonical_resource_name(insight, workspace_id, "insights")
         if not name:
             continue
         state = str(insight.get("state") or "ACTIVE").upper()
@@ -206,31 +195,22 @@ def select_batch_solutions(
         else:
             insights_by_name[name] = insight
 
-    tasked_assessments: set[str] = set(started_assessments)
-    tasked_insights: set[str] = set()
-    for task in tasks:
-        for key in ("assessment", "solution"):
-            ref = task.get(key)
-            if isinstance(ref, str) and ref:
-                tasked_assessments.add(ref)
-        if is_task_active(task):
-            for ins in task.get("insights") or []:
-                if isinstance(ins, str) and ins:
-                    tasked_insights.add(ins)
-
+    processed_ids = {extract_id(ref) for ref in processed_assessments if ref}
     eligible: list[dict[str, Any]] = []
     for item in assessments:
-        name = str(item.get("name") or "")
+        name = canonical_resource_name(item, workspace_id, "assessments")
         if not name:
             continue
-        if item.get("taskCreated") or name in tasked_assessments:
+        if (
+            item.get("taskCreated")
+            or name in processed_assessments
+            or extract_id(name) in processed_ids
+        ):
             continue
         linked = [str(ref) for ref in (item.get("insights") or []) if ref]
         if linked and all(ref in inactive_insights for ref in linked):
             continue
-        if any(ref in tasked_insights for ref in linked):
-            continue
-        eligible.append(item)
+        eligible.append({**item, "name": name})
 
     eligible.sort(key=lambda item: _solution_sort_key(item, insights_by_name))
 
@@ -249,6 +229,7 @@ def select_batch_solutions(
 
 def find_insights_needing_solutions(
     *,
+    workspace_id: str,
     insights: list[dict[str, Any]],
     assessments: list[dict[str, Any]],
     recent_generated_insights: dict[str, str],
@@ -261,12 +242,13 @@ def find_insights_needing_solutions(
         for ref in item.get("insights") or []:
             if isinstance(ref, str) and ref:
                 covered.add(ref)
+                covered.add(extract_id(ref))
 
     cutoff = now - timedelta(minutes=cooldown_minutes)
     candidates: list[dict[str, Any]] = []
     for insight in insights:
-        name = str(insight.get("name") or "")
-        if not name or name in covered:
+        name = canonical_resource_name(insight, workspace_id, "insights")
+        if not name or name in covered or extract_id(name) in covered:
             continue
         state = str(insight.get("state") or "ACTIVE").upper()
         if state in INACTIVE_INSIGHT_STATES:
@@ -274,7 +256,7 @@ def find_insights_needing_solutions(
         last_gen = parse_iso(recent_generated_insights.get(name))
         if last_gen is not None and last_gen > cutoff:
             continue
-        candidates.append(insight)
+        candidates.append({**insight, "name": name})
 
     candidates.sort(
         key=lambda item: (
@@ -286,12 +268,46 @@ def find_insights_needing_solutions(
     return candidates[:limit]
 
 
-def render_tracking_issue_body(payload: dict[str, Any]) -> str:
+def summarize_solution_for_issue(
+    solution: dict[str, Any],
+    insights_by_name: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    spec = solution.get("spec") or {}
+    summary = str(spec.get("summary") or "").strip()
+    markdown = str(spec.get("specMarkdown") or "").strip()
+    if len(markdown) > MAX_SPEC_CHARS_PER_SOLUTION:
+        markdown = markdown[:MAX_SPEC_CHARS_PER_SOLUTION].rstrip() + "\n...(truncated)"
+    comp = solution.get("comparisonData") or {}
+    linked_insights = []
+    for ref in solution.get("insights") or []:
+        ins = insights_by_name.get(ref) or {}
+        linked_insights.append(
+            {
+                "name": ref,
+                "title": str(ins.get("title") or extract_id(ref)),
+                "priority": str(scored_value(ins.get("priority"), "P3")),
+            }
+        )
+    return {
+        "name": str(solution.get("name") or ""),
+        "id": extract_id(str(solution.get("name") or "")),
+        "title": str(solution.get("title") or extract_id(str(solution.get("name") or ""))),
+        "summary": summary,
+        "spec_markdown": markdown,
+        "value": (comp.get("value") or {}).get("level"),
+        "scope": (comp.get("scope") or {}).get("level"),
+        "risk": (comp.get("risk") or {}).get("level"),
+        "insights": linked_insights,
+    }
+
+
+def render_tracking_issue_body(
+    payload: dict[str, Any],
+    solutions: list[dict[str, Any]] | None = None,
+) -> str:
     state = payload.get("state", "idle")
+    mode = payload.get("mode", DEFAULT_MODE)
     batch_id = payload.get("batch_id") or "—"
-    expected = payload.get("expected_tasks", 0)
-    completed = payload.get("completed_tasks", 0)
-    failed = payload.get("failed_tasks", 0)
     prs = payload.get("pr_numbers") or []
     pr_text = ", ".join(f"#{num}" for num in prs) if prs else "无"
     updated_at = payload.get("updated_at") or utcnow().isoformat()
@@ -300,16 +316,51 @@ def render_tracking_issue_body(payload: dict[str, Any]) -> str:
     lines = [
         "# Stitch Loop Autopilot — Batch Coordination Status",
         "",
-        "本 Issue 由本地 `scripts/stitch-loop-feeder.py` 与云端自动审校合并 Agent 共同维护，请勿手动删除。",
+        "本 Issue 由本地 `scripts/stitch-loop-feeder.py` 与云端自动审校/实现合并 Agent 共同维护，请勿手动删除。",
         "",
+        f"- **Mode**: `{mode}`",
         f"- **State**: `{state}`",
         f"- **Batch ID**: `{batch_id}`",
-        f"- **Tasks**: `{completed}` completed / `{failed}` failed / `{expected}` expected",
+        f"- **Batch Solutions**: `{len(payload.get('assessment_names') or [])}`",
         f"- **Open Stitch PRs**: {pr_text}",
         f"- **Updated (UTC)**: `{updated_at}`",
     ]
     if note:
         lines.append(f"- **Note**: {note}")
+
+    if solutions:
+        lines.extend(["", "## Queued Stitch Solutions", ""])
+        for idx, item in enumerate(solutions, start=1):
+            lines.append(f"### {idx}. {item['title']} (`{item['id']}`)")
+            meta = []
+            if item.get("value"):
+                meta.append(f"Value: `{item['value']}`")
+            if item.get("scope"):
+                meta.append(f"Scope: `{item['scope']}`")
+            if item.get("risk"):
+                meta.append(f"Risk: `{item['risk']}`")
+            if item.get("insights"):
+                ins_desc = ", ".join(
+                    f"[{ins['priority']}] {ins['title']}" for ins in item["insights"]
+                )
+                meta.append(f"Insights: {ins_desc}")
+            if meta:
+                lines.append("- " + " · ".join(meta))
+            if item.get("summary"):
+                lines.extend(["", item["summary"]])
+            if item.get("spec_markdown"):
+                lines.extend(
+                    [
+                        "",
+                        "<details><summary>Spec Markdown</summary>",
+                        "",
+                        item["spec_markdown"],
+                        "",
+                        "</details>",
+                    ]
+                )
+            lines.append("")
+
     lines.extend(
         [
             "",
@@ -345,7 +396,7 @@ class CommandError(RuntimeError):
 
 
 class CommandRunner:
-    """Thin subprocess wrapper for ``stitch`` and ``gh`` CLIs."""
+    """Thin subprocess wrapper for official ``stitch`` and ``gh`` CLIs."""
 
     def __init__(self, *, stitch_bin: str = "stitch", gh_bin: str = "gh") -> None:
         self.stitch_bin = stitch_bin
@@ -396,6 +447,11 @@ class CommandRunner:
             page_token = next_token
         return items
 
+    def stitch_get_assessment(self, workspace_id: str, assessment_id: str) -> dict[str, Any]:
+        raw = self.stitch_api(f"workspaces/{workspace_id}/assessments/{assessment_id}")
+        unwrapped = unwrap_stitch_payload(raw)
+        return unwrapped if isinstance(unwrapped, dict) else {}
+
     def gh_open_stitch_prs(self, repo: str) -> list[dict[str, Any]]:
         raw = self.run_json(
             [
@@ -441,8 +497,13 @@ class CommandRunner:
                 return issue
         return None
 
-    def gh_upsert_tracking_issue(self, repo: str, payload: dict[str, Any]) -> int | None:
-        body = render_tracking_issue_body(payload)
+    def gh_upsert_tracking_issue(
+        self,
+        repo: str,
+        payload: dict[str, Any],
+        solutions: list[dict[str, Any]] | None = None,
+    ) -> int | None:
+        body = render_tracking_issue_body(payload, solutions=solutions)
         existing = self.gh_find_tracking_issue(repo)
         if existing is not None and existing.get("number"):
             number = int(existing["number"])
@@ -454,9 +515,8 @@ class CommandRunner:
                 check=False,
             )
             if result.returncode != 0:
-                raise CommandError(
-                    f"Failed to update tracking issue #{number}: {(result.stderr or result.stdout).strip()}"
-                )
+                detail = (result.stderr or result.stdout).strip()
+                raise CommandError(f"Failed to update tracking issue #{number}: {detail}")
             return number
 
         result = subprocess.run(
@@ -477,9 +537,8 @@ class CommandRunner:
             check=False,
         )
         if result.returncode != 0:
-            raise CommandError(
-                f"Failed to create tracking issue: {(result.stderr or result.stdout).strip()}"
-            )
+            detail = (result.stderr or result.stdout).strip()
+            raise CommandError(f"Failed to create tracking issue: {detail}")
         match = re.search(r"/issues/(\d+)", result.stdout)
         return int(match.group(1)) if match else None
 
@@ -528,35 +587,27 @@ def resolve_workspace_id(
 
 
 def load_state(path: Path) -> dict[str, Any]:
+    defaults: dict[str, Any] = {
+        "processed_assessments": [],
+        "solution_generation_at": {},
+        "last_insight_generation_at": None,
+    }
     if not path.is_file():
-        return {
-            "current_batch": None,
-            "started_assessments": [],
-            "solution_generation_at": {},
-            "last_insight_generation_at": None,
-        }
+        return defaults
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {
-            "current_batch": None,
-            "started_assessments": [],
-            "solution_generation_at": {},
-            "last_insight_generation_at": None,
-        }
-    data.setdefault("current_batch", None)
-    data.setdefault("started_assessments", [])
-    data.setdefault("solution_generation_at", {})
-    data.setdefault("last_insight_generation_at", None)
+        return defaults
+    for key, value in defaults.items():
+        data.setdefault(key, value)
     return data
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Cap history lists to keep state file compact over long-running operation.
-    started = list(dict.fromkeys(state.get("started_assessments") or []))
-    if len(started) > 500:
-        state["started_assessments"] = started[-500:]
+    processed = list(dict.fromkeys(state.get("processed_assessments") or []))
+    if len(processed) > 1000:
+        state["processed_assessments"] = processed[-1000:]
     tmp = path.with_suffix(".tmp")
     tmp.write_text(
         json.dumps(state, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -583,25 +634,44 @@ def single_instance_lock(lock_path: Path):
         handle.close()
 
 
-def _sync_tracking(
+def _maybe_generate_insights(
     *,
     runner: CommandRunner,
-    repo: str,
-    enabled: bool,
+    workspace_id: str,
+    state: dict[str, Any],
+    state_path: Path,
+    current_time: datetime,
+    insight_cooldown_hours: float,
     dry_run: bool,
-    payload: dict[str, Any],
-) -> None:
-    if not enabled:
-        return
-    if dry_run:
-        logger.info(
-            "[dry-run] Would update tracking issue: %s", json.dumps(payload, ensure_ascii=False)
+) -> dict[str, Any] | None:
+    last_gen = parse_iso(state.get("last_insight_generation_at"))
+    if last_gen is not None and (current_time - last_gen) < timedelta(hours=insight_cooldown_hours):
+        return None
+    goals = runner.stitch_list_all(f"workspaces/{workspace_id}/goals", "goals", "priorities")
+    eligible_goals: list[str] = []
+    for goal in goals:
+        name = canonical_resource_name(goal, workspace_id, "goals")
+        states = {str(item).upper() for item in (goal.get("states") or [])}
+        if not name or (states & INACTIVE_GOAL_STATES) or (states & BUSY_GOAL_STATES):
+            continue
+        if goal.get("blocked"):
+            continue
+        eligible_goals.append(name)
+    if not eligible_goals:
+        return None
+    if not dry_run:
+        runner.stitch_api(
+            f"workspaces/{workspace_id}/insights/generate",
+            method="POST",
+            payload={"goals": eligible_goals},
         )
-        return
-    try:
-        runner.gh_upsert_tracking_issue(repo, payload)
-    except CommandError as exc:
-        logger.warning("Tracking issue sync failed (non-fatal): %s", exc)
+        state["last_insight_generation_at"] = current_time.isoformat()
+        save_state(state_path, state)
+    return {
+        "action": "generated_insights",
+        "goals": eligible_goals,
+        "dry_run": dry_run,
+    }
 
 
 def run_cycle(
@@ -610,150 +680,113 @@ def run_cycle(
     repo: str,
     workspace_id: str,
     state_path: Path,
+    mode: str = DEFAULT_MODE,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    max_batch_wait_minutes: int = DEFAULT_MAX_BATCH_WAIT_MINUTES,
     insight_cooldown_hours: float = DEFAULT_INSIGHT_COOLDOWN_HOURS,
     generate_insights: bool = True,
-    use_tracking_issue: bool = True,
     dry_run: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     current_time = now or utcnow()
     state = load_state(state_path)
 
+    # 1. Respect any open Stitch PRs first: let the cloud agent review/merge them before advancing.
     open_prs = runner.gh_open_stitch_prs(repo)
     open_pr_numbers = sorted(int(pr["number"]) for pr in open_prs if pr.get("number") is not None)
-    tasks = runner.stitch_list_all(f"workspaces/{workspace_id}/tasks", "tasks")
-    tasks_by_name = {str(task.get("name") or ""): task for task in tasks if task.get("name")}
-    active_tasks = [task for task in tasks if is_task_active(task)]
-
-    # 1. Track an in-flight batch launched by this feeder.
-    batch = state.get("current_batch")
-    if isinstance(batch, dict) and batch.get("task_ids"):
-        batch_task_ids = [str(tid) for tid in batch["task_ids"]]
-        batch_tasks = [tasks_by_name[tid] for tid in batch_task_ids if tid in tasks_by_name]
-        still_active = [task for task in batch_tasks if is_task_active(task)]
-        completed = [
-            task for task in batch_tasks if str(task.get("state") or "").upper() == "COMPLETED"
-        ]
-        failed = [
-            task
-            for task in batch_tasks
-            if str(task.get("state") or "").upper() in {"FAILED", "CANCELLED", "CANCELED"}
-        ]
-        task_prs = sorted(
-            {num for task in batch_tasks for num in extract_pr_numbers_from_task(task)}
-            | set(open_pr_numbers)
-        )
-        started_at = parse_iso(batch.get("started_at")) or current_time
-        elapsed_min = (current_time - started_at).total_seconds() / 60.0
-        timed_out = elapsed_min >= max_batch_wait_minutes
-
-        if still_active and not timed_out:
-            payload = {
-                "state": "building",
-                "batch_id": batch.get("batch_id"),
-                "workspace_id": workspace_id,
-                "expected_tasks": len(batch_task_ids),
-                "completed_tasks": len(completed),
-                "failed_tasks": len(failed),
-                "active_tasks": len(still_active),
-                "task_ids": batch_task_ids,
-                "pr_numbers": open_pr_numbers,
-                "started_at": batch.get("started_at"),
-                "updated_at": current_time.isoformat(),
-                "note": f"等待 {len(still_active)} 个 Stitch 任务完成（已运行 {elapsed_min:.0f} 分钟）",
-            }
-            _sync_tracking(
-                runner=runner,
-                repo=repo,
-                enabled=use_tracking_issue,
-                dry_run=dry_run,
-                payload=payload,
-            )
-            return {"action": "waiting_for_tasks", **payload}
-
-        if open_pr_numbers:
-            note = (
-                "本批 Stitch 任务已全部结束，等待云端 Agent 批量审校与合并"
-                if not timed_out
-                else f"批次等待超过 {max_batch_wait_minutes} 分钟，先放行已生成的 {len(open_pr_numbers)} 个 PR 审校合并"
-            )
-            payload = {
-                "state": "ready_for_review",
-                "batch_id": batch.get("batch_id"),
-                "workspace_id": workspace_id,
-                "expected_tasks": len(batch_task_ids),
-                "completed_tasks": len(completed),
-                "failed_tasks": len(failed),
-                "active_tasks": len(still_active),
-                "task_ids": batch_task_ids,
-                "pr_numbers": open_pr_numbers,
-                "all_batch_pr_numbers": task_prs,
-                "started_at": batch.get("started_at"),
-                "updated_at": current_time.isoformat(),
-                "note": note,
-            }
-            _sync_tracking(
-                runner=runner,
-                repo=repo,
-                enabled=use_tracking_issue,
-                dry_run=dry_run,
-                payload=payload,
-            )
-            return {"action": "ready_for_review", **payload}
-
-        # No open PRs left and batch tasks are terminal (or timed out): clear batch and continue.
-        state["current_batch"] = None
-        if not dry_run:
-            save_state(state_path, state)
-        _sync_tracking(
-            runner=runner,
-            repo=repo,
-            enabled=use_tracking_issue,
-            dry_run=dry_run,
-            payload={
-                "state": "idle",
-                "batch_id": batch.get("batch_id"),
-                "workspace_id": workspace_id,
-                "expected_tasks": len(batch_task_ids),
-                "completed_tasks": len(completed),
-                "failed_tasks": len(failed),
-                "pr_numbers": [],
-                "updated_at": current_time.isoformat(),
-                "note": "上一批已清空，准备检查下一批建议",
-            },
-        )
-
-    # 2. Global gate: do not start a new batch if open Stitch PRs or external active tasks exist.
     if open_pr_numbers:
         return {
             "action": "waiting_for_open_prs",
+            "mode": mode,
             "pr_numbers": open_pr_numbers,
         }
-    if active_tasks:
-        return {
-            "action": "waiting_for_external_tasks",
-            "active_tasks": len(active_tasks),
-        }
 
-    # 3. Inspect insights and assessments (solutions) to assemble the next batch.
+    # 2. Mode: autonomous-loops — keep active loops set to SUBMIT_ASSETS and replenish insights.
+    if mode == "autonomous-loops":
+        goals = runner.stitch_list_all(f"workspaces/{workspace_id}/goals", "goals", "priorities")
+        updated_goals: list[str] = []
+        for goal in goals:
+            name = canonical_resource_name(goal, workspace_id, "goals")
+            states = {str(item).upper() for item in (goal.get("states") or [])}
+            if not name or (states & INACTIVE_GOAL_STATES) or goal.get("blocked"):
+                continue
+            if str(goal.get("autonomyLevel") or "").upper() != "SUBMIT_ASSETS":
+                goal_id = extract_id(name)
+                if not dry_run:
+                    runner.stitch_api(
+                        f"workspaces/{workspace_id}/goals/{goal_id}",
+                        method="PATCH",
+                        payload={"autonomyLevel": "SUBMIT_ASSETS"},
+                    )
+                updated_goals.append(name)
+        if updated_goals:
+            return {
+                "action": "updated_autonomy_level",
+                "mode": mode,
+                "autonomy_level": "SUBMIT_ASSETS",
+                "goals": updated_goals,
+                "dry_run": dry_run,
+            }
+        if generate_insights:
+            generated = _maybe_generate_insights(
+                runner=runner,
+                workspace_id=workspace_id,
+                state=state,
+                state_path=state_path,
+                current_time=current_time,
+                insight_cooldown_hours=insight_cooldown_hours,
+                dry_run=dry_run,
+            )
+            if generated is not None:
+                return {"mode": mode, **generated}
+        return {"action": "idle", "mode": mode}
+
+    # 3. Mode: sync-issues — check whether the cloud agent is still processing the current batch.
+    tracking_issue = runner.gh_find_tracking_issue(repo)
+    tracking_state = parse_tracking_issue_state(
+        str(tracking_issue.get("body") or "") if tracking_issue else None
+    )
+    if tracking_state:
+        completed = tracking_state.get("completed_assessments") or []
+        if completed and not dry_run:
+            state["processed_assessments"] = list(
+                dict.fromkeys([*(state.get("processed_assessments") or []), *completed])
+            )
+            save_state(state_path, state)
+        if tracking_state.get("state") in {
+            "ready_for_implementation",
+            "in_progress",
+            "ready_for_review",
+        }:
+            return {
+                "action": "waiting_for_cloud_agent",
+                "mode": mode,
+                "batch_id": tracking_state.get("batch_id"),
+                "state": tracking_state.get("state"),
+            }
+
+    # 4. Fetch insights & solutions (assessments) using only official CLI endpoints.
     insights = runner.stitch_list_all(f"workspaces/{workspace_id}/insights", "insights")
     assessments = runner.stitch_list_all(
         f"workspaces/{workspace_id}/assessments", "assessments", "solutions"
     )
-    started_set = set(state.get("started_assessments") or [])
+    insights_by_name = {
+        canonical_resource_name(item, workspace_id, "insights"): item
+        for item in insights
+        if canonical_resource_name(item, workspace_id, "insights")
+    }
+    processed_set = set(state.get("processed_assessments") or [])
     candidates = select_batch_solutions(
+        workspace_id=workspace_id,
         insights=insights,
         assessments=assessments,
-        tasks=tasks,
-        started_assessments=started_set,
+        processed_assessments=processed_set,
         batch_size=batch_size,
     )
 
-    # If we have fewer solutions than a full batch, top up solutions for untriaged insights first.
+    # Top up solutions for untriaged insights when we don't yet have a full batch.
     if len(candidates) < batch_size:
         missing = find_insights_needing_solutions(
+            workspace_id=workspace_id,
             insights=insights,
             assessments=assessments,
             recent_generated_insights=state.get("solution_generation_at") or {},
@@ -774,125 +807,88 @@ def run_cycle(
                 save_state(state_path, state)
             return {
                 "action": "generated_solutions",
+                "mode": mode,
                 "insight_count": len(insight_names),
                 "insights": insight_names,
                 "existing_candidates": len(candidates),
                 "dry_run": dry_run,
             }
 
-    # 4. Launch a batch of tasks (equivalent to clicking Start on each selected solution).
+    # 5. Publish the selected batch of solutions to the GitHub tracking issue.
     if candidates:
         batch_id = current_time.strftime("%Y%m%dT%H%M%SZ")
-        created_task_ids: list[str] = []
-        started_names: list[str] = []
-        errors: list[str] = []
+        enriched: list[dict[str, Any]] = []
+        for item in candidates:
+            detail = item
+            spec = item.get("spec") or {}
+            if not spec.get("specMarkdown"):
+                assessment_id = extract_id(str(item["name"]))
+                try:
+                    fetched = runner.stitch_get_assessment(workspace_id, assessment_id)
+                    if fetched:
+                        detail = {**item, **fetched, "name": item["name"]}
+                except CommandError as exc:
+                    logger.warning("Could not fetch full spec for %s: %s", assessment_id, exc)
+            enriched.append(summarize_solution_for_issue(detail, insights_by_name))
 
-        for solution in candidates:
-            assessment_name = str(solution["name"])
-            title = str(solution.get("title") or f"Stitch solution {extract_id(assessment_name)}")
-            if dry_run:
-                created_task_ids.append(f"dry-run/{extract_id(assessment_name)}")
-                started_names.append(assessment_name)
-                continue
-            try:
-                resp = unwrap_stitch_payload(
-                    runner.stitch_api(
-                        f"workspaces/{workspace_id}/tasks",
-                        method="POST",
-                        payload={"assessment": assessment_name, "title": title},
-                    )
+        assessment_names = [item["name"] for item in enriched]
+        payload = {
+            "mode": mode,
+            "state": "ready_for_implementation",
+            "batch_id": batch_id,
+            "workspace_id": workspace_id,
+            "assessment_names": assessment_names,
+            "completed_assessments": list(
+                dict.fromkeys(
+                    [
+                        *(
+                            (tracking_state.get("completed_assessments") or [])
+                            if tracking_state
+                            else []
+                        )
+                    ]
                 )
-                task_name = str(
-                    resp.get("name") or f"workspaces/{workspace_id}/tasks/{resp.get('id', '')}"
-                )
-                created_task_ids.append(task_name)
-                started_names.append(assessment_name)
-            except CommandError as exc:
-                logger.error("Failed to start task for %s: %s", assessment_name, exc)
-                errors.append(f"{assessment_name}: {exc}")
-
-        if created_task_ids:
-            batch_record = {
-                "batch_id": batch_id,
-                "started_at": current_time.isoformat(),
-                "task_ids": created_task_ids,
-                "assessment_names": started_names,
-            }
-            if not dry_run:
-                state["current_batch"] = batch_record
-                state["started_assessments"] = list(
-                    dict.fromkeys([*(state.get("started_assessments") or []), *started_names])
-                )
-                save_state(state_path, state)
-
-            _sync_tracking(
-                runner=runner,
-                repo=repo,
-                enabled=use_tracking_issue,
-                dry_run=dry_run,
-                payload={
-                    "state": "building",
-                    "batch_id": batch_id,
-                    "workspace_id": workspace_id,
-                    "expected_tasks": len(created_task_ids),
-                    "completed_tasks": 0,
-                    "failed_tasks": 0,
-                    "active_tasks": len(created_task_ids),
-                    "task_ids": created_task_ids,
-                    "pr_numbers": [],
-                    "started_at": current_time.isoformat(),
-                    "updated_at": current_time.isoformat(),
-                    "note": f"已批量启动 {len(created_task_ids)} 个 Stitch Loop 任务，等待 PR 生成",
-                },
+            )[-200:],
+            "pr_numbers": [],
+            "updated_at": current_time.isoformat(),
+            "note": f"已从 Stitch Loop 同步 {len(enriched)} 个高优先级方案，等待云端 Agent 批量审校、实现、验证并合入 main",
+        }
+        if not dry_run:
+            runner.gh_upsert_tracking_issue(repo, payload, solutions=enriched)
+            state["processed_assessments"] = list(
+                dict.fromkeys([*(state.get("processed_assessments") or []), *assessment_names])
             )
-            return {
-                "action": "started_batch",
-                "batch_id": batch_id,
-                "started_count": len(created_task_ids),
-                "task_ids": created_task_ids,
-                "assessment_names": started_names,
-                "errors": errors,
-                "dry_run": dry_run,
-            }
-        return {"action": "batch_start_failed", "errors": errors}
+            save_state(state_path, state)
+        return {
+            "action": "queued_solution_batch",
+            "mode": mode,
+            "batch_id": batch_id,
+            "count": len(enriched),
+            "titles": [item["title"] for item in enriched],
+            "assessment_names": assessment_names,
+            "dry_run": dry_run,
+        }
 
-    # 5. Backlog is empty: trigger a new insight generation cycle if cooldown has elapsed.
+    # 6. Backlog empty: refresh loop insights once per cooldown window.
     if generate_insights:
-        last_gen = parse_iso(state.get("last_insight_generation_at"))
-        if last_gen is None or (current_time - last_gen) >= timedelta(hours=insight_cooldown_hours):
-            goals = runner.stitch_list_all(
-                f"workspaces/{workspace_id}/goals", "goals", "priorities"
-            )
-            eligible_goals: list[str] = []
-            for goal in goals:
-                name = str(goal.get("name") or "")
-                states = {str(item).upper() for item in (goal.get("states") or [])}
-                if not name or (states & INACTIVE_GOAL_STATES) or (states & BUSY_GOAL_STATES):
-                    continue
-                if goal.get("blocked"):
-                    continue
-                eligible_goals.append(name)
-            if eligible_goals:
-                if not dry_run:
-                    runner.stitch_api(
-                        f"workspaces/{workspace_id}/insights/generate",
-                        method="POST",
-                        payload={"goals": eligible_goals},
-                    )
-                    state["last_insight_generation_at"] = current_time.isoformat()
-                    save_state(state_path, state)
-                return {
-                    "action": "generated_insights",
-                    "goals": eligible_goals,
-                    "dry_run": dry_run,
-                }
+        generated = _maybe_generate_insights(
+            runner=runner,
+            workspace_id=workspace_id,
+            state=state,
+            state_path=state_path,
+            current_time=current_time,
+            insight_cooldown_hours=insight_cooldown_hours,
+            dry_run=dry_run,
+        )
+        if generated is not None:
+            return {"mode": mode, **generated}
 
-    return {"action": "idle"}
+    return {"action": "idle", "mode": mode}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Batch-trigger Google Stitch Loop solutions and coordinate PR merges."
+        description="Official-CLI Stitch Loop autopilot feeder coordinating with the cloud agent."
     )
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repo (owner/name)")
     parser.add_argument(
@@ -901,16 +897,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stitch workspace ID (defaults to STITCH_WORKSPACE, .stitch.json, or auto-discovery)",
     )
     parser.add_argument(
+        "--mode",
+        choices=("sync-issues", "autonomous-loops"),
+        default=DEFAULT_MODE,
+        help="sync-issues: publish solution specs for cloud agent; autonomous-loops: set SUBMIT_ASSETS",
+    )
+    parser.add_argument(
         "--batch-size",
         type=int,
         default=DEFAULT_BATCH_SIZE,
-        help=f"Maximum solutions to start per batch (default: {DEFAULT_BATCH_SIZE})",
-    )
-    parser.add_argument(
-        "--max-batch-wait-minutes",
-        type=int,
-        default=DEFAULT_MAX_BATCH_WAIT_MINUTES,
-        help="Minutes before releasing partially completed batch PRs for review",
+        help=f"Maximum solutions per batch (default: {DEFAULT_BATCH_SIZE})",
     )
     parser.add_argument(
         "--insight-cooldown-hours",
@@ -937,14 +933,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable automatic insight generation when the solution backlog is empty",
     )
     parser.add_argument(
-        "--no-tracking-issue",
-        action="store_true",
-        help="Do not create or update the GitHub Batch Status coordination issue",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview actions without starting Stitch tasks or editing GitHub",
+        help="Preview actions without mutating Stitch or GitHub",
     )
     parser.add_argument(
         "--daemon",
@@ -987,11 +978,10 @@ def main(argv: list[str] | None = None) -> int:
                 repo=args.repo,
                 workspace_id=workspace_id,
                 state_path=state_path,
+                mode=args.mode,
                 batch_size=args.batch_size,
-                max_batch_wait_minutes=args.max_batch_wait_minutes,
                 insight_cooldown_hours=args.insight_cooldown_hours,
                 generate_insights=not args.no_generate_insights,
-                use_tracking_issue=not args.no_tracking_issue,
                 dry_run=args.dry_run,
             )
             print(json.dumps(outcome, ensure_ascii=False))

@@ -11,18 +11,35 @@ import BacktestPriceChart from './BacktestPriceChart'
 import type { ChartFocus } from './backtestChartUtils'
 
 const chartMocks = vi.hoisted(() => {
+  const CandlestickSeries = { type: 'Candlestick' }
+  const HistogramSeries = { type: 'Histogram' }
   const setDataCandles = vi.fn()
   const setDataVolume = vi.fn()
   const setMarkers = vi.fn()
+  const detachMarkers = vi.fn()
+  const createSeriesMarkers = vi.fn((_series, initialMarkers) => {
+    if (initialMarkers !== undefined) {
+      setMarkers(initialMarkers)
+    }
+    return {
+      setMarkers,
+      markers: () => [],
+      detach: detachMarkers,
+    }
+  })
   const createPriceLine = vi.fn((opts) => ({ opts }))
   const removePriceLine = vi.fn()
   const setVisibleLogicalRange = vi.fn()
   const applyOptions = vi.fn()
   const remove = vi.fn()
   return {
+    CandlestickSeries,
+    HistogramSeries,
     setDataCandles,
     setDataVolume,
     setMarkers,
+    detachMarkers,
+    createSeriesMarkers,
     createPriceLine,
     removePriceLine,
     setVisibleLogicalRange,
@@ -32,19 +49,25 @@ const chartMocks = vi.hoisted(() => {
 })
 
 vi.mock('lightweight-charts', () => ({
+  CandlestickSeries: chartMocks.CandlestickSeries,
+  HistogramSeries: chartMocks.HistogramSeries,
   ColorType: { Solid: 'solid' },
   CrosshairMode: { Normal: 0 },
   LineStyle: { Dashed: 2 },
+  createSeriesMarkers: chartMocks.createSeriesMarkers,
   createChart: vi.fn(() => ({
-    addCandlestickSeries: () => ({
-      setData: chartMocks.setDataCandles,
-      setMarkers: chartMocks.setMarkers,
-      createPriceLine: chartMocks.createPriceLine,
-      removePriceLine: chartMocks.removePriceLine,
-    }),
-    addHistogramSeries: () => ({
-      setData: chartMocks.setDataVolume,
-    }),
+    addSeries: (definition: unknown) => {
+      if (definition === chartMocks.CandlestickSeries) {
+        return {
+          setData: chartMocks.setDataCandles,
+          createPriceLine: chartMocks.createPriceLine,
+          removePriceLine: chartMocks.removePriceLine,
+        }
+      }
+      return {
+        setData: chartMocks.setDataVolume,
+      }
+    },
     priceScale: () => ({ applyOptions: vi.fn() }),
     timeScale: () => ({
       setVisibleLogicalRange: chartMocks.setVisibleLogicalRange,

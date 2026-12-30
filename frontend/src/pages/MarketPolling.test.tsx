@@ -6,6 +6,9 @@ import * as timeModule from '../time'
 import Market from './Market'
 
 const { api, seriesMocks } = vi.hoisted(() => {
+  const CandlestickSeries = { type: 'Candlestick' }
+  const HistogramSeries = { type: 'Histogram' }
+  const LineSeries = { type: 'Line' }
   const api = vi.fn()
   const candles = { setData: vi.fn(), applyOptions: vi.fn() }
   const volume = { setData: vi.fn(), applyOptions: vi.fn() }
@@ -16,9 +19,9 @@ const { api, seriesMocks } = vi.hoisted(() => {
   const createChart = vi.fn(() => {
     ma.length = 0
     return {
-      addCandlestickSeries: vi.fn(() => candles),
-      addHistogramSeries: vi.fn(() => volume),
-      addLineSeries: vi.fn(() => {
+      addSeries: vi.fn((definition: unknown) => {
+        if (definition === CandlestickSeries) return candles
+        if (definition === HistogramSeries) return volume
         const line = { setData: vi.fn(), applyOptions: vi.fn() }
         ma.push(line)
         return line
@@ -30,7 +33,18 @@ const { api, seriesMocks } = vi.hoisted(() => {
       remove: vi.fn(),
     }
   })
-  return { api, seriesMocks: { candles, volume, ma, createChart } }
+  return {
+    api,
+    seriesMocks: {
+      CandlestickSeries,
+      HistogramSeries,
+      LineSeries,
+      candles,
+      volume,
+      ma,
+      createChart,
+    },
+  }
 })
 
 vi.mock('../api', () => ({
@@ -39,6 +53,9 @@ vi.mock('../api', () => ({
 }))
 
 vi.mock('lightweight-charts', () => ({
+  CandlestickSeries: seriesMocks.CandlestickSeries,
+  HistogramSeries: seriesMocks.HistogramSeries,
+  LineSeries: seriesMocks.LineSeries,
   createChart: seriesMocks.createChart,
   ColorType: { Solid: 'solid' },
   CrosshairMode: { Normal: 0 },

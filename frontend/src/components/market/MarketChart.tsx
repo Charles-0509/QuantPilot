@@ -1,5 +1,9 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
-import type { ISeriesApi, UTCTimestamp } from 'lightweight-charts'
+import {
+  LineSeries,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from 'lightweight-charts'
 import { formatCompactVolume } from '../../format'
 import { parseUtcDate } from '../../time'
 import {
@@ -73,7 +77,7 @@ function MarketChart({
       maRef.current = Object.fromEntries(
         MA_LINES.map(({ period, color }) => [
           period,
-          chart.addLineSeries({
+          chart.addSeries(LineSeries, {
             color,
             lineWidth: 2,
             priceLineVisible: false,

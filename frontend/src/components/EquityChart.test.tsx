@@ -9,6 +9,8 @@ type CrosshairHandler = (param: {
 }) => void
 
 const chartMocks = vi.hoisted(() => {
+  const AreaSeries = { type: 'Area' }
+  const LineSeries = { type: 'Line' }
   const setDataEquity = vi.fn()
   const setDataBenchmark = vi.fn()
   const applyBenchmarkOptions = vi.fn()
@@ -20,6 +22,8 @@ const chartMocks = vi.hoisted(() => {
     crosshairHandler = handler
   })
   return {
+    AreaSeries,
+    LineSeries,
     setDataEquity,
     setDataBenchmark,
     applyBenchmarkOptions,
@@ -35,17 +39,23 @@ const chartMocks = vi.hoisted(() => {
 })
 
 vi.mock('lightweight-charts', () => ({
+  AreaSeries: chartMocks.AreaSeries,
+  LineSeries: chartMocks.LineSeries,
   ColorType: { Solid: 'solid' },
   CrosshairMode: { Normal: 0 },
   LineStyle: { Dashed: 2 },
   createChart: chartMocks.createChart.mockImplementation(() => ({
-    addAreaSeries: () => ({
-      setData: chartMocks.setDataEquity,
-    }),
-    addLineSeries: () => ({
-      setData: chartMocks.setDataBenchmark,
-      applyOptions: chartMocks.applyBenchmarkOptions,
-    }),
+    addSeries: (definition: unknown) => {
+      if (definition === chartMocks.AreaSeries) {
+        return {
+          setData: chartMocks.setDataEquity,
+        }
+      }
+      return {
+        setData: chartMocks.setDataBenchmark,
+        applyOptions: chartMocks.applyBenchmarkOptions,
+      }
+    },
     timeScale: () => ({
       fitContent: chartMocks.fitContent,
     }),

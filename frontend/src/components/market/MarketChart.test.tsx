@@ -5,6 +5,9 @@ import MarketChart from './MarketChart'
 import type { Bar } from './indicators'
 
 const seriesMocks = vi.hoisted(() => {
+  const CandlestickSeries = { type: 'Candlestick' }
+  const HistogramSeries = { type: 'Histogram' }
+  const LineSeries = { type: 'Line' }
   const candles = { setData: vi.fn(), applyOptions: vi.fn() }
   const volume = { setData: vi.fn(), applyOptions: vi.fn() }
   const ma: Array<{
@@ -15,9 +18,9 @@ const seriesMocks = vi.hoisted(() => {
   const createChart = vi.fn(() => {
     ma.length = 0
     return {
-      addCandlestickSeries: vi.fn(() => candles),
-      addHistogramSeries: vi.fn(() => volume),
-      addLineSeries: vi.fn(() => {
+      addSeries: vi.fn((definition: unknown) => {
+        if (definition === CandlestickSeries) return candles
+        if (definition === HistogramSeries) return volume
         const line = { setData: vi.fn(), applyOptions: vi.fn() }
         ma.push(line)
         return line
@@ -29,10 +32,22 @@ const seriesMocks = vi.hoisted(() => {
       remove: vi.fn(),
     }
   })
-  return { candles, volume, ma, setVisibleLogicalRange, createChart }
+  return {
+    CandlestickSeries,
+    HistogramSeries,
+    LineSeries,
+    candles,
+    volume,
+    ma,
+    setVisibleLogicalRange,
+    createChart,
+  }
 })
 
 vi.mock('lightweight-charts', () => ({
+  CandlestickSeries: seriesMocks.CandlestickSeries,
+  HistogramSeries: seriesMocks.HistogramSeries,
+  LineSeries: seriesMocks.LineSeries,
   createChart: seriesMocks.createChart,
   ColorType: { Solid: 'solid' },
   CrosshairMode: { Normal: 0 },

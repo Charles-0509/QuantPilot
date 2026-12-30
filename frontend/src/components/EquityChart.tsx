@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AreaSeries,
   ColorType,
   CrosshairMode,
+  LineSeries,
   LineStyle,
   createChart,
   type IChartApi,
@@ -171,7 +173,7 @@ export default function EquityChart({
       kineticScroll: { mouse: false, touch: false },
     })
 
-    const equitySeries = chart.addAreaSeries({
+    const equitySeries = chart.addSeries(AreaSeries, {
       lineColor: '#3df6de',
       lineWidth: 2,
       topColor: 'rgba(61, 246, 222, 0.35)',
@@ -182,7 +184,7 @@ export default function EquityChart({
       crosshairMarkerRadius: 4,
     })
 
-    const benchmarkSeries = chart.addLineSeries({
+    const benchmarkSeries = chart.addSeries(LineSeries, {
       color: '#a775ff',
       lineWidth: BENCHMARK_LINE_WIDTH,
       lastValueVisible: false,
@@ -226,7 +228,7 @@ export default function EquityChart({
     if (!series || !chart) return
 
     if (compareData.length && !series.compare)
-      series.compare = chart.addLineSeries({
+      series.compare = chart.addSeries(LineSeries, {
         color: '#ffac42',
         lineWidth: 2,
         priceLineVisible: false,

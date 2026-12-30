@@ -8,8 +8,10 @@ import {
   type SetStateAction,
 } from 'react'
 import {
+  CandlestickSeries,
   ColorType,
   CrosshairMode,
+  HistogramSeries,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -168,14 +170,14 @@ export function useCandlestickChart(
       crosshair: { mode: CrosshairMode.Normal },
     })
 
-    const candles = chart.addCandlestickSeries({
+    const candles = chart.addSeries(CandlestickSeries, {
       upColor: cfg.upColor,
       downColor: cfg.downColor,
       borderVisible: false,
       wickUpColor: cfg.upColor,
       wickDownColor: cfg.downColor,
     })
-    const volume = chart.addHistogramSeries({
+    const volume = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: 'volume',
       lastValueVisible: false,

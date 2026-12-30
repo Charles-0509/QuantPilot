@@ -10,10 +10,15 @@ import {
 type CrosshairHandler = (param: { time?: Time }) => void
 
 const mocks = vi.hoisted(() => {
+  const CandlestickSeries = { type: 'Candlestick' }
+  const HistogramSeries = { type: 'Histogram' }
   const setDataCandles = vi.fn()
   const setDataVolume = vi.fn()
-  const addCandlestickSeries = vi.fn(() => ({ setData: setDataCandles }))
-  const addHistogramSeries = vi.fn(() => ({ setData: setDataVolume }))
+  const addSeries = vi.fn((definition: unknown) => {
+    if (definition === CandlestickSeries) return { setData: setDataCandles }
+    if (definition === HistogramSeries) return { setData: setDataVolume }
+    return { setData: vi.fn() }
+  })
   const volumeScaleApplyOptions = vi.fn()
   const priceScale = vi.fn(() => ({ applyOptions: volumeScaleApplyOptions }))
   const applyOptions = vi.fn()
@@ -23,8 +28,7 @@ const mocks = vi.hoisted(() => {
     crosshairHandler = cb
   })
   const chartInstance = {
-    addCandlestickSeries,
-    addHistogramSeries,
+    addSeries,
     priceScale,
     subscribeCrosshairMove,
     applyOptions,
@@ -33,10 +37,11 @@ const mocks = vi.hoisted(() => {
   const createChart = vi.fn(() => chartInstance)
 
   return {
+    CandlestickSeries,
+    HistogramSeries,
     setDataCandles,
     setDataVolume,
-    addCandlestickSeries,
-    addHistogramSeries,
+    addSeries,
     volumeScaleApplyOptions,
     priceScale,
     applyOptions,
@@ -52,6 +57,8 @@ const mocks = vi.hoisted(() => {
 })
 
 vi.mock('lightweight-charts', () => ({
+  CandlestickSeries: mocks.CandlestickSeries,
+  HistogramSeries: mocks.HistogramSeries,
   ColorType: { Solid: 'solid' },
   CrosshairMode: { Normal: 0 },
   createChart: mocks.createChart,
@@ -215,7 +222,7 @@ describe('useCandlestickChart', () => {
     })
     expect(chartOptions.timeScale.timeVisible).toBe(true)
 
-    expect(mocks.addCandlestickSeries).toHaveBeenCalledWith({
+    expect(mocks.addSeries).toHaveBeenCalledWith(mocks.CandlestickSeries, {
       upColor: '#26c6a2',
       downColor: '#f2566f',
       borderVisible: false,

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { LineStyle, type IPriceLine } from 'lightweight-charts'
+import {
+  LineStyle,
+  createSeriesMarkers,
+  type IPriceLine,
+  type ISeriesMarkersPluginApi,
+  type Time,
+} from 'lightweight-charts'
 import { Eye, EyeOff, X } from 'lucide-react'
 import { api, ApiError } from '../api'
 import { formatCompactVolume } from '../format'
@@ -52,6 +58,7 @@ export default function BacktestPriceChart({
   onToggleSignalMarkers,
 }: Props) {
   const priceLinesRef = useRef<IPriceLine[]>([])
+  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const fittedViewKeyRef = useRef('')
   const appliedFocusKeyRef = useRef('')
 
@@ -142,6 +149,8 @@ export default function BacktestPriceChart({
         appliedFocusKeyRef.current = ''
       },
       onChartCleanup: () => {
+        markersPluginRef.current?.detach()
+        markersPluginRef.current = null
         priceLinesRef.current = []
         fittedViewKeyRef.current = ''
         appliedFocusKeyRef.current = ''
@@ -183,8 +192,14 @@ export default function BacktestPriceChart({
 
   // Update markers in isolation so toggling rejected/unfilled signal markers never resets zoom.
   useEffect(() => {
-    candlesRef.current?.setMarkers(markers)
-  }, [markers, candlesRef])
+    const candles = candlesRef.current
+    if (!candles) return
+    if (!markersPluginRef.current) {
+      markersPluginRef.current = createSeriesMarkers(candles, markers)
+    } else {
+      markersPluginRef.current.setMarkers(markers)
+    }
+  }, [markers, candlesRef, chartReady])
 
   // Draw horizontal entry/exit price lines and center the visible range on selectedFocus.
   useEffect(() => {

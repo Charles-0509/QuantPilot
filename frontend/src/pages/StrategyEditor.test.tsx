@@ -22,6 +22,9 @@ import { ToastProvider } from '../components/Toast'
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
   api,
+  formatTime: (value?: string | null) => value || '—',
+  money: (value: unknown) => `$${value}`,
+  number: (value: unknown) => String(value ?? 0),
 }))
 
 const templateStrategy: Strategy = {
@@ -747,5 +750,165 @@ describe('StrategyEditor AI draft staging, undo, and dirty new-strategy context'
     ).toEqual(['NVDA'])
     // Real risk warning should render a danger callout.
     expect(container.querySelector('.danger-callout')).not.toBeNull()
+  })
+})
+
+describe('StrategyEditor version history drawer and restore', () => {
+  beforeEach(() => {
+    api.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('hides version history button on /strategies/new and opens drawer with structured diff and restore on /strategies/:id', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/ai/settings')
+        return Promise.resolve({ configured: false })
+      return Promise.resolve({})
+    })
+    renderEditor('/strategies/new')
+    expect(
+      screen.queryByRole('button', { name: /版本历史/ }),
+    ).not.toBeInTheDocument()
+    cleanup()
+
+    const baseStrategy = existingStrategy as Strategy
+    let current: Strategy = {
+      ...baseStrategy,
+      version: 3,
+      definition: {
+        ...baseStrategy.definition,
+        name: '当前 v3 策略',
+        symbols: ['SPY', 'QQQ'],
+        timeframe: '15Min',
+      },
+    }
+    const v2Def = {
+      ...baseStrategy.definition,
+      name: '历史 v2 策略',
+      symbols: ['SPY'],
+      timeframe: '1Day' as const,
+      risk: { max_symbol_pct: 15, max_positions: 5, cooldown_bars: 4 },
+    }
+    const versions = [
+      {
+        id: 30,
+        strategy_id: 'strat-42',
+        version: 3,
+        definition: current.definition,
+        created_at: '2026-07-12T00:00:00Z',
+      },
+      {
+        id: 20,
+        strategy_id: 'strat-42',
+        version: 2,
+        definition: v2Def,
+        created_at: '2026-07-11T00:00:00Z',
+      },
+    ]
+
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings')
+        return Promise.resolve({ configured: false })
+      if (path === '/api/strategies/strat-42' && !init)
+        return Promise.resolve({ ...current })
+      if (path === '/api/strategies/strat-42/versions')
+        return Promise.resolve(versions)
+      if (
+        path === '/api/strategies/strat-42/restore/2' &&
+        init?.method === 'POST'
+      ) {
+        current = {
+          ...current,
+          version: 4,
+          name: v2Def.name,
+          definition: v2Def,
+        }
+        return Promise.resolve({ ...current })
+      }
+      return Promise.reject(new Error(`unexpected ${path}`))
+    })
+
+    renderEditor('/strategies/strat-42?history=1&version=2')
+
+    // Auto-opens drawer via deep-link and preselects v2
+    const dialog = await screen.findByRole('dialog', { name: /版本历史/ })
+    expect(dialog).toBeInTheDocument()
+    expect(await screen.findByText('v2 与当前 v3 的差异')).toBeInTheDocument()
+    expect(dialog.textContent).toContain('策略身份与市场')
+    expect(dialog.textContent).toContain('策略级风控')
+    expect(dialog.textContent).toContain('历史 v2 策略')
+
+    // Toggle raw JSON view and back
+    fireEvent.click(screen.getByRole('button', { name: /原始 JSON/ }))
+    expect(screen.getByText(/"timeframe": "1Day"/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /结构化对比/ }))
+
+    // Restore v2 -> creates v4, updates editor form and shows toast
+    fireEvent.click(screen.getByRole('button', { name: /恢复此版本/ }))
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/api/strategies/strat-42/restore/2', {
+        method: 'POST',
+      }),
+    )
+    expect(
+      await screen.findByText('已恢复历史版本 v2，当前为 v4'),
+    ).toBeInTheDocument()
+    expect(screen.getByLabelText('策略名称')).toHaveValue('历史 v2 策略')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('displays inline HTTP 409 error in version drawer without closing when strategy is locked', async () => {
+    const v1Def = {
+      ...existingStrategy.definition,
+      name: '初始 v1 策略',
+    }
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/ai/settings')
+        return Promise.resolve({ configured: false })
+      if (path === '/api/strategies/strat-42' && !init)
+        return Promise.resolve({ ...existingStrategy, version: 2 })
+      if (path === '/api/strategies/strat-42/versions')
+        return Promise.resolve([
+          {
+            id: 2,
+            strategy_id: 'strat-42',
+            version: 2,
+            definition: existingStrategy.definition,
+            created_at: '2026-07-12T00:00:00Z',
+          },
+          {
+            id: 1,
+            strategy_id: 'strat-42',
+            version: 1,
+            definition: v1Def,
+            created_at: '2026-07-10T00:00:00Z',
+          },
+        ])
+      if (
+        path === '/api/strategies/strat-42/restore/1' &&
+        init?.method === 'POST'
+      ) {
+        return Promise.reject(
+          new Error('策略存在未平仓位或开放订单，暂不可修改规则'),
+        )
+      }
+      return Promise.reject(new Error(`unexpected ${path}`))
+    })
+
+    renderEditor('/strategies/strat-42')
+    fireEvent.click(await screen.findByRole('button', { name: /版本历史/ }))
+    expect(
+      await screen.findByRole('dialog', { name: /版本历史/ }),
+    ).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: /恢复此版本/ }))
+
+    expect(
+      await screen.findByText('策略存在未平仓位或开放订单，暂不可修改规则'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: /版本历史/ })).toBeInTheDocument()
   })
 })

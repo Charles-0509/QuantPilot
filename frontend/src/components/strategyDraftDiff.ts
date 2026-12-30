@@ -253,3 +253,167 @@ export function splitDraftWarnings(warnings: string[] = []): {
   }
   return { riskWarnings, advisoryNotes }
 }
+
+function countGroupConditions(group?: ConditionGroup | null): number {
+  if (!group || !Array.isArray(group.children)) return 0
+  return group.children.reduce((sum, node) => {
+    if (node.type === 'condition') return sum + 1
+    return sum + countGroupConditions(node)
+  }, 0)
+}
+
+export function countRuleConditions(def?: Partial<RuleDefinition> | null): number {
+  if (!def) return 0
+  return countGroupConditions(def.entry) + countGroupConditions(def.exit)
+}
+
+export type VersionDiffGroup = {
+  key: string
+  title: string
+  items: DraftDiffItem[]
+}
+
+function formatOrderExecution(def?: Partial<RuleDefinition> | null): string {
+  const order = def?.order
+  if (!order) return '—'
+  const base =
+    order.type === 'limit'
+      ? `限价单（偏移 ${order.limit_offset_bps} bps）`
+      : '市价单'
+  const tif = order.time_in_force ? ` · ${order.time_in_force.toUpperCase()}` : ''
+  return `${base}${tif}`
+}
+
+function formatRisk(def?: Partial<RuleDefinition> | null): string {
+  const risk = def?.risk
+  if (!risk) return '—'
+  return `单股上限 ${risk.max_symbol_pct}% · 最大持仓 ${risk.max_positions} 只 · 冷却 ${risk.cooldown_bars} 根K线`
+}
+
+export function computeVersionDiffGroups(
+  current: RuleDefinition,
+  selected: RuleDefinition,
+): VersionDiffGroup[] {
+  const groups: Array<{
+    key: string
+    title: string
+    rows: DraftDiffItem[]
+  }> = [
+    {
+      key: 'identity',
+      title: '策略身份与市场',
+      rows: [
+        {
+          field: 'name',
+          label: '策略名称',
+          before: current.name || '未命名',
+          after: selected.name || '未命名',
+        },
+        {
+          field: 'description',
+          label: '策略说明',
+          before: current.description || '—',
+          after: selected.description || '—',
+        },
+        {
+          field: 'symbols',
+          label: '股票池',
+          before: formatSymbols(current.symbols),
+          after: formatSymbols(selected.symbols),
+        },
+        {
+          field: 'timeframe',
+          label: 'K线周期',
+          before: formatTimeframe(current.timeframe),
+          after: formatTimeframe(selected.timeframe),
+        },
+        {
+          field: 'warmup_bars',
+          label: '预热K线',
+          before: `${current.warmup_bars} 根`,
+          after: `${selected.warmup_bars} 根`,
+        },
+        {
+          field: 'instrument',
+          label: '品种与方向',
+          before: formatInstrumentAndDirection(current),
+          after: formatInstrumentAndDirection(selected),
+        },
+      ],
+    },
+    {
+      key: 'entry',
+      title: '入场规则',
+      rows: [
+        {
+          field: 'entry',
+          label: '入场条件',
+          before: formatConditionGroup(current.entry),
+          after: formatConditionGroup(selected.entry),
+        },
+      ],
+    },
+    {
+      key: 'exit',
+      title: '离场规则',
+      rows: [
+        {
+          field: 'exit',
+          label: '离场条件',
+          before: formatConditionGroup(current.exit),
+          after: formatConditionGroup(selected.exit),
+        },
+      ],
+    },
+    {
+      key: 'position',
+      title: '仓位管理',
+      rows: [
+        {
+          field: 'position',
+          label: '仓位配置',
+          before: formatPosition(current),
+          after: formatPosition(selected),
+        },
+      ],
+    },
+    {
+      key: 'order',
+      title: '订单与保护',
+      rows: [
+        {
+          field: 'order_exec',
+          label: '委托方式',
+          before: formatOrderExecution(current),
+          after: formatOrderExecution(selected),
+        },
+        {
+          field: 'protection',
+          label: '止损/止盈',
+          before: formatProtection(current),
+          after: formatProtection(selected),
+        },
+      ],
+    },
+    {
+      key: 'risk',
+      title: '策略级风控',
+      rows: [
+        {
+          field: 'risk',
+          label: '风控限制',
+          before: formatRisk(current),
+          after: formatRisk(selected),
+        },
+      ],
+    },
+  ]
+
+  return groups
+    .map((group) => ({
+      key: group.key,
+      title: group.title,
+      items: group.rows.filter((row) => row.before !== row.after),
+    }))
+    .filter((group) => group.items.length > 0)
+}

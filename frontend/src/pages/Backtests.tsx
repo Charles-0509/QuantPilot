@@ -1302,8 +1302,17 @@ export default function Backtests() {
                             {result.parameters.dataset_sha256 ? (
                               <>
                                 实验已冻结规则、风控与行情快照。策略版本：
-                                {String(
-                                  result.parameters.strategy_version ?? '未知',
+                                {result.parameters.strategy_version != null &&
+                                result.strategy_id ? (
+                                  <Link
+                                    className="symbol-link"
+                                    to={`/strategies/${result.strategy_id}?history=1&version=${String(result.parameters.strategy_version)}`}
+                                  >
+                                    v
+                                    {String(result.parameters.strategy_version)}
+                                  </Link>
+                                ) : (
+                                  '未知'
                                 )}{' '}
                                 · 行情：
                                 {result.parameters.data_feed === 'sip'
@@ -1722,6 +1731,13 @@ export default function Backtests() {
                             <PaperComparisonPanel
                               key={result.id}
                               runId={result.id}
+                              strategyId={result.strategy_id}
+                              backtestVersion={
+                                typeof result.parameters.strategy_version ===
+                                'number'
+                                  ? result.parameters.strategy_version
+                                  : undefined
+                              }
                             />
                           ) : null}
                         </div>

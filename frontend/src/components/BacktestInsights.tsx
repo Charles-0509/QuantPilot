@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router-dom'
 import { api, formatTime, money, number } from '../api'
 import { actionLabel, backtestStatusLabel, signalStatusLabel } from '../labels'
 import type {
@@ -303,7 +304,15 @@ export function FeedComparisonCard({ report }: { report?: FeedComparison }) {
   )
 }
 
-export function PaperComparisonPanel({ runId }: { runId: string }) {
+export function PaperComparisonPanel({
+  runId,
+  strategyId,
+  backtestVersion,
+}: {
+  runId: string
+  strategyId?: string
+  backtestVersion?: number
+}) {
   const tradingMode = useTradingMode()
   const [enabled, setEnabled] = useState(false)
   const [filter, setFilter] = useState<'all' | 'different' | 'pending'>('all')
@@ -501,7 +510,20 @@ export function PaperComparisonPanel({ runId }: { runId: string }) {
                               )}
                               {row.version_mismatch && (
                                 <div className="field-hint">
-                                  策略版本与回测不同
+                                  {strategyId ? (
+                                    <Link
+                                      className="symbol-link"
+                                      to={
+                                        backtestVersion != null
+                                          ? `/strategies/${strategyId}?history=1&version=${backtestVersion}`
+                                          : `/strategies/${strategyId}?history=1`
+                                      }
+                                    >
+                                      策略版本与回测不同（查看版本历史）
+                                    </Link>
+                                  ) : (
+                                    '策略版本与回测不同'
+                                  )}
                                 </div>
                               )}
                             </>

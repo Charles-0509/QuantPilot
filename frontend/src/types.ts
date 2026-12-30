@@ -88,6 +88,14 @@ export type Strategy = {
   updated_at: string
 }
 
+export type StrategyVersion = {
+  id: number
+  strategy_id: string
+  version: number
+  definition: RuleDefinition
+  created_at: string
+}
+
 export type BacktestRun = {
   id: string
   strategy_id: string

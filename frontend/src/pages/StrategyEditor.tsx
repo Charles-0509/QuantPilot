@@ -8,6 +8,7 @@ import {
   Code2,
   Copy,
   FlaskConical,
+  History,
   LoaderCircle,
   Lock,
   Play,
@@ -47,6 +48,7 @@ import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 import StrategyActivationDialog, {
   needsStrategyActivationDialog,
 } from '../components/StrategyActivationDialog'
+import StrategyVersionHistoryDrawer from '../components/StrategyVersionHistoryDrawer'
 
 function serializeDefinition(def: RuleDefinition, symbols: string[]) {
   return JSON.stringify({ ...def, symbols })
@@ -128,8 +130,14 @@ const defaultDefinition: RuleDefinition = {
 
 export default function StrategyEditor() {
   const { id } = useParams()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const linkedSymbol = (searchParams.get('symbol') || '').trim().toUpperCase()
+  const requestedHistory = searchParams.get('history') === '1'
+  const requestedVersionRaw = searchParams.get('version')
+  const requestedVersion =
+    requestedVersionRaw && /^\d+$/.test(requestedVersionRaw)
+      ? Number(requestedVersionRaw)
+      : null
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const toast = useToast()
@@ -155,8 +163,27 @@ export default function StrategyEditor() {
     ),
   )
   const [jsonOpen, setJsonOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(Boolean(id && requestedHistory))
+  const [historyTargetVersion, setHistoryTargetVersion] = useState<
+    number | null
+  >(id && requestedHistory ? requestedVersion : null)
+  const [prevHistoryParam, setPrevHistoryParam] = useState(
+    `${id ?? ''}:${requestedHistory}:${requestedVersion ?? ''}`,
+  )
   const jsonTriggerRef = useRef<HTMLButtonElement>(null)
   const jsonCloseRef = useRef<HTMLButtonElement>(null)
+  const historyTriggerRef = useRef<HTMLButtonElement>(null)
+  const historyParamKey = `${id ?? ''}:${requestedHistory}:${requestedVersion ?? ''}`
+  if (historyParamKey !== prevHistoryParam) {
+    setPrevHistoryParam(historyParamKey)
+    if (id && requestedHistory) {
+      setHistoryOpen(true)
+      setHistoryTargetVersion(requestedVersion)
+    } else if (!id) {
+      setHistoryOpen(false)
+      setHistoryTargetVersion(null)
+    }
+  }
   const routeKey = id ? `edit:${id}` : `new:${linkedSymbol}`
   const [prevRouteKey, setPrevRouteKey] = useState(routeKey)
   const [undoSnapshot, setUndoSnapshot] = useState<{
@@ -418,6 +445,23 @@ export default function StrategyEditor() {
         description="使用递归条件树组合价格、成交量和技术指标。所有条件在完成K线后计算。"
         actions={
           <>
+            {id && strategy.data && (
+              <>
+                <Badge tone="info">v{strategy.data.version}</Badge>
+                <Button
+                  ref={historyTriggerRef}
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setHistoryTargetVersion(null)
+                    setHistoryOpen(true)
+                  }}
+                >
+                  <History size={14} />
+                  版本历史
+                </Button>
+              </>
+            )}
             <Button
               ref={jsonTriggerRef}
               type="button"
@@ -1147,6 +1191,43 @@ export default function StrategyEditor() {
             : undefined
         }
       />
+      {id && strategy.data && (
+        <StrategyVersionHistoryDrawer
+          open={historyOpen}
+          onClose={() => {
+            setHistoryOpen(false)
+            setHistoryTargetVersion(null)
+            if (searchParams.has('history') || searchParams.has('version')) {
+              const next = new URLSearchParams(searchParams)
+              next.delete('history')
+              next.delete('version')
+              setSearchParams(next, { replace: true })
+            }
+          }}
+          strategyId={id}
+          currentVersion={strategy.data.version}
+          currentDefinition={strategy.data.definition}
+          isTemplate={readOnly}
+          isDirty={isDirty}
+          initialVersion={historyTargetVersion}
+          returnFocusRef={historyTriggerRef}
+          onRestored={(restored, sourceVersion) => {
+            applyServerStrategy(restored)
+            markSynced(restored)
+            setHistoryOpen(false)
+            setHistoryTargetVersion(null)
+            if (searchParams.has('history') || searchParams.has('version')) {
+              const next = new URLSearchParams(searchParams)
+              next.delete('history')
+              next.delete('version')
+              setSearchParams(next, { replace: true })
+            }
+            toast.success(
+              `已恢复历史版本 v${sourceVersion}，当前为 v${restored.version}`,
+            )
+          }}
+        />
+      )}
       <UnsavedChangesDialog {...unsavedGuard.dialogProps} />
     </>
   )

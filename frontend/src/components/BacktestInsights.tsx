@@ -29,7 +29,8 @@ export function DecisionsTable({
     ? decisions.filter((item) => item.status !== 'filled')
     : decisions
   const pages = Math.max(1, Math.ceil(rows.length / PAGE))
-  const visible = rows.slice(page * PAGE, (page + 1) * PAGE)
+  const currentPage = Math.min(pages - 1, page)
+  const visible = rows.slice(currentPage * PAGE, (currentPage + 1) * PAGE)
   const rejected = decisions.filter((item) => item.status === 'rejected').length
   return (
     <Card>
@@ -74,7 +75,7 @@ export function DecisionsTable({
               </thead>
               <tbody>
                 {visible.map((item, index) => {
-                  const rowKey = `${item.symbol}-${item.signal_time}-${item.action}-${page * PAGE + index}`
+                  const rowKey = `${item.symbol}-${item.signal_time}-${item.action}-${currentPage * PAGE + index}`
                   const isSelected = Boolean(
                     selectedDecisionKey && selectedDecisionKey === rowKey,
                   )
@@ -175,18 +176,18 @@ export function DecisionsTable({
             <div className="table-pagination">
               <Button
                 variant="ghost"
-                disabled={page === 0}
-                onClick={() => setPage(page - 1)}
+                disabled={currentPage === 0}
+                onClick={() => setPage(currentPage - 1)}
               >
                 上一页
               </Button>
               <span>
-                第 {page + 1} / {pages} 页
+                第 {currentPage + 1} / {pages} 页
               </span>
               <Button
                 variant="ghost"
-                disabled={page + 1 >= pages}
-                onClick={() => setPage(page + 1)}
+                disabled={currentPage + 1 >= pages}
+                onClick={() => setPage(currentPage + 1)}
               >
                 下一页
               </Button>

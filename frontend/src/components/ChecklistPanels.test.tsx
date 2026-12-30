@@ -368,6 +368,53 @@ describe('checklist 02/04/03: backtest explanations', () => {
     expect(await screen.findByText(/出现在“风控”环节/)).toBeInTheDocument()
     expect(screen.getByText('可用购买力不足')).toBeInTheDocument()
   })
+
+  it('clamps DecisionsTable page when decisions shrink and resets state when keyed by run id', () => {
+    const makeDecisions = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, idx) => ({
+        symbol: `${prefix}${idx + 1}`,
+        signal_time: `2026-02-01T00:${String(idx % 60).padStart(2, '0')}:00Z`,
+        action: 'buy',
+        status: 'filled',
+        requested_qty: 1,
+        requested_notional: 100,
+        approved_qty: 1,
+        approved_notional: 100,
+        fill_price: 100,
+        fill_time: `2026-02-01T01:${String(idx % 60).padStart(2, '0')}:00Z`,
+        reason: '',
+      }))
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const wrap = (node: React.ReactNode) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>{node}</QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    const many = makeDecisions(65, 'SYM')
+    const few = makeDecisions(5, 'NEW')
+    const { rerender } = render(
+      wrap(<DecisionsTable key="run-a" decisions={many} />),
+    )
+
+    expect(screen.getByText('第 1 / 2 页')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(screen.getByText('第 2 / 2 页')).toBeInTheDocument()
+    expect(screen.getByText('SYM51')).toBeInTheDocument()
+
+    // Shrink decisions while keeping same key -> page must clamp to page 1 (never blank)
+    rerender(wrap(<DecisionsTable key="run-a" decisions={few} />))
+    expect(screen.getByText('NEW1')).toBeInTheDocument()
+    expect(screen.queryByText(/第 2 \/ 1 页/)).not.toBeInTheDocument()
+
+    // Switch to another keyed run with many decisions -> state resets back to page 1
+    rerender(wrap(<DecisionsTable key="run-b" decisions={many} />))
+    expect(screen.getByText('第 1 / 2 页')).toBeInTheDocument()
+    expect(screen.getByText('SYM1')).toBeInTheDocument()
+  })
 })
 
 describe('checklist 05: mark-to-market performance', () => {

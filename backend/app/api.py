@@ -1647,16 +1647,16 @@ def backtest_paper_comparison(
         else []
     )
     primary: dict[str, OrderRecord] = {}
-    for record in orders:
+    for order_record in orders:
         if (
-            record.signal_id is None
-            or order_state.parent_id(record)
-            or record.purpose == execution_scope.ROLE_PROTECTIVE
+            order_record.signal_id is None
+            or order_state.parent_id(order_record)
+            or order_record.purpose == execution_scope.ROLE_PROTECTIVE
         ):
             continue
-        current = primary.get(record.signal_id)
-        if current is None or (record.filled_qty or 0) > (current.filled_qty or 0):
-            primary[record.signal_id] = record
+        current = primary.get(order_record.signal_id)
+        if current is None or (order_record.filled_qty or 0) > (current.filled_qty or 0):
+            primary[order_record.signal_id] = order_record
     paper_signals = []
     for row in signals:
         if symbols and row.symbol.upper() not in symbols:
@@ -1685,20 +1685,23 @@ def backtest_paper_comparison(
                 "status": status,
                 "reason": (row.payload or {}).get("error") or "",
                 "payload": row.payload or {},
-                "filled_qty": record.filled_qty if record else 0,
+                "filled_qty": primary_record.filled_qty if primary_record else 0,
                 "signal_id": row.id,
-                "order_id": record.id if record else None,
-                "approved_qty": record.qty if record else (row.payload or {}).get("qty"),
+                "order_id": primary_record.id if primary_record else None,
+                "approved_qty": (
+                    primary_record.qty if primary_record else (row.payload or {}).get("qty")
+                ),
                 "approved_notional": (row.payload or {}).get("notional"),
                 "signal_price": row.price,
                 "reference_price": (row.payload or {}).get("risk_reference_price"),
                 "data_feed": (row.payload or {}).get("data_feed"),
                 "decision_time": row.created_at,
                 "submitted_at": raw.get("submitted_at") or (row.payload or {}).get("submitted_at"),
-                "fill_price": record.filled_avg_price if record else None,
-                "fill_time": (record.execution_at if record else None) or raw.get("filled_at"),
-                "fees": _fee(record)
-                if record and any(raw.get(key) is not None for key in ("commission", "fees"))
+                "fill_price": primary_record.filled_avg_price if primary_record else None,
+                "fill_time": (primary_record.execution_at if primary_record else None)
+                or raw.get("filled_at"),
+                "fees": _fee(primary_record)
+                if primary_record and any(raw.get(key) is not None for key in ("commission", "fees"))
                 else None,
             }
         )

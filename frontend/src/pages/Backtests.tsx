@@ -1675,6 +1675,7 @@ export default function Backtests() {
                           </div>
                           {result.decisions?.length ? (
                             <DecisionsTable
+                              key={result.id}
                               decisions={result.decisions}
                               selectedDecisionKey={
                                 selectedFocus?.kind === 'decision'
@@ -1687,7 +1688,10 @@ export default function Backtests() {
                             />
                           ) : null}
                           {result.decisions?.length ? (
-                            <PaperComparisonPanel runId={result.id} />
+                            <PaperComparisonPanel
+                              key={result.id}
+                              runId={result.id}
+                            />
                           ) : null}
                         </div>
                       )}

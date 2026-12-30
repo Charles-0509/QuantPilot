@@ -16,3 +16,5 @@ quantpilot-*.tar.gz
 # Operational audit records contain account and network details; keep them local.
 docs/research/
 docs/strategies/
+.stitch.json
+.stitch/

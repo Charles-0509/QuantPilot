@@ -1655,11 +1655,101 @@ select option {
   white-space: pre-wrap;
   margin: 0;
 }
+.editor-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 390px;
+  gap: 16px;
+  align-items: start;
+}
 .editor-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   align-items: start;
+}
+.editor-preview-sidebar {
+  position: sticky;
+  top: calc(76px + var(--live-rail-height, 0px));
+  min-width: 0;
+}
+.draft-preview-sidebar-card {
+  overflow: hidden;
+}
+.draft-sidebar-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+  background: rgba(7, 13, 24, 0.72);
+}
+.draft-sidebar-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.draft-sidebar-tab:hover {
+  color: var(--text);
+}
+.draft-sidebar-tab.active {
+  color: var(--cyan);
+  border-bottom-color: var(--cyan);
+  background: rgba(61, 246, 222, 0.05);
+}
+.draft-sidebar-body {
+  padding: 16px;
+}
+.draft-backtest-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.draft-backtest-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.draft-backtest-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.draft-backtest-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.draft-backtest-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.draft-backtest-chart {
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(5, 10, 18, 0.55);
+  padding: 8px;
+  overflow: hidden;
+}
+@media (max-width: 1220px) {
+  .editor-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .editor-preview-sidebar {
+    position: static;
+  }
 }
 .readonly-banner {
   display: flex;

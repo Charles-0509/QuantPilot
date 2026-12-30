@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Check, Info, Sparkles, X } from 'lucide-react'
+import {
+  AlertTriangle,
+  Check,
+  FlaskConical,
+  Info,
+  Sparkles,
+  X,
+} from 'lucide-react'
 import { api } from '../api'
 import type { AiSettings, RuleDefinition, StrategyDraft } from '../types'
 import BrokerSetupGate from './BrokerSetupGate'
@@ -27,10 +34,14 @@ export default function StrategyAssistant({
   current,
   disabled,
   onDraft,
+  onDraftAndBacktest,
+  backtestDisabled = false,
 }: {
   current: RuleDefinition | null
   disabled?: boolean
   onDraft: (definition: RuleDefinition) => void
+  onDraftAndBacktest?: (definition: RuleDefinition) => void
+  backtestDisabled?: boolean
 }) {
   const [text, setText] = useState('')
   const [stagedDraft, setStagedDraft] = useState<StrategyDraft | null>(null)
@@ -342,6 +353,21 @@ export default function StrategyAssistant({
               >
                 放弃草稿
               </Button>
+              {onDraftAndBacktest && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={disabled || backtestDisabled}
+                  onClick={() => {
+                    if (!stagedDraft) return
+                    onDraftAndBacktest(stagedDraft.definition)
+                    setStagedDraft(null)
+                  }}
+                >
+                  <FlaskConical size={14} />
+                  应用并回测
+                </Button>
+              )}
               <Button type="button" disabled={disabled} onClick={handleApply}>
                 <Check size={14} />
                 应用到编辑器

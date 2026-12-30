@@ -76,6 +76,8 @@ from .schemas import (
     BacktestSummaryRead,
     ConnectionConfigRead,
     ConnectionConfigUpdate,
+    DraftBacktestRead,
+    DraftBacktestRequest,
     EngineAction,
     LlmSettingsUpdate,
     OrderCancelAction,
@@ -98,6 +100,7 @@ from .schemas import (
 )
 from .services import execution_scope, order_state, research
 from .services.alpaca_service import AlpacaService
+from .services.draft_backtest import DraftBacktestConcurrencyError, draft_backtest_store
 from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_bars import extract_artifact_bars
 from .services.backtest_compare import compare_feeds, compare_with_paper
@@ -1200,6 +1203,222 @@ def list_backtests(db: DbSession, user_id: CurrentUserId) -> list[BacktestRun]:
             .limit(50)
         ).all()
     )
+
+
+async def execute_draft_backtest_job(
+    user_id: int,
+    draft_id: str,
+    definition_data: dict[str, Any],
+    payload_data: dict[str, Any],
+    frozen_risk: dict[str, Any],
+    alpaca: BrokerService,
+) -> None:
+    async with backtest_semaphore:
+        if not draft_backtest_store.mark_running(user_id, draft_id):
+            return
+        await websocket_manager.broadcast(
+            user_id, "draft_backtest", {"id": draft_id, "status": "running"}
+        )
+
+        definition = RuleDefinition.model_validate(definition_data)
+        payload = DraftBacktestRequest.model_validate({**payload_data, "definition": definition_data})
+
+        def execute():
+            requested = list(dict.fromkeys([*definition.symbols, payload.benchmark]))
+            history_bars = max(definition.warmup_bars, required_history(definition))
+            history_start = payload.start - timedelta(
+                days=AlpacaService._recent_window_days(definition.timeframe, history_bars)
+            )
+            feed_kwargs = (
+                {"feed": payload.data_feed}
+                if hasattr(getattr(alpaca, "data", alpaca), "_sip_history_available")
+                else {}
+            )
+            frames = alpaca.get_bars(
+                requested,
+                definition.timeframe,
+                history_start,
+                payload.end,
+                use_cache=True,
+                **feed_kwargs,
+            )
+            for symbol in requested:
+                if symbol not in frames or frames[symbol].empty:
+                    raise ValueError(f"{symbol} 缺少回测行情，无法生成可信结果")
+            warnings = [
+                f"{symbol} 在区间开始时预热不足（需要 {history_bars} 根）；数据满足前不会生成信号"
+                for symbol in definition.symbols
+                if frames[symbol].index.searchsorted(pd.Timestamp(payload.start), side="right")
+                < history_bars
+            ]
+            if definition.is_option:
+                history = RecordingOptionHistory(alpaca, definition.timeframe)
+                result = run_option_backtest(
+                    definition,
+                    {symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols},
+                    history,
+                    initial_cash=payload.initial_cash,
+                    slippage_bps=payload.slippage_bps,
+                    commission=payload.commission,
+                    benchmark=frames[payload.benchmark].loc[
+                        frames[payload.benchmark].index >= payload.start
+                    ],
+                    start=payload.start,
+                    end=payload.end,
+                    risk_settings=frozen_risk,
+                )
+                return (
+                    result.metrics,
+                    result.equity_curve,
+                    result.benchmark_curve,
+                    len(result.trades),
+                    warnings,
+                )
+            fractionable = bool(getattr(alpaca, "supports_fractional", True))
+
+            def fetch_minutes_batch(symbols, start, end):
+                return alpaca.get_bars(
+                    symbols,
+                    "1Min",
+                    start.to_pydatetime(),
+                    end.to_pydatetime(),
+                    use_cache=False,
+                    **feed_kwargs,
+                )
+
+            symbol_frames = {
+                symbol: frames.get(symbol, pd.DataFrame()) for symbol in definition.symbols
+            }
+            result, _minute_frames, _fill_model = run_stock_backtest(
+                definition,
+                symbol_frames,
+                fetch_minutes_batch=fetch_minutes_batch,
+                initial_cash=payload.initial_cash,
+                slippage_bps=payload.slippage_bps,
+                commission=payload.commission,
+                benchmark=frames[payload.benchmark].loc[
+                    frames[payload.benchmark].index >= payload.start
+                ],
+                start=payload.start,
+                risk_settings=frozen_risk,
+                fractionable=fractionable,
+            )
+            return (
+                result.metrics,
+                result.equity_curve,
+                result.benchmark_curve,
+                len(result.trades),
+                warnings,
+            )
+
+        try:
+            metrics, equity, benchmark, trade_count, warnings = await asyncio.to_thread(execute)
+            draft_backtest_store.mark_completed(
+                user_id,
+                draft_id,
+                metrics=metrics,
+                equity_curve=equity,
+                benchmark_curve=benchmark,
+                trade_count=trade_count,
+                warnings=warnings,
+            )
+            await websocket_manager.broadcast(
+                user_id, "draft_backtest", {"id": draft_id, "status": "completed"}
+            )
+        except Exception as exc:
+            draft_backtest_store.mark_failed(user_id, draft_id, str(exc))
+            await websocket_manager.broadcast(
+                user_id, "draft_backtest", {"id": draft_id, "status": "failed"}
+            )
+
+
+@router.post("/backtests/draft", response_model=DraftBacktestRead, status_code=202)
+def create_draft_backtest(
+    payload: DraftBacktestRequest,
+    background_tasks: BackgroundTasks,
+    db: DbSession,
+    alpaca: AlpacaClient,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    if not alpaca.configured:
+        exc = BrokerNotConfiguredError(
+            "回测需要配置当前券商账户以获取历史行情，请先在设置页完成配置"
+        )
+        raise HTTPException(status_code=400, detail=exc.user_message) from exc
+    definition = payload.definition
+    max_days = {
+        "5Min": 730,
+        "15Min": 1825,
+        "30Min": 3650,
+        "1Hour": 5475,
+        "1Day": 10950,
+    }[definition.timeframe]
+    if (payload.end - payload.start).days > max_days:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{definition.timeframe} 回测区间最多支持 {max_days} 天，请缩短日期范围",
+        )
+    if definition.is_option:
+        start_utc = payload.start if payload.start.tzinfo else payload.start.replace(tzinfo=UTC)
+        if start_utc < OPTION_DATA_START.to_pydatetime():
+            raise HTTPException(
+                status_code=422,
+                detail="期权历史数据从 2024 年 2 月开始，请把回测开始日期设在 2024-02-01 之后",
+            )
+        if not getattr(alpaca, "supports_options", False) or not hasattr(
+            alpaca, "get_option_contracts"
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="期权回测需要 Alpaca 账户（当前券商接入不提供期权数据）",
+            )
+    risk = db.scalar(select(RiskSettings).where(RiskSettings.user_id == user_id))
+    frozen_risk = TradingEngine._risk_settings_snapshot(risk) if risk is not None else {}
+    parameters = {
+        "start": payload.start.isoformat(),
+        "end": payload.end.isoformat(),
+        "initial_cash": payload.initial_cash,
+        "slippage_bps": payload.slippage_bps,
+        "commission": payload.commission,
+        "benchmark": payload.benchmark,
+        "data_feed": payload.data_feed,
+        "symbols": definition.symbols,
+        "timeframe": definition.timeframe,
+    }
+    try:
+        job = draft_backtest_store.create_job(user_id, parameters)
+    except DraftBacktestConcurrencyError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    db.close()
+    background_tasks.add_task(
+        execute_draft_backtest_job,
+        user_id,
+        job["id"],
+        definition.model_dump(mode="json"),
+        {
+            "start": payload.start.isoformat(),
+            "end": payload.end.isoformat(),
+            "initial_cash": payload.initial_cash,
+            "slippage_bps": payload.slippage_bps,
+            "commission": payload.commission,
+            "benchmark": payload.benchmark,
+            "data_feed": payload.data_feed,
+        },
+        frozen_risk,
+        alpaca,
+    )
+    return job
+
+
+@router.get("/backtests/draft/{draft_id}", response_model=DraftBacktestRead)
+def get_draft_backtest(
+    draft_id: str,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    job = draft_backtest_store.get_job(user_id, draft_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="草稿回测不存在或已过期")
+    return job
 
 
 @router.get("/backtests/{run_id}", response_model=BacktestRead)

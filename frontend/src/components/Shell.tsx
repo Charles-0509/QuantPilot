@@ -178,6 +178,10 @@ export default function Shell() {
             scheduleInvalidation(keys)
             return
           }
+          if (eventName === 'draft_backtest' && payload.data?.id) {
+            scheduleInvalidation([['draft-backtest', String(payload.data.id)]])
+            return
+          }
           const mappedKeys = EVENT_QUERY_KEYS[eventName]
           if (mappedKeys) {
             scheduleInvalidation(mappedKeys)

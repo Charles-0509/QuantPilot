@@ -357,6 +357,45 @@ class BacktestSummaryRead(BaseModel):
     completed_at: datetime | None
 
 
+class DraftBacktestRequest(BaseModel):
+    definition: RuleDefinition
+    start: datetime
+    end: datetime
+    initial_cash: float = Field(default=100_000, gt=0)
+    slippage_bps: float = Field(default=5, ge=0, le=1000)
+    commission: float = Field(default=0, ge=0)
+    benchmark: str = "SPY"
+    data_feed: Literal["sip", "iex"] = "sip"
+
+    @field_validator("benchmark")
+    @classmethod
+    def normalize_benchmark(cls, value: str) -> str:
+        symbol = value.strip().upper()
+        if not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", symbol):
+            raise ValueError("基准代码格式不正确")
+        return symbol
+
+    @model_validator(mode="after")
+    def validate_range(self) -> DraftBacktestRequest:
+        if self.end <= self.start:
+            raise ValueError("回测结束时间必须晚于开始时间")
+        return self
+
+
+class DraftBacktestRead(BaseModel):
+    id: str
+    status: str
+    parameters: dict[str, Any]
+    metrics: dict[str, Any]
+    equity_curve: list[dict[str, Any]]
+    benchmark_curve: list[dict[str, Any]]
+    trade_count: int = 0
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
+    created_at: datetime
+    completed_at: datetime | None = None
+
+
 class RiskSettingsUpdate(BaseModel):
     max_symbol_pct: float = Field(gt=0, le=100)
     max_total_exposure_pct: float = Field(gt=0, le=100)

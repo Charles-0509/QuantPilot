@@ -116,6 +116,20 @@ export type BacktestSummary = Omit<
   'equity_curve' | 'benchmark_curve' | 'trades' | 'decisions'
 >
 
+export type DraftBacktestResult = {
+  id: string
+  status: 'queued' | 'running' | 'completed' | 'failed'
+  parameters: Record<string, unknown>
+  metrics: Record<string, number | null>
+  equity_curve: Array<{ timestamp: string; equity: number }>
+  benchmark_curve: Array<{ timestamp: string; equity: number }>
+  trade_count: number
+  warnings: string[]
+  error: string | null
+  created_at: string
+  completed_at: string | null
+}
+
 export type BacktestDecision = {
   symbol: string
   signal_time: string

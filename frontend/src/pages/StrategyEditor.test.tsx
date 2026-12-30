@@ -22,9 +22,19 @@ import { ToastProvider } from '../components/Toast'
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
 vi.mock('../api', () => ({
   api,
+  ApiError: class ApiError extends Error {
+    status: number
+    constructor(message: string, status = 500) {
+      super(message)
+      this.status = status
+    }
+  },
   formatTime: (value?: string | null) => value || '—',
   money: (value: unknown) => `$${value}`,
   number: (value: unknown) => String(value ?? 0),
+}))
+vi.mock('../components/EquityChart', () => ({
+  default: () => <div data-testid="draft-equity-chart">equity-chart</div>,
 }))
 
 const templateStrategy: Strategy = {
@@ -910,5 +920,218 @@ describe('StrategyEditor version history drawer and restore', () => {
       await screen.findByText('策略存在未平仓位或开放订单，暂不可修改规则'),
     ).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: /版本历史/ })).toBeInTheDocument()
+  })
+})
+
+describe('StrategyEditor ephemeral draft backtest preview panel', () => {
+  beforeEach(() => {
+    api.mockReset()
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('runs draft backtest on unsaved strategy, displays 4 KPIs and equity curve, and marks stale on rule edit', async () => {
+    const draftPayloads: Array<Record<string, unknown>> = []
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          broker: 'alpaca',
+          configured: true,
+          connected: true,
+          paper: true,
+          state: 'connected',
+        })
+      }
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({ configured: false })
+      }
+      if (path === '/api/backtests/draft' && init?.method === 'POST') {
+        draftPayloads.push(JSON.parse(String(init.body)))
+        return Promise.resolve({
+          id: 'draft-1',
+          status: 'queued',
+          parameters: { benchmark: 'SPY' },
+          metrics: {},
+          equity_curve: [],
+          benchmark_curve: [],
+          trade_count: 0,
+          warnings: [],
+          error: null,
+          created_at: '2026-07-15T00:00:00Z',
+          completed_at: null,
+        })
+      }
+      if (path === '/api/backtests/draft/draft-1') {
+        return Promise.resolve({
+          id: 'draft-1',
+          status: 'completed',
+          parameters: { benchmark: 'SPY' },
+          metrics: {
+            total_return_pct: 12.34,
+            max_drawdown_pct: -4.56,
+            sharpe: 1.85,
+            win_rate_pct: 62.5,
+          },
+          equity_curve: [{ timestamp: '2026-07-01T00:00:00Z', equity: 100000 }],
+          benchmark_curve: [
+            { timestamp: '2026-07-01T00:00:00Z', equity: 100000 },
+          ],
+          trade_count: 8,
+          warnings: [],
+          error: null,
+          created_at: '2026-07-15T00:00:00Z',
+          completed_at: '2026-07-15T00:00:05Z',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderEditor('/strategies/new')
+
+    // Click header 回测草稿 button on unsaved new strategy
+    const runButtons = screen.getAllByRole('button', { name: /回测草稿/ })
+    fireEvent.click(runButtons[0])
+
+    await waitFor(() => expect(draftPayloads).toHaveLength(1))
+    expect(await screen.findByText('+12.34%')).toBeInTheDocument()
+    expect(screen.getByText('-4.56%')).toBeInTheDocument()
+    expect(screen.getByText('1.85')).toBeInTheDocument()
+    expect(screen.getByText('62.5%')).toBeInTheDocument()
+    expect(screen.getByText('成交 8 笔')).toBeInTheDocument()
+    expect(screen.getByTestId('draft-equity-chart')).toBeInTheDocument()
+
+    // Editing any rule field marks the draft preview stale
+    fireEvent.change(screen.getByLabelText('策略名称'), {
+      target: { value: '编辑后的草稿' },
+    })
+    expect(await screen.findByTestId('draft-backtest-stale')).toHaveTextContent(
+      '规则已修改，当前预览结果已过期',
+    )
+
+    // Switch sidebar tab to 规则 JSON
+    fireEvent.click(screen.getByRole('tab', { name: /规则 JSON/ }))
+    expect(
+      screen.getByTestId('draft-preview-panel').textContent,
+    ).toContain('"name": "编辑后的草稿"')
+  })
+
+  it('disables draft backtest when broker is unconfigured and supports AI 应用并回测', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          broker: 'alpaca',
+          configured: false,
+          connected: false,
+          paper: true,
+          state: 'unconfigured',
+        })
+      }
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({ configured: false })
+      }
+      return Promise.resolve({})
+    })
+
+    renderEditor('/strategies/new')
+    expect(
+      await screen.findByText(/尚未配置券商行情连接，暂时无法运行草稿回测/),
+    ).toBeInTheDocument()
+    screen
+      .getAllByRole('button', { name: /回测草稿/ })
+      .forEach((btn) => expect(btn).toBeDisabled())
+
+    cleanup()
+
+    const draftPayloads: Array<Record<string, unknown>> = []
+    api.mockImplementation((path: string, init?: RequestInit) => {
+      if (path === '/api/connection') {
+        return Promise.resolve({
+          broker: 'alpaca',
+          configured: true,
+          connected: true,
+          paper: true,
+          state: 'connected',
+        })
+      }
+      if (path === '/api/ai/settings') {
+        return Promise.resolve({
+          configured: true,
+          provider: 'openai',
+          base_url: 'http://llm/v1',
+          model: 'gpt',
+          updated_at: null,
+        })
+      }
+      if (path === '/api/ai/strategy-draft' && init?.method === 'POST') {
+        return Promise.resolve({
+          definition: {
+            ...(existingStrategy as Strategy).definition,
+            name: 'AI 生成突破策略',
+            symbols: ['QQQ'],
+          },
+          explanation: 'AI 生成说明',
+          assumptions: [],
+          warnings: [],
+        })
+      }
+      if (path === '/api/backtests/draft' && init?.method === 'POST') {
+        draftPayloads.push(JSON.parse(String(init.body)))
+        return Promise.resolve({
+          id: 'draft-ai',
+          status: 'completed',
+          parameters: { benchmark: 'SPY' },
+          metrics: {
+            total_return_pct: 8.5,
+            max_drawdown_pct: -2.1,
+            sharpe: 1.4,
+            win_rate_pct: 55,
+          },
+          equity_curve: [],
+          benchmark_curve: [],
+          trade_count: 3,
+          warnings: [],
+          error: null,
+          created_at: '2026-07-15T00:00:00Z',
+          completed_at: '2026-07-15T00:00:02Z',
+        })
+      }
+      if (path === '/api/backtests/draft/draft-ai') {
+        return Promise.resolve({
+          id: 'draft-ai',
+          status: 'completed',
+          parameters: { benchmark: 'SPY' },
+          metrics: {
+            total_return_pct: 8.5,
+            max_drawdown_pct: -2.1,
+            sharpe: 1.4,
+            win_rate_pct: 55,
+          },
+          equity_curve: [],
+          benchmark_curve: [],
+          trade_count: 3,
+          warnings: [],
+          error: null,
+          created_at: '2026-07-15T00:00:00Z',
+          completed_at: '2026-07-15T00:00:02Z',
+        })
+      }
+      return Promise.resolve({})
+    })
+
+    renderEditor('/strategies/new')
+    const promptInput = (await screen.findAllByRole('textbox'))[0]
+    fireEvent.change(promptInput, { target: { value: '帮我写一个 QQQ 均线策略' } })
+    fireEvent.click(screen.getByRole('button', { name: /生成策略草稿/ }))
+    await screen.findByTestId('ai-draft-preview')
+
+    fireEvent.click(screen.getByRole('button', { name: /应用并回测/ }))
+    await waitFor(() => expect(draftPayloads).toHaveLength(1))
+    expect(screen.getByLabelText('策略名称')).toHaveValue('AI 生成突破策略')
+    expect(
+      (draftPayloads[0].definition as { name: string }).name,
+    ).toBe('AI 生成突破策略')
   })
 })

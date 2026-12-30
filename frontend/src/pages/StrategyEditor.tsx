@@ -19,9 +19,9 @@ import {
   X,
 } from 'lucide-react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { formatErrorMessage } from '../errors'
-import type { RuleDefinition, Strategy } from '../types'
+import type { ConnectionStatus, RuleDefinition, Strategy } from '../types'
 import RuleBuilder from '../components/RuleBuilder'
 import StrategyAssistant from '../components/StrategyAssistant'
 import InstrumentPanel from '../components/InstrumentPanel'
@@ -49,6 +49,9 @@ import StrategyActivationDialog, {
   needsStrategyActivationDialog,
 } from '../components/StrategyActivationDialog'
 import StrategyVersionHistoryDrawer from '../components/StrategyVersionHistoryDrawer'
+import DraftBacktestPanel, {
+  type PreviewTab,
+} from '../components/DraftBacktestPanel'
 
 function serializeDefinition(def: RuleDefinition, symbols: string[]) {
   return JSON.stringify({ ...def, symbols })
@@ -147,6 +150,12 @@ export default function StrategyEditor() {
     queryFn: () => api<Strategy>(`/api/strategies/${id}`),
     enabled: Boolean(id),
   })
+  const connection = useQuery({
+    queryKey: ['connection'],
+    queryFn: () => api<ConnectionStatus>('/api/connection'),
+    retry: false,
+  })
+  const brokerConfigured = connection.data?.configured !== false
   const initialSymbols =
     !id && linkedSymbol ? [linkedSymbol] : defaultDefinition.symbols
   const [definition, setDefinition] = useState<RuleDefinition>(() => ({
@@ -163,6 +172,11 @@ export default function StrategyEditor() {
     ),
   )
   const [jsonOpen, setJsonOpen] = useState(false)
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('backtest')
+  const [draftRunNonce, setDraftRunNonce] = useState(0)
+  const [draftRunOverride, setDraftRunOverride] =
+    useState<RuleDefinition | null>(null)
+  const [draftRunning, setDraftRunning] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(Boolean(id && requestedHistory))
   const [historyTargetVersion, setHistoryTargetVersion] = useState<
     number | null
@@ -371,6 +385,35 @@ export default function StrategyEditor() {
 
   const activationPending = toggleEnabled.isPending || saveAndEnable.isPending
 
+  const saveAsNew = useMutation({
+    mutationFn: () =>
+      api<Strategy>('/api/strategies', {
+        method: 'POST',
+        body: JSON.stringify({
+          definition: {
+            ...effectiveDefinition,
+            name: `${effectiveDefinition.name} (副本)`,
+          },
+        }),
+      }),
+    onSuccess: (created) => {
+      const normalized = parseSymbols(created.definition.symbols.join(', '))
+      setDefinition(created.definition)
+      setSymbolsText(created.definition.symbols.join(', '))
+      setBaselineSnapshot(serializeDefinition(created.definition, normalized))
+      markSynced(created)
+      unsavedGuard.allowNextNavigation()
+      setUndoSnapshot(null)
+      setAssistantResetKey((count) => count + 1)
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      toast.success('已另存为新策略')
+      navigate(`/strategies/${created.id}`)
+    },
+    onError: (err) => {
+      toast.error(formatErrorMessage(err, '另存为新策略失败'))
+    },
+  })
+
   const clone = useMutation({
     mutationFn: () =>
       api<Strategy>(`/api/strategies/${id}/clone`, { method: 'POST' }),
@@ -437,6 +480,11 @@ export default function StrategyEditor() {
     toggleEnabled.mutate('enable')
   }
 
+  const saveLockedConflict =
+    Boolean(id && !readOnly) &&
+    save.error instanceof ApiError &&
+    save.error.status === 409
+
   return (
     <>
       <PageHeader
@@ -483,6 +531,28 @@ export default function StrategyEditor() {
                 </Button>
               </Link>
             )}
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={!brokerConfigured || draftRunning}
+              title={
+                brokerConfigured
+                  ? '不保存直接回测当前编辑草稿'
+                  : '请先在设置页配置券商连接后再运行草稿回测'
+              }
+              onClick={() => {
+                setPreviewTab('backtest')
+                setDraftRunOverride(null)
+                setDraftRunNonce((n) => n + 1)
+              }}
+            >
+              {draftRunning ? (
+                <LoaderCircle className="spin" size={14} />
+              ) : (
+                <FlaskConical size={14} />
+              )}
+              {draftRunning ? '草稿回测中...' : '回测草稿'}
+            </Button>
             {canToggle && (
               <Button
                 type="button"
@@ -575,8 +645,24 @@ export default function StrategyEditor() {
         </div>
       )}
       {save.error && (
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 16 }} className="stack">
           <ErrorPanel error={save.error} />
+          {saveLockedConflict && (
+            <Callout variant="warning" className="readonly-banner">
+              <span>
+                当前策略因持仓或开放订单已锁定，可将其另存为新策略继续迭代，无需平仓。
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={saveAsNew.isPending}
+                onClick={() => saveAsNew.mutate()}
+              >
+                <Copy size={14} />
+                {saveAsNew.isPending ? '正在另存...' : '另存为新策略'}
+              </Button>
+            </Callout>
+          )}
         </div>
       )}
       {toggleEnabled.error && !activationOpen && (
@@ -590,10 +676,19 @@ export default function StrategyEditor() {
           id || isDirty || Boolean(linkedSymbol) ? effectiveDefinition : null
         }
         disabled={readOnly}
+        backtestDisabled={!brokerConfigured || draftRunning}
         onDraft={(draft) => {
           setUndoSnapshot({ definition, symbolsText })
           setDefinition(draft)
           setSymbolsText(draft.symbols.join(', '))
+        }}
+        onDraftAndBacktest={(draft) => {
+          setUndoSnapshot({ definition, symbolsText })
+          setDefinition(draft)
+          setSymbolsText(draft.symbols.join(', '))
+          setPreviewTab('backtest')
+          setDraftRunOverride(draft)
+          setDraftRunNonce((n) => n + 1)
         }}
       />
       {undoSnapshot && (
@@ -620,7 +715,8 @@ export default function StrategyEditor() {
           </Button>
         </Callout>
       )}
-      <div className="editor-layout">
+      <div className="editor-workspace">
+        <div className="editor-layout">
         <div className="stack">
           <Card>
             <div className="form-section">
@@ -1121,6 +1217,20 @@ export default function StrategyEditor() {
             </div>
           </Card>
         </div>
+        </div>
+        <aside className="editor-preview-sidebar">
+          <DraftBacktestPanel
+            definition={effectiveDefinition}
+            currentSnapshot={currentSnapshot}
+            brokerConfigured={brokerConfigured}
+            activeTab={previewTab}
+            onTabChange={setPreviewTab}
+            runNonce={draftRunNonce}
+            pendingRunDefinition={draftRunOverride}
+            onPendingRunConsumed={() => setDraftRunOverride(null)}
+            onRunningChange={setDraftRunning}
+          />
+        </aside>
       </div>
       <Drawer
         open={jsonOpen}

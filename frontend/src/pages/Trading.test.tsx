@@ -321,7 +321,7 @@ describe('Trading operational status', () => {
         .length,
     ).toBeGreaterThanOrEqual(1)
   })
-  it('shows LiveAccountBanner and gates live engine resume behind ConfirmDialog', async () => {
+  it('uses resolved live account identity and gates live engine resume behind ConfirmDialog', async () => {
     api.mockImplementation((path: string) => {
       if (path === '/api/engine')
         return Promise.resolve({
@@ -362,17 +362,19 @@ describe('Trading operational status', () => {
       configured: true,
       connected: true,
       paper: false,
+      account_id: 'U1234567',
     })
     renderPage('/trading', 'disconnected', liveMode)
 
-    expect(
-      await screen.findByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
-    ).toBeInTheDocument()
-    const startBtn = screen.getByRole('button', { name: '启动实盘引擎' })
+    const startBtn = await screen.findByRole('button', { name: '启动实盘引擎' })
+    expect(screen.getByText('AUTONOMOUS EXECUTION / LIVE')).toBeInTheDocument()
     fireEvent.click(startBtn)
 
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.getByText('确认启动实盘自动交易')).toBeInTheDocument()
+    expect(
+      screen.getAllByText('IBKR 真实账户 (U1234567)').length,
+    ).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('1 个实盘策略')).toBeInTheDocument()
     expect(api).not.toHaveBeenCalledWith(
       '/api/engine/resume',

@@ -27,7 +27,7 @@ import {
   PageHeader,
 } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
-import LiveAccountBanner from '../components/LiveAccountBanner'
+import StrategyActivationDialog from '../components/StrategyActivationDialog'
 import { useTradingMode } from '../components/shellContext'
 import { useToast } from '../components/toastContext'
 import { TRADE_KIND_LABEL, tradeKind } from '../components/instrumentHelpers'
@@ -161,7 +161,6 @@ export default function Strategies() {
           </div>
         }
       />
-      <LiveAccountBanner />
 
       <div
         style={{
@@ -291,7 +290,7 @@ export default function Strategies() {
           <ErrorPanel error={mutate.error} />
         </div>
       )}
-      <ConfirmDialog
+      <StrategyActivationDialog
         open={Boolean(enableTarget)}
         onClose={() => {
           if (!mutate.isPending) {
@@ -299,7 +298,12 @@ export default function Strategies() {
             setEnableError('')
           }
         }}
-        onConfirm={() => {
+        strategyName={enableTarget?.name || ''}
+        savedSymbols={enableTarget?.definition.symbols || []}
+        tradingMode={tradingMode}
+        pending={mutate.isPending}
+        error={enableError}
+        onConfirmPrimary={() => {
           if (!enableTarget) return
           setEnableError('')
           if (pendingIdsRef.current.has(enableTarget.id)) return
@@ -315,33 +319,6 @@ export default function Strategies() {
             },
           )
         }}
-        tier="standard"
-        tone="danger"
-        title="确认启用实盘策略"
-        badge={{ label: tradingMode.accountName, tone: 'danger' }}
-        description={
-          enableTarget
-            ? `启用策略“${enableTarget.name}”后，当交易引擎运行且触发信号时，系统将向 ${tradingMode.accountName} 提交真实资金委托。`
-            : ''
-        }
-        scopeItems={
-          enableTarget
-            ? [
-                {
-                  label: '目标账户',
-                  value: tradingMode.accountName,
-                },
-                {
-                  label: '策略与标的',
-                  value: `${enableTarget.name}（${enableTarget.definition.symbols.join(' · ')}）`,
-                },
-              ]
-            : undefined
-        }
-        confirmLabel="确认启用实盘交易"
-        pendingLabel="正在启用..."
-        pending={mutate.isPending}
-        error={enableError}
       />
       <ConfirmDialog
         open={Boolean(deleteTarget)}

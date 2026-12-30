@@ -47,15 +47,15 @@ import {
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
 import ConfirmDialog from '../components/ConfirmDialog'
-import LiveAccountBanner from '../components/LiveAccountBanner'
 import {
   resolveEffectiveTradingMode,
+  useLiveBannerOverride,
   useTradingMode,
+  useWsAwareRefetchInterval,
 } from '../components/shellContext'
 import { useToast } from '../components/toastContext'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
 import { SnapshotNotice } from '../components/PortfolioPanels'
-import { useWsAwareRefetchInterval } from '../components/shellContext'
 
 type RiskTab = 'limits' | 'cash'
 
@@ -116,6 +116,15 @@ export default function Risk() {
     tradingMode,
     engine.data?.paper,
     engine.data?.broker,
+  )
+  useLiveBannerOverride(
+    engine.data?.paper === false
+      ? {
+          isLive: true,
+          broker: effectiveMode.broker,
+          accountId: effectiveMode.accountId,
+        }
+      : null,
   )
   const accountLabel = active
     ? `${active.broker?.toUpperCase()} ${active.paper ? '模拟账户' : '真实账户'}`
@@ -249,10 +258,6 @@ export default function Risk() {
         eyebrow="RISK SENTINEL"
         title="风险中心"
         description="全局限制优先于策略设置。触发单日亏损或日内回撤阈值后，引擎停止新开仓，只撤销策略尚未成交的入场单；已有持仓的止损止盈单和你的手工订单保持有效。"
-      />
-      <LiveAccountBanner
-        isLive={effectiveMode.isLive}
-        broker={effectiveMode.broker}
       />
       <SubTabs
         idPrefix="risk-tabs"

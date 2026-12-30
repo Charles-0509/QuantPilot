@@ -15,6 +15,7 @@ import {
 } from '../components/UI'
 import {
   resolveEffectiveTradingMode,
+  useLiveBannerOverride,
   useTradingMode,
 } from '../components/shellContext'
 import type {
@@ -91,13 +92,18 @@ export default function Performance() {
     query.data?.paper,
     query.data?.broker,
   )
+  useLiveBannerOverride(
+    query.data?.paper === false
+      ? { isLive: true, broker: effectiveMode.broker, accountId: effectiveMode.accountId }
+      : null,
+  )
   if (query.isLoading)
     return <Loading label={effectiveMode.copy.performanceLoadingLabel} />
   if (query.error) {
     return (
       <>
         <PageHeader
-          eyebrow="PAPER ATTRIBUTION"
+          eyebrow={effectiveMode.copy.performanceEyebrow}
           title="策略绩效"
           description="按当前账户的策略成交计算盈亏，扣除已回报的佣金。保护单优先匹配原开仓批次，普通离场按先进先出计算。手动持仓和现金管理单独核对。"
         />

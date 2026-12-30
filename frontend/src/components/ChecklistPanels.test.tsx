@@ -148,7 +148,7 @@ describe('checklist 01: scoped circuit breaker', () => {
       await screen.findByRole('dialog', { name: '确认账户级紧急撤单' }),
     ).toBeInTheDocument()
     expect(
-      screen.getAllByText('ALPACA 模拟账户').length,
+      screen.getAllByText('Alpaca 模拟账户').length,
     ).toBeGreaterThanOrEqual(1)
     expect(
       screen.getByText('1 笔开放订单（含保护单与手工单）'),
@@ -374,8 +374,8 @@ describe('checklist 02/04/03: backtest explanations', () => {
       Array.from({ length: count }, (_, idx) => ({
         symbol: `${prefix}${idx + 1}`,
         signal_time: `2026-02-01T00:${String(idx % 60).padStart(2, '0')}:00Z`,
-        action: 'buy',
-        status: 'filled',
+        action: 'buy' as const,
+        status: 'filled' as const,
         requested_qty: 1,
         requested_notional: 100,
         approved_qty: 1,

@@ -40,10 +40,10 @@ import {
 } from '../components/InlinePortfolioDialogs'
 import { portfolioReady } from '../components/portfolioHelpers'
 import ExecutionIncidents from '../components/ExecutionIncidents'
-import LiveAccountBanner from '../components/LiveAccountBanner'
 import { ProtectionPanel } from '../components/RiskActions'
 import {
   resolveEffectiveTradingMode,
+  useLiveBannerOverride,
   useTradingMode,
   useWsStatus,
   wsAwareRefetchInterval,
@@ -113,6 +113,21 @@ export default function Dashboard() {
       }),
     [categoryFilter, rawEvents, severityFilter],
   )
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    query.data?.connection.paper,
+    query.data?.connection.broker,
+    query.data?.connection.account_id,
+  )
+  useLiveBannerOverride(
+    query.data?.connection.paper === false
+      ? {
+          isLive: true,
+          broker: effectiveMode.broker,
+          accountId: query.data.connection.account_id ?? effectiveMode.accountId,
+        }
+      : null,
+  )
   if (query.isLoading) return <Loading label="正在同步券商账户" />
   if (query.error) {
     return (
@@ -147,11 +162,6 @@ export default function Dashboard() {
     engineView.operationalStatus === 'paused'
       ? data.engine.reason
       : data.engine.operational_reason || data.engine.reason
-  const effectiveMode = resolveEffectiveTradingMode(
-    tradingMode,
-    data.connection.paper,
-    data.connection.broker,
-  )
 
   return (
     <>
@@ -168,11 +178,6 @@ export default function Dashboard() {
               : '市场状态未知'}
           </Badge>
         }
-      />
-      <LiveAccountBanner
-        isLive={effectiveMode.isLive}
-        broker={effectiveMode.broker}
-        accountId={data.connection.account_id}
       />
       {isUnconfigured ? (
         <Card className="onboarding-card">

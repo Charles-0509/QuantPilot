@@ -342,7 +342,7 @@ describe('StrategyEditor', () => {
     expect(confirmSpy).not.toHaveBeenCalled()
   })
 
-  it('preserves local edits on enable/disable refetch, shows server-update banner, and redirects after save without prompting', async () => {
+  it('opens StrategyActivationDialog on dirty enable without triggering false RemoteUpdateBanner, and redirects after save without prompting', async () => {
     let serverStrategy: Strategy = {
       ...(existingStrategy as Strategy),
       enabled: false,
@@ -389,33 +389,39 @@ describe('StrategyEditor', () => {
     const nameInput = await screen.findByLabelText('策略名称')
     expect(nameInput).toHaveValue('原有策略')
 
-    // Edit strategy name and add a rule card condition
+    // Edit strategy name so form becomes dirty
     fireEvent.change(nameInput, { target: { value: '未保存的新规则名称' } })
     expect(screen.getByText('未保存更改')).toBeInTheDocument()
 
-    // Click enable -> invalidates ['strategy', 'strat-42'] and refetches
-    fireEvent.click(screen.getByRole('button', { name: /启用策略/ }))
+    // Click enable while dirty -> opens StrategyActivationDialog instead of enabling stale version silently
+    fireEvent.click(screen.getByRole('button', { name: /^启用$/ }))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByText(/存在未保存的编辑器修改/)).toBeInTheDocument()
 
-    // Non-destructive server-update banner appears and local edits remain intact
+    // Choose enabling last saved version -> preserves local draft and triggers NO false RemoteUpdateBanner
+    fireEvent.click(
+      screen.getByRole('button', { name: /直接启用上次已保存版本/ }),
+    )
+    await waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/api/strategies/strat-42/enable', {
+        method: 'POST',
+      }),
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    )
     expect(
-      await screen.findByText(/服务器数据已更新，当前保留未保存草稿/),
-    ).toBeInTheDocument()
+      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
+    ).not.toBeInTheDocument()
     expect(screen.getByLabelText('策略名称')).toHaveValue('未保存的新规则名称')
 
-    // Header links (/backtests and /trading) are guarded by ConfirmDialog
+    // Header links (/backtests and /trading) are guarded by ConfirmDialog while dirty
     fireEvent.click(screen.getByRole('link', { name: /去回测/ }))
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
     await waitFor(() =>
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
     )
-
-    // Keep current draft dismisses banner while preserving edits
-    fireEvent.click(screen.getByRole('button', { name: '保留当前草稿' }))
-    expect(
-      screen.queryByText(/服务器数据已更新，当前保留未保存草稿/),
-    ).not.toBeInTheDocument()
-    expect(screen.getByLabelText('策略名称')).toHaveValue('未保存的新规则名称')
 
     // Save & backtest redirects cleanly without triggering ConfirmDialog
     fireEvent.click(screen.getByRole('button', { name: /保存并回测/ }))

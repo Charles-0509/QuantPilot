@@ -44,6 +44,9 @@ import { useDirtyFormSync } from '../hooks/useDirtyFormSync'
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
 import RemoteUpdateBanner from '../components/RemoteUpdateBanner'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
+import StrategyActivationDialog, {
+  needsStrategyActivationDialog,
+} from '../components/StrategyActivationDialog'
 
 function serializeDefinition(def: RuleDefinition, symbols: string[]) {
   return JSON.stringify({ ...def, symbols })
@@ -53,7 +56,6 @@ function serializeStrategyServer(strategy: Strategy) {
   const normalized = parseSymbols(strategy.definition.symbols.join(', '))
   return JSON.stringify({
     id: strategy.id,
-    enabled: strategy.enabled,
     version: strategy.version,
     updated_at: strategy.updated_at,
     is_template: strategy.is_template,
@@ -270,14 +272,77 @@ export default function StrategyEditor() {
     },
   })
 
+  const [activationOpen, setActivationOpen] = useState(false)
+  const [activationError, setActivationError] = useState('')
+  const activationLockRef = useRef(false)
+
   const toggleEnabled = useMutation({
     mutationFn: (action: 'enable' | 'disable') =>
       api<Strategy>(`/api/strategies/${id}/${action}`, { method: 'POST' }),
-    onSuccess: () => {
+    onSuccess: (updated, action) => {
+      markSynced(updated)
+      setActivationOpen(false)
+      setActivationError('')
       queryClient.invalidateQueries({ queryKey: ['strategies'] })
       queryClient.invalidateQueries({ queryKey: ['strategy', id] })
+      toast.success(
+        action === 'enable'
+          ? `策略已启用${tradingMode.copy.tradingLabel}`
+          : '策略已停止',
+      )
+    },
+    onError: (err, action) => {
+      const msg = formatErrorMessage(
+        err,
+        action === 'enable' ? '启用策略失败，请稍后重试' : '停止策略失败，请稍后重试',
+      )
+      if (activationOpen) {
+        setActivationError(msg)
+      }
+      toast.error(msg)
+    },
+    onSettled: () => {
+      activationLockRef.current = false
     },
   })
+
+  const saveAndEnable = useMutation({
+    mutationFn: async () => {
+      const saved = await api<Strategy>(`/api/strategies/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ definition: effectiveDefinition }),
+      })
+      const enabled = await api<Strategy>(`/api/strategies/${saved.id}/enable`, {
+        method: 'POST',
+      })
+      return { saved, enabled }
+    },
+    onSuccess: ({ saved, enabled }) => {
+      const normalized = parseSymbols(saved.definition.symbols.join(', '))
+      setDefinition(saved.definition)
+      setSymbolsText(saved.definition.symbols.join(', '))
+      setBaselineSnapshot(serializeDefinition(saved.definition, normalized))
+      markSynced(enabled)
+      unsavedGuard.allowNextNavigation()
+      setUndoSnapshot(null)
+      setAssistantResetKey((count) => count + 1)
+      setActivationOpen(false)
+      setActivationError('')
+      queryClient.invalidateQueries({ queryKey: ['strategies'] })
+      queryClient.invalidateQueries({ queryKey: ['strategy', saved.id] })
+      toast.success(`已保存新版本并启用${tradingMode.copy.tradingLabel}`)
+    },
+    onError: (err) => {
+      const msg = formatErrorMessage(err, '保存并启用策略失败，请稍后重试')
+      setActivationError(msg)
+      toast.error(msg)
+    },
+    onSettled: () => {
+      activationLockRef.current = false
+    },
+  })
+
+  const activationPending = toggleEnabled.isPending || saveAndEnable.isPending
 
   const clone = useMutation({
     mutationFn: () =>
@@ -324,6 +389,27 @@ export default function StrategyEditor() {
     navigate('/strategies')
   }
 
+  const handleToggleClick = () => {
+    if (activationPending || activationLockRef.current) return
+    if (isEnabled) {
+      activationLockRef.current = true
+      toggleEnabled.mutate('disable')
+      return
+    }
+    if (
+      needsStrategyActivationDialog({
+        isLive: tradingMode.isLive,
+        isDirty,
+      })
+    ) {
+      setActivationError('')
+      setActivationOpen(true)
+      return
+    }
+    activationLockRef.current = true
+    toggleEnabled.mutate('enable')
+  }
+
   return (
     <>
       <PageHeader
@@ -357,13 +443,23 @@ export default function StrategyEditor() {
               <Button
                 type="button"
                 variant={isEnabled ? 'danger' : 'secondary'}
-                disabled={toggleEnabled.isPending}
-                onClick={() =>
-                  toggleEnabled.mutate(isEnabled ? 'disable' : 'enable')
-                }
+                disabled={activationPending}
+                onClick={handleToggleClick}
               >
-                {isEnabled ? <Square size={13} /> : <Play size={13} />}
-                {isEnabled ? '停止策略' : '启用策略'}
+                {activationPending ? (
+                  <LoaderCircle className="spin" size={13} />
+                ) : isEnabled ? (
+                  <Square size={13} />
+                ) : (
+                  <Play size={13} />
+                )}
+                {activationPending
+                  ? isEnabled
+                    ? '正在停止...'
+                    : '正在启用...'
+                  : isEnabled
+                    ? '停止策略'
+                    : tradingMode.copy.strategyEnableButton}
               </Button>
             )}
             {canToggle && isEnabled && (
@@ -439,7 +535,7 @@ export default function StrategyEditor() {
           <ErrorPanel error={save.error} />
         </div>
       )}
-      {toggleEnabled.error && (
+      {toggleEnabled.error && !activationOpen && (
         <div style={{ marginBottom: 16 }}>
           <ErrorPanel error={toggleEnabled.error} />
         </div>
@@ -1015,6 +1111,42 @@ export default function StrategyEditor() {
           </pre>
         </div>
       </Drawer>
+      <StrategyActivationDialog
+        open={activationOpen}
+        onClose={() => {
+          if (!activationPending) {
+            setActivationOpen(false)
+            setActivationError('')
+          }
+        }}
+        strategyName={strategy.data?.name || definition.name}
+        savedSymbols={strategy.data?.definition.symbols || parsedSymbols}
+        draftSymbols={parsedSymbols}
+        tradingMode={tradingMode}
+        isDirty={isDirty}
+        pending={activationPending}
+        error={activationError}
+        onConfirmPrimary={() => {
+          if (activationPending || activationLockRef.current) return
+          activationLockRef.current = true
+          setActivationError('')
+          if (isDirty) {
+            saveAndEnable.mutate()
+          } else {
+            toggleEnabled.mutate('enable')
+          }
+        }}
+        onConfirmSecondary={
+          isDirty
+            ? () => {
+                if (activationPending || activationLockRef.current) return
+                activationLockRef.current = true
+                setActivationError('')
+                toggleEnabled.mutate('enable')
+              }
+            : undefined
+        }
+      />
       <UnsavedChangesDialog {...unsavedGuard.dialogProps} />
     </>
   )

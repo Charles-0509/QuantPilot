@@ -33,6 +33,7 @@
   --z-drawer: 410;
   --z-modal: 1000;
   --z-toast: 1100;
+  --live-rail-height: 0px;
 }
 
 * {
@@ -77,14 +78,12 @@ body::before {
 }
 
 .app-shell {
-  --live-rail-height: 0px;
   min-height: 100vh;
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   position: relative;
 }
 .app-shell.app-shell-live {
-  --live-rail-height: 34px;
   grid-template-rows: auto 1fr;
 }
 .live-safety-rail {
@@ -138,7 +137,11 @@ body::before {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.03em;
+  white-space: nowrap;
   transition: 0.15s ease;
+}
+.live-safety-rail-action-short {
+  display: none;
 }
 .live-safety-rail-action:hover {
   background: rgba(255, 90, 101, 0.34);
@@ -439,9 +442,28 @@ body::before {
   padding: 14px 16px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   background: rgba(7, 14, 19, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mobile-drawer-user {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.mobile-drawer-username {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mobile-drawer-footer p {
-  margin: 6px 0 0 15px;
+  margin: 0 0 0 15px;
   font-size: 11px;
   color: #576981;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -812,9 +834,7 @@ body::before {
   border-color: #fb7185;
   box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.14);
 }
-input:not([type='checkbox']):not([type='radio']),
-textarea,
-select {
+:where(input:not([type='checkbox']):not([type='radio']), textarea, select) {
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -1782,7 +1802,7 @@ select option {
 .backtest-form-grid {
   display: grid;
   grid-template-columns:
-    minmax(180px, 1.35fr) repeat(3, minmax(135px, 1fr))
+    minmax(230px, 1.8fr) repeat(3, minmax(135px, 1fr))
     auto;
   gap: 15px;
   align-items: end;
@@ -2251,11 +2271,22 @@ select option {
     padding: 5px 14px;
     font-size: 11px;
   }
-  .live-safety-rail-action span {
+  .live-safety-rail-action {
+    padding: 4px 8px;
+  }
+  .live-safety-rail-action-full {
     display: none;
+  }
+  .live-safety-rail-action-short {
+    display: inline;
   }
   .live-account-banner {
     flex-wrap: wrap;
+  }
+  .market-segment button,
+  .symbol-presets button,
+  .filter-chip {
+    min-height: 36px;
   }
   .sidebar {
     position: sticky;
@@ -3168,7 +3199,7 @@ select option {
 /* Floating toast notifications */
 .toast-viewport {
   position: fixed;
-  top: 72px;
+  top: calc(72px + var(--live-rail-height, 0px));
   right: 24px;
   z-index: var(--z-toast);
   display: flex;
@@ -3242,7 +3273,7 @@ select option {
 }
 @media (max-width: 820px) {
   .toast-viewport {
-    top: 120px;
+    top: calc(120px + var(--live-rail-height, 0px));
     right: 16px;
     left: 16px;
     max-width: none;
@@ -3324,7 +3355,7 @@ select option {
 .backtest-core-grid {
   display: grid;
   grid-template-columns:
-    minmax(200px, 1.45fr) minmax(130px, 1fr) minmax(150px, 1fr)
+    minmax(240px, 1.85fr) minmax(135px, 1fr) minmax(175px, 1.2fr)
     minmax(135px, 0.95fr) minmax(135px, 0.95fr) auto;
   gap: 12px;
   align-items: end;

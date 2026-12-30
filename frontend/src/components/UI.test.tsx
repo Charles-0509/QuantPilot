@@ -180,4 +180,18 @@ describe('UI semantic primitives', () => {
     expect(alert).toHaveTextContent('冷却时间须在 0 至 1440 分钟之间')
     expect(screen.queryByText('默认 60 分钟')).not.toBeInTheDocument()
   })
+
+  it('renders ErrorPanel secondaryAction link directly with button classes and no nested button', () => {
+    const { container } = render(
+      <ErrorPanel
+        error={new Error('服务不可用')}
+        secondaryAction={{ label: '返回总览', to: '/' }}
+      />,
+    )
+    const link = screen.getByRole('link', { name: '返回总览' })
+    expect(link).toHaveAttribute('href', '/')
+    expect(link).toHaveClass('button', 'button-ghost')
+    expect(link.querySelector('button')).toBeNull()
+    expect(container.querySelectorAll('a button')).toHaveLength(0)
+  })
 })

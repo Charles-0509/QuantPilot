@@ -48,6 +48,9 @@ import {
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
 import ConfirmDialog from '../components/ConfirmDialog'
+import StrategyActivationDialog, {
+  needsStrategyActivationDialog,
+} from '../components/StrategyActivationDialog'
 import { useTradingMode } from '../components/shellContext'
 import { parseSymbols } from '../symbols'
 import { shanghaiDateOffset } from '../time'
@@ -337,7 +340,7 @@ export default function Backtests() {
       queryClient.invalidateQueries({ queryKey: ['strategy', updated.id] })
       setSyncedNotice(
         enableAfter
-          ? `已将股票池同步为 ${nextSymbols.join('、')} 并启用模拟交易。`
+          ? `已将股票池同步为 ${nextSymbols.join('、')} 并启用${tradingMode.copy.tradingLabel}。`
           : `已将策略「${updated.name}」的股票池同步为 ${nextSymbols.join('、')}。`,
       )
     },
@@ -1014,18 +1017,13 @@ export default function Backtests() {
                             onClick={() => {
                               if (
                                 !resultStrategy.enabled &&
-                                tradingMode.isLive
+                                needsStrategyActivationDialog({
+                                  isLive: tradingMode.isLive,
+                                  hasSymbolOverride,
+                                })
                               ) {
                                 setEnableConfirmError('')
                                 setEnableConfirmOpen(true)
-                                return
-                              }
-                              if (
-                                !resultStrategy.enabled &&
-                                hasSymbolOverride
-                              ) {
-                                setHandoffDialogError('')
-                                setHandoffConfirm('enable_with_override')
                                 return
                               }
                               toggleStrategy.mutate({
@@ -1136,16 +1134,48 @@ export default function Backtests() {
                     )}
                   </Card>
                   {resultStrategy && !resultStrategy.is_template && (
-                    <ConfirmDialog
+                    <StrategyActivationDialog
                       open={enableConfirmOpen}
                       onClose={() => {
-                        if (!toggleStrategy.isPending) {
+                        if (
+                          !toggleStrategy.isPending &&
+                          !syncOverrideSymbols.isPending
+                        ) {
                           setEnableConfirmOpen(false)
                           setEnableConfirmError('')
                         }
                       }}
-                      onConfirm={() => {
+                      strategyName={resultStrategy.name}
+                      savedSymbols={resultStrategy.definition.symbols}
+                      overrideSymbols={hasSymbolOverride ? resultSymbols : null}
+                      tradingMode={tradingMode}
+                      pending={
+                        toggleStrategy.isPending ||
+                        syncOverrideSymbols.isPending
+                      }
+                      error={enableConfirmError}
+                      onConfirmPrimary={() => {
                         setEnableConfirmError('')
+                        if (hasSymbolOverride) {
+                          syncOverrideSymbols.mutate(
+                            {
+                              strategy: resultStrategy,
+                              nextSymbols: resultSymbols,
+                              enableAfter: true,
+                            },
+                            {
+                              onSuccess: () => setEnableConfirmOpen(false),
+                              onError: (err) =>
+                                setEnableConfirmError(
+                                  formatErrorMessage(
+                                    err,
+                                    '同步覆盖标的并启用策略失败，请稍后重试',
+                                  ),
+                                ),
+                            },
+                          )
+                          return
+                        }
                         toggleStrategy.mutate(
                           { id: resultStrategy.id, action: 'enable' },
                           {
@@ -1154,31 +1184,32 @@ export default function Backtests() {
                               setEnableConfirmError(
                                 formatErrorMessage(
                                   err,
-                                  '启用实盘策略失败，请稍后重试',
+                                  '启用策略失败，请稍后重试',
                                 ),
                               ),
                           },
                         )
                       }}
-                      tier="standard"
-                      tone="danger"
-                      title="确认启用实盘策略"
-                      badge={{ label: tradingMode.accountName, tone: 'danger' }}
-                      description={`启用策略“${resultStrategy.name}”后，当交易引擎运行且触发信号时，系统将向 ${tradingMode.accountName} 提交真实资金委托。`}
-                      scopeItems={[
-                        {
-                          label: '目标账户',
-                          value: tradingMode.accountName,
-                        },
-                        {
-                          label: '策略与标的',
-                          value: `${resultStrategy.name}（${resultStrategy.definition.symbols.join(' · ')}）`,
-                        },
-                      ]}
-                      confirmLabel="确认启用实盘交易"
-                      pendingLabel="正在启用..."
-                      pending={toggleStrategy.isPending}
-                      error={enableConfirmError}
+                      onConfirmSecondary={
+                        hasSymbolOverride
+                          ? () => {
+                              setEnableConfirmError('')
+                              toggleStrategy.mutate(
+                                { id: resultStrategy.id, action: 'enable' },
+                                {
+                                  onSuccess: () => setEnableConfirmOpen(false),
+                                  onError: (err) =>
+                                    setEnableConfirmError(
+                                      formatErrorMessage(
+                                        err,
+                                        '启用策略失败，请稍后重试',
+                                      ),
+                                    ),
+                                },
+                              )
+                            }
+                          : undefined
+                      }
                     />
                   )}
                   <Card>
@@ -1785,12 +1816,12 @@ export default function Backtests() {
         tone="warning"
         title={
           handoffConfirm === 'enable_with_override'
-            ? '确认覆盖标的并启用模拟交易'
+            ? `确认覆盖标的并启用${tradingMode.copy.tradingLabel}`
             : '确认将覆盖标的同步到策略'
         }
         description={
           handoffConfirm === 'enable_with_override'
-            ? `本次回测使用的是覆盖标的（${resultSymbols.join('、')}），而策略「${resultStrategy?.name || ''}」当前保存的股票池为（${resultStrategy?.definition.symbols.join('、') || ''}）。确认后将先同步股票池再启用模拟交易。`
+            ? `本次回测使用的是覆盖标的（${resultSymbols.join('、')}），而策略「${resultStrategy?.name || ''}」当前保存的股票池为（${resultStrategy?.definition.symbols.join('、') || ''}）。确认后将先同步股票池再启用${tradingMode.copy.tradingLabel}。`
             : `确认将策略「${resultStrategy?.name || ''}」的股票池从（${resultStrategy?.definition.symbols.join('、') || ''}）更新为本次回测的覆盖标的（${resultSymbols.join('、')}）？`
         }
         scopeItems={

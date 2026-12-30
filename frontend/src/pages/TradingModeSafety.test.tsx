@@ -11,6 +11,7 @@ import {
 } from '../components/BacktestInsights'
 import { ToastProvider } from '../components/Toast'
 import {
+  LiveBannerOverrideContext,
   TradingModeContext,
   createTradingModeValue,
   type TradingModeContextValue,
@@ -111,7 +112,23 @@ describe('Mode-aware copy and live safety across pages', () => {
     expect(screen.queryByText(/模拟盘/)).not.toBeInTheDocument()
   })
 
-  it('renders LiveAccountBanner on Risk page when live mode is active', async () => {
+  it('uses live eyebrow in Performance error state instead of hardcoded paper eyebrow', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/performance/strategies') {
+        return Promise.reject(new Error('network failure'))
+      }
+      return Promise.resolve({})
+    })
+
+    renderWithMode(<Performance />, LIVE_MODE, '/performance')
+    expect(
+      await screen.findByText('LIVE ACCOUNT ATTRIBUTION'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('PAPER ATTRIBUTION')).not.toBeInTheDocument()
+  })
+
+  it('reports live banner override from Risk page and avoids paper wording', async () => {
+    const overrides: Array<unknown> = []
     api.mockImplementation((path: string) => {
       if (path === '/api/engine')
         return Promise.resolve({
@@ -150,10 +167,30 @@ describe('Mode-aware copy and live safety across pages', () => {
       return Promise.resolve({})
     })
 
-    renderWithMode(<Risk />, LIVE_MODE, '/risk')
-    expect(
-      await screen.findByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
-    ).toBeInTheDocument()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={['/risk']}>
+          <QueryClientProvider client={client}>
+            <TradingModeContext.Provider value={LIVE_MODE}>
+              <LiveBannerOverrideContext.Provider
+                value={(val) => overrides.push(val)}
+              >
+                <Risk />
+              </LiveBannerOverrideContext.Provider>
+            </TradingModeContext.Provider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      </ToastProvider>,
+    )
+    expect(await screen.findByText('风险中心')).toBeInTheDocument()
+    expect(overrides).toContainEqual({
+      isLive: true,
+      broker: 'ibkr',
+      accountId: null,
+    })
     expect(screen.queryByText(/模拟盘/)).not.toBeInTheDocument()
   })
 

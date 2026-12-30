@@ -190,7 +190,7 @@ describe('Cross-page lifecycle handoffs', () => {
     expect(
       screen.queryByRole('link', { name: /前往自动交易/ }),
     ).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /启用策略/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^启用$/ }))
     await waitFor(() =>
       expect(api).toHaveBeenCalledWith(
         '/api/strategies/custom-1/enable',
@@ -230,7 +230,7 @@ describe('Cross-page lifecycle handoffs', () => {
       '/backtests?strategy=tpl-1',
     )
     expect(
-      screen.queryByRole('button', { name: /启用策略/ }),
+      screen.queryByRole('button', { name: /^启用/ }),
     ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('link', { name: /前往自动交易/ }),

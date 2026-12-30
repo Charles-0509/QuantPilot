@@ -601,4 +601,106 @@ describe('Shell connection status', () => {
       screen.queryByRole('region', { name: '实盘安全状态栏' }),
     ).not.toBeInTheDocument()
   })
+
+  it('renders centralized LiveAccountBanner in Shell, syncs --live-rail-height via ResizeObserver, and shows mobile drawer user and service health', async () => {
+    const resizeCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
+    class MockResizeObserver {
+      constructor(cb: (entries: ResizeObserverEntry[]) => void) {
+        resizeCallbacks.push(cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    const origRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver =
+      MockResizeObserver as unknown as typeof ResizeObserver
+
+    try {
+      api.mockImplementation((path: string) => {
+        if (path === '/api/health')
+          return Promise.resolve({ status: 'ok', version: '1.7.1' })
+        if (path === '/api/connection')
+          return Promise.resolve({
+            broker: 'ibkr',
+            configured: true,
+            connected: true,
+            state: 'connected',
+            paper: false,
+            account_id: 'U778899',
+            feed: 'ibkr',
+            message: 'IBKR 真实账户已连接',
+          })
+        if (path === '/api/auth/me')
+          return Promise.resolve({
+            id: 1,
+            username: 'trader_chen',
+            role: 'admin',
+            is_active: true,
+            alpaca_configured: true,
+            created_at: '2026-07-15T00:00:00Z',
+            last_login_at: null,
+          })
+        return Promise.resolve({})
+      })
+
+      const { unmount } = renderShell()
+
+      // Centralized LiveAccountBanner renders inside Shell with account ID
+      expect(
+        await screen.findByText(
+          /当前连接 IBKR 真实账户 \(U778899\)，策略下单将影响真实资金/,
+        ),
+      ).toBeInTheDocument()
+
+      // Live rail action has explicit aria-label and concise mobile label
+      const riskLink = screen.getByRole('link', { name: '风险与紧急控制' })
+      expect(riskLink).toHaveAttribute('href', '/risk')
+      expect(riskLink.textContent).toContain('风险控制')
+
+      // ResizeObserver dynamically updates --live-rail-height on documentElement
+      resizeCallbacks.forEach((cb) =>
+        cb([
+          {
+            borderBoxSize: [{ blockSize: 52, inlineSize: 390 }],
+            contentRect: { height: 52 },
+          } as unknown as ResizeObserverEntry,
+        ]),
+      )
+      expect(
+        document.documentElement.style.getPropertyValue('--live-rail-height'),
+      ).toBe('52px')
+
+      // Open mobile drawer and verify username, role badge, and service health
+      fireEvent.click(screen.getByRole('button', { name: '打开导航菜单' }))
+      const drawer = screen.getByRole('dialog', { name: '主导航菜单' })
+      const footer = drawer.querySelector('.mobile-drawer-footer')!
+      expect(footer).toHaveTextContent('trader_chen')
+      expect(footer).toHaveTextContent('管理员')
+      expect(footer).toHaveTextContent('QuantPilot 服务在线')
+
+      // Unmounting Shell resets --live-rail-height back to 0px
+      unmount()
+      expect(
+        document.documentElement.style.getPropertyValue('--live-rail-height'),
+      ).toBe('0px')
+    } finally {
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  it('uses low-specificity :where() input reset, dynamic toast offsets, and 36px mobile pills in styles.css', () => {
+    expect(css).toMatch(
+      /:where\(input:not\(\[type='checkbox'\]\):not\(\[type='radio'\]\), textarea, select\)/,
+    )
+    expect(css).toMatch(
+      /\.toast-viewport\s*\{[^}]*top:\s*calc\(72px \+ var\(--live-rail-height,\s*0px\)\)/s,
+    )
+    expect(css).toMatch(
+      /\.toast-viewport\s*\{[^}]*top:\s*calc\(120px \+ var\(--live-rail-height,\s*0px\)\)/s,
+    )
+    expect(css).toMatch(
+      /\.market-segment button,\s*\.symbol-presets button,\s*\.filter-chip\s*\{[^}]*min-height:\s*36px/s,
+    )
+  })
 })

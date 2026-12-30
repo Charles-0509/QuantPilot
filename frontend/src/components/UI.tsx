@@ -346,16 +346,20 @@ export function ErrorPanel({
   const secondaryNode = secondaryAction ? (
     secondaryAction.to ? (
       inRouter ? (
-        <Link to={secondaryAction.to} onClick={secondaryAction.onClick}>
-          <Button type="button" variant="ghost">
-            {secondaryAction.label}
-          </Button>
+        <Link
+          to={secondaryAction.to}
+          className="button button-ghost"
+          onClick={secondaryAction.onClick}
+        >
+          {secondaryAction.label}
         </Link>
       ) : (
-        <a href={secondaryAction.to} onClick={secondaryAction.onClick}>
-          <Button type="button" variant="ghost">
-            {secondaryAction.label}
-          </Button>
+        <a
+          href={secondaryAction.to}
+          className="button button-ghost"
+          onClick={secondaryAction.onClick}
+        >
+          {secondaryAction.label}
         </a>
       )
     ) : (

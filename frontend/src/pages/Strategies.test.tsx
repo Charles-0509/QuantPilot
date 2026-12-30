@@ -176,7 +176,7 @@ describe('Strategies reliability and mutation guards', () => {
     })
   })
 
-  it('shows LiveAccountBanner, live copy, and ConfirmDialog before enabling in live mode', async () => {
+  it('shows live copy and StrategyActivationDialog before enabling in live mode', async () => {
     const strat = makeStrategy({ id: 'live-1', name: '趋势实盘策略' })
     api.mockImplementation((path: string, init?: RequestInit) => {
       if (path === '/api/strategies') return Promise.resolve([strat])
@@ -191,13 +191,11 @@ describe('Strategies reliability and mutation guards', () => {
       configured: true,
       connected: true,
       paper: false,
+      account_id: 'U998877',
     })
     renderPage(liveMode)
 
     expect(await screen.findByText('趋势实盘策略')).toBeInTheDocument()
-    expect(
-      screen.getByText(/当前连接 IBKR 真实账户，策略下单将影响真实资金/),
-    ).toBeInTheDocument()
     expect(
       screen.getByText('自定义策略支持一键快速回测、编辑与实盘启停'),
     ).toBeInTheDocument()
@@ -206,6 +204,9 @@ describe('Strategies reliability and mutation guards', () => {
     fireEvent.click(screen.getByRole('button', { name: '启用实盘交易' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.getByText('确认启用实盘策略')).toBeInTheDocument()
+    expect(
+      screen.getAllByText('IBKR 真实账户 (U998877)').length,
+    ).toBeGreaterThanOrEqual(1)
     expect(api).not.toHaveBeenCalledWith(
       '/api/strategies/live-1/enable',
       expect.anything(),

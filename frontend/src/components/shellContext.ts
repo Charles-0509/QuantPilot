@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useEffect } from 'react'
 import type { ConnectionStatus } from '../types'
 
 export type WsConnectionState = 'connected' | 'reconnecting' | 'disconnected'
@@ -216,7 +216,9 @@ export function resolveEffectiveTradingMode(
   contextMode: TradingModeContextValue,
   localPaper?: boolean | null,
   localBroker?: string | null,
+  localAccountId?: string | null,
 ): TradingModeContextValue {
+  const accountId = localAccountId?.trim() || contextMode.accountId || undefined
   if (localPaper === false && !contextMode.isLive) {
     return createTradingModeValue({
       broker: (localBroker || contextMode.broker || 'ibkr') as
@@ -224,6 +226,7 @@ export function resolveEffectiveTradingMode(
       configured: true,
       connected: contextMode.connected,
       paper: false,
+      account_id: accountId,
     })
   }
   if (contextMode.isUnknown && typeof localPaper === 'boolean') {
@@ -233,6 +236,18 @@ export function resolveEffectiveTradingMode(
       configured: true,
       connected: contextMode.connected,
       paper: localPaper,
+      account_id: accountId,
+    })
+  }
+  if (accountId && accountId !== contextMode.accountId) {
+    return createTradingModeValue({
+      broker: (localBroker || contextMode.broker || undefined) as
+        'alpaca' | 'ibkr' | undefined,
+      configured: !contextMode.isUnknown,
+      connected: contextMode.connected,
+      paper:
+        contextMode.mode === 'unknown' ? undefined : contextMode.mode === 'paper',
+      account_id: accountId,
     })
   }
   return contextMode
@@ -244,4 +259,30 @@ export const TradingModeContext = createContext<TradingModeContextValue>(
 
 export function useTradingMode() {
   return useContext(TradingModeContext)
+}
+
+export type LiveBannerOverride = {
+  isLive?: boolean
+  broker?: string | null
+  accountId?: string | null
+} | null
+
+export const LiveBannerOverrideContext = createContext<
+  (override: LiveBannerOverride) => void
+>(() => {})
+
+export function useLiveBannerOverride(override: LiveBannerOverride) {
+  const setOverride = useContext(LiveBannerOverrideContext)
+  const isLive = override?.isLive
+  const broker = override?.broker ?? null
+  const accountId = override?.accountId ?? null
+  const hasOverride = override !== null
+  useEffect(() => {
+    if (!hasOverride) {
+      setOverride(null)
+      return
+    }
+    setOverride({ isLive, broker, accountId })
+    return () => setOverride(null)
+  }, [setOverride, hasOverride, isLive, broker, accountId])
 }

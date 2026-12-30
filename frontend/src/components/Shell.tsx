@@ -35,13 +35,16 @@ import type { AuthUser, ConnectionStatus } from '../types'
 import { Badge, Loading } from './UI'
 import Drawer from './Drawer'
 import ErrorBoundary from './ErrorBoundary'
+import LiveAccountBanner from './LiveAccountBanner'
 import { useToast } from './toastContext'
 import {
+  LiveBannerOverrideContext,
   WsReconnectContext,
   WsStatusContext,
   wsAwareRefetchInterval,
   TradingModeContext,
   createTradingModeValue,
+  type LiveBannerOverride,
   type WsConnectionState,
 } from './shellContext'
 
@@ -81,7 +84,10 @@ export default function Shell() {
   const toast = useToast()
   const [wsState, setWsState] = useState<WsConnectionState>('reconnecting')
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const [liveBannerOverride, setLiveBannerOverride] =
+    useState<LiveBannerOverride>(null)
   const navRef = useRef<HTMLElement>(null)
+  const liveRailRef = useRef<HTMLDivElement>(null)
   const menuToggleRef = useRef<HTMLButtonElement>(null)
   const reconnectRef = useRef<(() => void) | null>(null)
   const loggingOutRef = useRef(false)
@@ -269,6 +275,61 @@ export default function Shell() {
     () => createTradingModeValue(connection.data, Boolean(connection.error)),
     [connection.data, connection.error],
   )
+  const effectiveLive = liveBannerOverride?.isLive ?? tradingMode.isLive
+  const effectiveBroker = liveBannerOverride?.broker ?? tradingMode.broker
+  const effectiveAccountId =
+    liveBannerOverride?.accountId ?? tradingMode.accountId
+  const resolvedShellMode = useMemo(() => {
+    if (!effectiveLive) return tradingMode
+    if (
+      effectiveLive === tradingMode.isLive &&
+      effectiveBroker === tradingMode.broker &&
+      effectiveAccountId === tradingMode.accountId
+    ) {
+      return tradingMode
+    }
+    return createTradingModeValue({
+      broker: (effectiveBroker || 'ibkr') as 'alpaca' | 'ibkr',
+      configured: true,
+      connected: tradingMode.connected,
+      paper: false,
+      account_id: effectiveAccountId ?? undefined,
+    })
+  }, [effectiveLive, effectiveBroker, effectiveAccountId, tradingMode])
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (!effectiveLive) {
+      root.style.setProperty('--live-rail-height', '0px')
+      return
+    }
+    const el = liveRailRef.current
+    const syncHeight = (measured?: number) => {
+      const h =
+        typeof measured === 'number' && measured > 0
+          ? measured
+          : el?.getBoundingClientRect?.().height || 34
+      root.style.setProperty('--live-rail-height', `${Math.ceil(h)}px`)
+    }
+    syncHeight()
+    let observer: ResizeObserver | null = null
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[0]
+        const borderHeight =
+          entry?.borderBoxSize?.[0]?.blockSize ??
+          entry?.contentRect?.height ??
+          el.getBoundingClientRect?.().height
+        syncHeight(borderHeight)
+      })
+      observer.observe(el)
+    }
+    return () => {
+      observer?.disconnect()
+      root.style.setProperty('--live-rail-height', '0px')
+    }
+  }, [effectiveLive])
+
   const marketData = useMarketDataInfo()
   const navItems = [
     ...navigation,
@@ -335,143 +396,60 @@ export default function Shell() {
     <WsReconnectContext.Provider value={reconnect}>
       <WsStatusContext.Provider value={wsState}>
         <TradingModeContext.Provider value={tradingMode}>
-          <div
-            className={`app-shell ${tradingMode.isLive ? 'app-shell-live' : ''}`.trim()}
-          >
-            {tradingMode.isLive && (
-              <div
-                className="live-safety-rail"
-                role="region"
-                aria-label="实盘安全状态栏"
-              >
-                <div className="live-safety-rail-main">
-                  <span className="live-safety-dot" aria-hidden="true" />
-                  <span>
-                    LIVE 实盘环境 · {tradingMode.accountName}
-                    {tradingMode.connected ? '已连接' : ''} ·
-                    所有策略委托将使用真实资金
-                  </span>
-                </div>
-                <Link className="live-safety-rail-action" to="/risk">
-                  <AlertTriangle size={13} aria-hidden="true" />
-                  <span>风险与紧急控制</span>
-                </Link>
-              </div>
-            )}
-            <div className="ambient ambient-one" />
-            <div className="ambient ambient-two" />
-            <aside className="sidebar">
-              <div className="brand">
-                <div className="brand-mark">
-                  <Orbit size={24} />
-                </div>
-                <div>
-                  <strong>QUANTPILOT</strong>
-                  <span>QUANT CONTROL</span>
-                </div>
-              </div>
-              <div className={paperSealClass}>
-                <Activity size={14} />
-                {paperSealLabel}
-              </div>
-              <nav ref={navRef} aria-label="主导航">
-                {navItems.map(({ to, label, icon: Icon }) => (
-                  <NavLink
-                    key={to}
-                    to={to}
-                    end={to === '/'}
-                    className={({ isActive }) =>
-                      isActive ? 'nav-item active' : 'nav-item'
-                    }
-                  >
-                    <Icon size={18} />
-                    <span>{label}</span>
-                  </NavLink>
-                ))}
-              </nav>
-              <span className="mobile-route-title">{activeRouteLabel}</span>
-              <button
-                ref={menuToggleRef}
-                type="button"
-                className="button button-ghost icon-button mobile-menu-toggle"
-                aria-label={drawerOpen ? '关闭导航菜单' : '打开导航菜单'}
-                aria-expanded={drawerOpen}
-                aria-controls="mobile-nav-drawer"
-                onClick={() => setDrawerOpen((open) => !open)}
-              >
-                <Menu size={18} />
-              </button>
-              <div className="sidebar-footer">
-                <div className="sidebar-ws-status">
-                  <div className={wsStatusClass}>
-                    <span /> {wsStatusLabel}
-                  </div>
-                  {(wsState === 'reconnecting' ||
-                    wsState === 'disconnected') && (
-                    <button
-                      type="button"
-                      className="sidebar-reconnect-btn"
-                      onClick={reconnect}
-                    >
-                      <RefreshCw size={12} />
-                      <span>重新连接</span>
-                    </button>
-                  )}
-                </div>
-                {health.data?.status === 'ok' && !health.error ? (
-                  <div className="system-pulse">
-                    <span /> QuantPilot 服务在线
-                  </div>
-                ) : (
-                  <div className="field-hint">
-                    {health.isLoading ? '正在检查服务' : '服务状态未确认'}
-                  </div>
-                )}
-                <p>
-                  Version {health.data?.version || '—'}
-                  {health.data?.release && health.data.release !== 'dev'
-                    ? ` · ${health.data.release}`
-                    : ''}
-                </p>
-              </div>
-            </aside>
-            <Drawer
-              open={drawerOpen}
-              onClose={() => setDrawerOpen(false)}
-              side="left"
-              id="mobile-nav-drawer"
-              ariaLabel="主导航菜单"
-              initialFocusRef={drawerCloseRef}
-              returnFocusRef={menuToggleRef}
-              backdropClassName="mobile-drawer-backdrop"
-              panelClassName="mobile-drawer"
+          <LiveBannerOverrideContext.Provider value={setLiveBannerOverride}>
+            <div
+              className={`app-shell ${effectiveLive ? 'app-shell-live' : ''}`.trim()}
             >
-              <div className="mobile-drawer-scroll">
-                <div className="mobile-drawer-header">
-                  <div className="brand">
-                    <div className="brand-mark">
-                      <Orbit size={20} />
-                    </div>
-                    <div>
-                      <strong>QUANTPILOT</strong>
-                      <span>QUANT CONTROL</span>
-                    </div>
+              {effectiveLive && (
+                <div
+                  ref={liveRailRef}
+                  className="live-safety-rail"
+                  role="region"
+                  aria-label="实盘安全状态栏"
+                >
+                  <div className="live-safety-rail-main">
+                    <span className="live-safety-dot" aria-hidden="true" />
+                    <span>
+                      LIVE 实盘环境 · {resolvedShellMode.accountName}
+                      {resolvedShellMode.connected ? '已连接' : ''} ·
+                      所有策略委托将使用真实资金
+                    </span>
                   </div>
-                  <button
-                    ref={drawerCloseRef}
-                    type="button"
-                    className="mobile-drawer-close"
-                    aria-label="关闭导航菜单"
-                    onClick={() => setDrawerOpen(false)}
+                  <Link
+                    className="live-safety-rail-action"
+                    to="/risk"
+                    aria-label="风险与紧急控制"
                   >
-                    <X size={18} />
-                  </button>
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    <span className="live-safety-rail-action-full">
+                      风险与紧急控制
+                    </span>
+                    <span
+                      className="live-safety-rail-action-short"
+                      aria-hidden="true"
+                    >
+                      风险控制
+                    </span>
+                  </Link>
                 </div>
-                <div className={`${paperSealClass} mobile-drawer-seal`}>
+              )}
+              <div className="ambient ambient-one" />
+              <div className="ambient ambient-two" />
+              <aside className="sidebar">
+                <div className="brand">
+                  <div className="brand-mark">
+                    <Orbit size={24} />
+                  </div>
+                  <div>
+                    <strong>QUANTPILOT</strong>
+                    <span>QUANT CONTROL</span>
+                  </div>
+                </div>
+                <div className={paperSealClass}>
                   <Activity size={14} />
                   {paperSealLabel}
                 </div>
-                <nav className="mobile-drawer-nav" aria-label="移动端主导航">
+                <nav ref={navRef} aria-label="主导航">
                   {navItems.map(({ to, label, icon: Icon }) => (
                     <NavLink
                       key={to}
@@ -480,89 +458,215 @@ export default function Shell() {
                       className={({ isActive }) =>
                         isActive ? 'nav-item active' : 'nav-item'
                       }
-                      onClick={() => setDrawerOpen(false)}
                     >
                       <Icon size={18} />
                       <span>{label}</span>
                     </NavLink>
                   ))}
                 </nav>
-              </div>
-              <footer className="mobile-drawer-footer">
-                <div className="sidebar-ws-status">
-                  <div className={wsStatusClass}>
-                    <span /> {wsStatusLabel}
+                <span className="mobile-route-title">{activeRouteLabel}</span>
+                <button
+                  ref={menuToggleRef}
+                  type="button"
+                  className="button button-ghost icon-button mobile-menu-toggle"
+                  aria-label={drawerOpen ? '关闭导航菜单' : '打开导航菜单'}
+                  aria-expanded={drawerOpen}
+                  aria-controls="mobile-nav-drawer"
+                  onClick={() => setDrawerOpen((open) => !open)}
+                >
+                  <Menu size={18} />
+                </button>
+                <div className="sidebar-footer">
+                  <div className="sidebar-ws-status">
+                    <div className={wsStatusClass}>
+                      <span /> {wsStatusLabel}
+                    </div>
+                    {(wsState === 'reconnecting' ||
+                      wsState === 'disconnected') && (
+                      <button
+                        type="button"
+                        className="sidebar-reconnect-btn"
+                        onClick={reconnect}
+                      >
+                        <RefreshCw size={12} />
+                        <span>重新连接</span>
+                      </button>
+                    )}
                   </div>
-                  {(wsState === 'reconnecting' ||
-                    wsState === 'disconnected') && (
+                  {health.data?.status === 'ok' && !health.error ? (
+                    <div className="system-pulse">
+                      <span /> QuantPilot 服务在线
+                    </div>
+                  ) : (
+                    <div className="field-hint">
+                      {health.isLoading ? '正在检查服务' : '服务状态未确认'}
+                    </div>
+                  )}
+                  <p>
+                    Version {health.data?.version || '—'}
+                    {health.data?.release && health.data.release !== 'dev'
+                      ? ` · ${health.data.release}`
+                      : ''}
+                  </p>
+                </div>
+              </aside>
+              <Drawer
+                open={drawerOpen}
+                onClose={() => setDrawerOpen(false)}
+                side="left"
+                id="mobile-nav-drawer"
+                ariaLabel="主导航菜单"
+                initialFocusRef={drawerCloseRef}
+                returnFocusRef={menuToggleRef}
+                backdropClassName="mobile-drawer-backdrop"
+                panelClassName="mobile-drawer"
+              >
+                <div className="mobile-drawer-scroll">
+                  <div className="mobile-drawer-header">
+                    <div className="brand">
+                      <div className="brand-mark">
+                        <Orbit size={20} />
+                      </div>
+                      <div>
+                        <strong>QUANTPILOT</strong>
+                        <span>QUANT CONTROL</span>
+                      </div>
+                    </div>
+                    <button
+                      ref={drawerCloseRef}
+                      type="button"
+                      className="mobile-drawer-close"
+                      aria-label="关闭导航菜单"
+                      onClick={() => setDrawerOpen(false)}
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+                  <div className={`${paperSealClass} mobile-drawer-seal`}>
+                    <Activity size={14} />
+                    {paperSealLabel}
+                  </div>
+                  <nav className="mobile-drawer-nav" aria-label="移动端主导航">
+                    {navItems.map(({ to, label, icon: Icon }) => (
+                      <NavLink
+                        key={to}
+                        to={to}
+                        end={to === '/'}
+                        className={({ isActive }) =>
+                          isActive ? 'nav-item active' : 'nav-item'
+                        }
+                        onClick={() => setDrawerOpen(false)}
+                      >
+                        <Icon size={18} />
+                        <span>{label}</span>
+                      </NavLink>
+                    ))}
+                  </nav>
+                </div>
+                <footer className="mobile-drawer-footer">
+                  <div className="mobile-drawer-user">
+                    <span className="mobile-drawer-username">
+                      {me.data?.username || '用户'}
+                    </span>
+                    {me.data && (
+                      <Badge
+                        tone={me.data.role === 'admin' ? 'info' : 'neutral'}
+                      >
+                        {me.data.role === 'admin' ? '管理员' : '用户'}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="sidebar-ws-status">
+                    <div className={wsStatusClass}>
+                      <span /> {wsStatusLabel}
+                    </div>
+                    {(wsState === 'reconnecting' ||
+                      wsState === 'disconnected') && (
+                      <button
+                        type="button"
+                        className="sidebar-reconnect-btn"
+                        onClick={reconnect}
+                      >
+                        <RefreshCw size={12} />
+                        <span>重新连接</span>
+                      </button>
+                    )}
+                  </div>
+                  {health.data?.status === 'ok' && !health.error ? (
+                    <div className="system-pulse">
+                      <span /> QuantPilot 服务在线
+                    </div>
+                  ) : (
+                    <div className="field-hint">
+                      {health.isLoading ? '正在检查服务' : '服务状态未确认'}
+                    </div>
+                  )}
+                  <p>
+                    Version {health.data?.version || '—'}
+                    {health.data?.release && health.data.release !== 'dev'
+                      ? ` · ${health.data.release}`
+                      : ''}
+                  </p>
+                </footer>
+              </Drawer>
+              <main className="main-panel">
+                <div className="topbar">
+                  <div className="topbar-context">
+                    <BarChart3 size={17} />
+                    <span>
+                      美股 / ETF · {marketData.data?.label || '行情来源待确认'}
+                    </span>
+                  </div>
+                  <div className="connection-status">
+                    <span
+                      className={`connection-dot ${connectionView.dotClass}`}
+                    />
+                    <Badge tone={connectionView.tone}>
+                      <span
+                        title={connection.data?.message || connectionView.label}
+                      >
+                        {connectionView.label}
+                      </span>
+                    </Badge>
+                    {me.data && (
+                      <Badge
+                        tone={me.data.role === 'admin' ? 'info' : 'neutral'}
+                      >
+                        {me.data.role === 'admin' ? '管理员' : '用户'}
+                      </Badge>
+                    )}
+                    <span className="topbar-user">
+                      {me.data?.username || '用户'}
+                    </span>
                     <button
                       type="button"
-                      className="sidebar-reconnect-btn"
-                      onClick={reconnect}
+                      className="button button-ghost icon-button"
+                      aria-label="退出登录"
+                      title="退出登录"
+                      onClick={() => logout.mutate()}
+                      disabled={logout.isPending}
                     >
-                      <RefreshCw size={12} />
-                      <span>重新连接</span>
+                      <LogOut size={15} />
                     </button>
-                  )}
+                  </div>
                 </div>
-                <p>
-                  Version {health.data?.version || '—'}
-                  {health.data?.release && health.data.release !== 'dev'
-                    ? ` · ${health.data.release}`
-                    : ''}
-                </p>
-              </footer>
-            </Drawer>
-            <main className="main-panel">
-              <div className="topbar">
-                <div className="topbar-context">
-                  <BarChart3 size={17} />
-                  <span>
-                    美股 / ETF · {marketData.data?.label || '行情来源待确认'}
-                  </span>
-                </div>
-                <div className="connection-status">
-                  <span
-                    className={`connection-dot ${connectionView.dotClass}`}
+                <div className="page-container">
+                  <LiveAccountBanner
+                    isLive={effectiveLive}
+                    broker={effectiveBroker}
+                    accountId={effectiveAccountId}
                   />
-                  <Badge tone={connectionView.tone}>
-                    <span
-                      title={connection.data?.message || connectionView.label}
-                    >
-                      {connectionView.label}
-                    </span>
-                  </Badge>
-                  {me.data && (
-                    <Badge tone={me.data.role === 'admin' ? 'info' : 'neutral'}>
-                      {me.data.role === 'admin' ? '管理员' : '用户'}
-                    </Badge>
-                  )}
-                  <span className="topbar-user">
-                    {me.data?.username || '用户'}
-                  </span>
-                  <button
-                    type="button"
-                    className="button button-ghost icon-button"
-                    aria-label="退出登录"
-                    title="退出登录"
-                    onClick={() => logout.mutate()}
-                    disabled={logout.isPending}
+                  <ErrorBoundary
+                    resetKey={`${location.pathname}${location.search}`}
                   >
-                    <LogOut size={15} />
-                  </button>
+                    <Suspense fallback={<Loading label="正在加载控制模块" />}>
+                      <Outlet />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
-              </div>
-              <div className="page-container">
-                <ErrorBoundary
-                  resetKey={`${location.pathname}${location.search}`}
-                >
-                  <Suspense fallback={<Loading label="正在加载控制模块" />}>
-                    <Outlet />
-                  </Suspense>
-                </ErrorBoundary>
-              </div>
-            </main>
-          </div>
+              </main>
+            </div>
+          </LiveBannerOverrideContext.Provider>
         </TradingModeContext.Provider>
       </WsStatusContext.Provider>
     </WsReconnectContext.Provider>

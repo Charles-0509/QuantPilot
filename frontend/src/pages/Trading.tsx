@@ -46,12 +46,12 @@ import {
 } from '../components/UI'
 import ConfirmDialog from '../components/ConfirmDialog'
 import ExecutionIncidents from '../components/ExecutionIncidents'
-import LiveAccountBanner from '../components/LiveAccountBanner'
 import RiskActions, { ProtectionPanel } from '../components/RiskActions'
-import { useWsAwareRefetchInterval } from '../components/shellContext'
 import {
   resolveEffectiveTradingMode,
+  useLiveBannerOverride,
   useTradingMode,
+  useWsAwareRefetchInterval,
 } from '../components/shellContext'
 import TableToolbar from '../components/TableToolbar'
 import { downloadCsv } from '../utils/csv'
@@ -325,6 +325,21 @@ export default function Trading() {
     )
   }
 
+  const effectiveMode = resolveEffectiveTradingMode(
+    tradingMode,
+    engine.data?.paper,
+    engine.data?.broker,
+  )
+  useLiveBannerOverride(
+    engine.data?.paper === false
+      ? {
+          isLive: true,
+          broker: effectiveMode.broker,
+          accountId: effectiveMode.accountId,
+        }
+      : null,
+  )
+
   if (engine.isLoading) return <Loading label="正在读取交易引擎" />
   if (engine.error) {
     return (
@@ -355,11 +370,6 @@ export default function Trading() {
     engineView.operationalStatus === 'paused'
       ? engine.data?.reason
       : engine.data?.operational_reason || engine.data?.reason
-  const effectiveMode = resolveEffectiveTradingMode(
-    tradingMode,
-    engine.data?.paper,
-    engine.data?.broker,
-  )
 
   return (
     <>
@@ -368,10 +378,6 @@ export default function Trading() {
         title="自动交易"
         description="后台引擎使用已完成K线评估策略，通过唯一信号键、风险闸门和订单对账保证交易可追踪。"
         actions={<Badge tone={engineView.tone}>{engineView.label}</Badge>}
-      />
-      <LiveAccountBanner
-        isLive={effectiveMode.isLive}
-        broker={effectiveMode.broker}
       />
       {brokerUnconfigured && (
         <BrokerSetupGate
@@ -810,10 +816,10 @@ export default function Trading() {
         tone="danger"
         title="确认账户级紧急撤单"
         badge={
-          engine.data?.broker && engine.data.paper != null
+          !effectiveMode.isUnknown
             ? {
-                label: `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`,
-                tone: engine.data.paper ? 'info' : 'danger',
+                label: effectiveMode.accountName,
+                tone: effectiveMode.isLive ? 'danger' : 'info',
               }
             : undefined
         }
@@ -821,10 +827,9 @@ export default function Trading() {
         scopeItems={[
           {
             label: '目标账户',
-            value:
-              engine.data?.broker && engine.data.paper != null
-                ? `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`
-                : '当前活动账户',
+            value: effectiveMode.isUnknown
+              ? '当前活动账户'
+              : effectiveMode.accountName,
           },
           {
             label: '影响范围',
@@ -923,10 +928,10 @@ export default function Trading() {
         tone="danger"
         title="确认解除执行安全隔离"
         badge={
-          engine.data?.broker && engine.data.paper != null
+          !effectiveMode.isUnknown
             ? {
-                label: `${engine.data.broker.toUpperCase()} ${engine.data.paper ? '模拟账户' : '真实账户'}`,
-                tone: engine.data.paper ? 'info' : 'danger',
+                label: effectiveMode.accountName,
+                tone: effectiveMode.isLive ? 'danger' : 'info',
               }
             : undefined
         }

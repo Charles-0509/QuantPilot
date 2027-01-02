@@ -48,9 +48,8 @@ import {
 } from '../components/UI'
 import { useUrlTab } from '../components/urlTab'
 import ConfirmDialog from '../components/ConfirmDialog'
-import StrategyActivationDialog, {
-  needsStrategyActivationDialog,
-} from '../components/StrategyActivationDialog'
+import StrategyActivationDialog from '../components/StrategyActivationDialog'
+import { needsStrategyActivationDialog } from '../components/strategyActivationUtils'
 import { useTradingMode } from '../components/shellContext'
 import { parseSymbols } from '../symbols'
 import { shanghaiDateOffset } from '../time'

@@ -13,12 +13,16 @@ import StrategyEditor from './StrategyEditor'
 import Strategies from './Strategies'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
-vi.mock('../api', () => ({
-  api,
-  formatTime: (value?: string | null) => value || '—',
-  money: (value: unknown) => `$${value}`,
-  number: (value: unknown) => String(value ?? 0),
-}))
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>()
+  return {
+    ...actual,
+    api,
+    formatTime: (value?: string | null) => value || '—',
+    money: (value: unknown) => `$${value}`,
+    number: (value: unknown) => String(value ?? 0),
+  }
+})
 
 const sampleStrategy = {
   id: 'custom-1',

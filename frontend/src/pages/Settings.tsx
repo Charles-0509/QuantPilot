@@ -41,11 +41,18 @@ import type { AuthUser, ConnectionConfig, ConnectionStatus } from '../types'
 import BrokerSettingsPanel from '../components/BrokerSettingsPanel'
 import BrokerSetupGate from '../components/BrokerSetupGate'
 import AiSettingsPanel from '../components/AiSettingsPanel'
+import AlertSettingsPanel from '../components/AlertSettingsPanel'
 import { useMarketDataInfo } from '../components/marketDataHooks'
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
 
-const SETTINGS_TABS = ['broker', 'ai', 'diagnostics', 'security'] as const
+const SETTINGS_TABS = [
+  'broker',
+  'ai',
+  'alerts',
+  'diagnostics',
+  'security',
+] as const
 type SettingsTab = (typeof SETTINGS_TABS)[number]
 
 export default function SettingsPage() {
@@ -209,6 +216,7 @@ export default function SettingsPage() {
         tabs={[
           { id: 'broker', label: '券商与行情' },
           { id: 'ai', label: 'AI 助手' },
+          { id: 'alerts', label: '告警通知' },
           { id: 'diagnostics', label: '诊断与系统' },
           { id: 'security', label: '账户安全' },
         ]}
@@ -336,6 +344,12 @@ export default function SettingsPage() {
       {activeTab === 'ai' && (
         <SubTabPanel idPrefix="settings-tabs" tabId="ai">
           <AiSettingsPanel onDirtyChange={setAiDirty} />
+        </SubTabPanel>
+      )}
+
+      {activeTab === 'alerts' && (
+        <SubTabPanel idPrefix="settings-tabs" tabId="alerts">
+          <AlertSettingsPanel />
         </SubTabPanel>
       )}
 

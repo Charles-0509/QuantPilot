@@ -38,6 +38,7 @@ from app.models import (
 from app.schemas import RuleDefinition
 
 from . import auxiliary, execution_scope, order_state
+from .alerts import alert_dispatcher
 from .alpaca_service import (
     AlpacaAmbiguousOrderError,
     AlpacaService,
@@ -4028,12 +4029,27 @@ class TradingEngine:
             f"Alpaca 连接异常，本轮全部策略已安全跳过: {exc}",
             {"error_type": type(exc).__name__},
         )
+        alert_dispatcher.schedule_alert(
+            self.user_id,
+            severity="critical",
+            category="broker_disconnect",
+            message=f"券商连接异常，本轮全部策略已安全跳过：{exc}",
+            details={"error_type": type(exc).__name__},
+            dedup_key="broker_disconnect",
+        )
 
     async def _record_connection_recovery(self) -> None:
         if not self._connection_failure_active:
             return
         self._connection_failure_active = False
         await self.log("info", "connection", "Alpaca 连接已恢复，策略评估自动继续")
+        alert_dispatcher.schedule_alert(
+            self.user_id,
+            severity="info",
+            category="broker_reconnect",
+            message="券商连接已恢复，策略评估自动继续",
+            dedup_key="broker_reconnect",
+        )
 
     def _managed_cash_qty(self, db, settings, positions):
         if (
@@ -7397,6 +7413,14 @@ class TradingEngine:
                     "risk",
                     f"{symbol} 违反只做多执行约束，已暂停引擎并进入安全隔离",
                 )
+                alert_dispatcher.schedule_alert(
+                    self.user_id,
+                    severity="critical",
+                    category="quarantine",
+                    symbol=symbol,
+                    message=f"{symbol} 违反执行安全约束，已暂停引擎并进入安全隔离",
+                    dedup_key=f"quarantine:{symbol}",
+                )
             had_incidents = bool(await asyncio.to_thread(self._active_incident_symbols))
             if had_incidents:
                 await self._contain_active_execution_incidents()
@@ -7416,6 +7440,15 @@ class TradingEngine:
                     "order",
                     f"{symbol} 不确定订单经多次对账确认未找到，已解除交易阻塞",
                     {"client_order_id": client_order_id},
+                )
+                alert_dispatcher.schedule_alert(
+                    self.user_id,
+                    severity="warning",
+                    category="order_timeout",
+                    symbol=symbol,
+                    message=f"{symbol} 不确定订单经多次对账确认超时未找到，已解除交易阻塞",
+                    details={"client_order_id": client_order_id},
+                    dedup_key=f"order_timeout:{symbol}:{client_order_id}",
                 )
             self.last_reconciled_at = datetime.now(UTC)
             self.last_reconciliation_error = None
@@ -8154,6 +8187,14 @@ class TradingEngine:
         )
         await websocket_manager.broadcast(
             self.user_id, "engine", {"status": "paused", "reason": reason}
+        )
+        alert_dispatcher.schedule_alert(
+            self.user_id,
+            severity="critical" if kind == "circuit_breaker" else "info",
+            category="circuit_breaker" if kind == "circuit_breaker" else "engine_pause",
+            message=f"已停止新增风险：{reason}",
+            details={"risk_action_id": action_id, "kind": kind},
+            dedup_key=f"{kind}:{reason}",
         )
         return action_id
 

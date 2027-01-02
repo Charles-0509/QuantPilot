@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Trophy,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react'
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
@@ -31,8 +32,8 @@ import { api } from '../api'
 import { formatErrorMessage } from '../errors'
 import { connectionPresentation } from '../status'
 import { useMarketDataInfo } from './marketDataHooks'
-import type { AuthUser, ConnectionStatus } from '../types'
-import { Badge, Loading } from './UI'
+import type { ActiveAlertsSummary, AuthUser, ConnectionStatus } from '../types'
+import { Badge, Callout, Loading } from './UI'
 import Drawer from './Drawer'
 import ErrorBoundary from './ErrorBoundary'
 import LiveAccountBanner from './LiveAccountBanner'
@@ -62,10 +63,17 @@ const navigation = [
 const WS_INVALIDATION_WINDOW_MS = 400
 
 const EVENT_QUERY_KEYS: Record<string, ReadonlyArray<readonly string[]>> = {
-  connection: [['connection'], ['engine'], ['dashboard'], ['portfolio']],
-  engine: [['engine'], ['dashboard'], ['risk-actions']],
+  connection: [
+    ['connection'],
+    ['engine'],
+    ['dashboard'],
+    ['portfolio'],
+    ['alerts-active'],
+  ],
+  engine: [['engine'], ['dashboard'], ['risk-actions'], ['alerts-active']],
   signal: [['signals'], ['dashboard'], ['portfolio']],
   trade_update: [['portfolio'], ['signals'], ['dashboard'], ['performance']],
+  alert: [['alerts-active'], ['alert-deliveries'], ['engine'], ['dashboard']],
 }
 
 const RECONNECT_CATCHUP_KEYS: ReadonlyArray<readonly string[]> = [
@@ -76,13 +84,19 @@ const RECONNECT_CATCHUP_KEYS: ReadonlyArray<readonly string[]> = [
   ['signals'],
   ['risk-actions'],
   ['performance'],
+  ['alerts-active'],
 ]
 
 export default function Shell() {
   const client = useQueryClient()
   const location = useLocation()
   const toast = useToast()
+  const toastRef = useRef(toast)
+  useEffect(() => {
+    toastRef.current = toast
+  }, [toast])
   const [wsState, setWsState] = useState<WsConnectionState>('reconnecting')
+  const [wsClosedOnce, setWsClosedOnce] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [liveBannerOverride, setLiveBannerOverride] =
     useState<LiveBannerOverride>(null)
@@ -157,6 +171,7 @@ export default function Shell() {
         isConnected = true
         attempts = 0
         setWsState('connected')
+        setWsClosedOnce(false)
         if (needsCatchUp) {
           needsCatchUp = false
           scheduleInvalidation(RECONNECT_CATCHUP_KEYS)
@@ -182,6 +197,15 @@ export default function Shell() {
             scheduleInvalidation([['draft-backtest', String(payload.data.id)]])
             return
           }
+          if (eventName === 'alert' && payload.data?.message) {
+            const sev = String(payload.data.severity || 'info')
+            const msg = String(payload.data.message)
+            if (sev === 'critical' || sev === 'error') {
+              toastRef.current.error(msg)
+            } else {
+              toastRef.current.info(msg)
+            }
+          }
           const mappedKeys = EVENT_QUERY_KEYS[eventName]
           if (mappedKeys) {
             scheduleInvalidation(mappedKeys)
@@ -195,6 +219,7 @@ export default function Shell() {
         isConnecting = false
         isConnected = false
         needsCatchUp = true
+        setWsClosedOnce(true)
         if (event.code === 4401) {
           setWsState('disconnected')
           if (!loggingOutRef.current) {
@@ -237,6 +262,12 @@ export default function Shell() {
   const connection = useQuery({
     queryKey: ['connection'],
     queryFn: () => api<ConnectionStatus>('/api/connection'),
+    refetchInterval: wsAwareRefetchInterval(wsState, 15_000, 60_000),
+  })
+  const activeAlerts = useQuery({
+    queryKey: ['alerts-active'],
+    queryFn: () => api<ActiveAlertsSummary>('/api/alerts/active'),
+    retry: false,
     refetchInterval: wsAwareRefetchInterval(wsState, 15_000, 60_000),
   })
   const me = useQuery({
@@ -396,6 +427,19 @@ export default function Shell() {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  const activeAlertItems = Array.isArray(activeAlerts.data?.items)
+    ? activeAlerts.data.items
+    : []
+  const incidentCount =
+    typeof activeAlerts.data?.incident_count === 'number'
+      ? activeAlerts.data.incident_count
+      : 0
+  const primaryAlert = activeAlertItems[0] ?? null
+  const primaryAlertLink =
+    primaryAlert?.category === 'broker_disconnect'
+      ? { to: '/settings', label: '检查连接设置 →' }
+      : { to: '/trading', label: '前往自动交易处置 →' }
+
   return (
     <WsReconnectContext.Provider value={reconnect}>
       <WsStatusContext.Provider value={wsState}>
@@ -465,6 +509,14 @@ export default function Shell() {
                     >
                       <Icon size={18} />
                       <span>{label}</span>
+                      {to === '/trading' && incidentCount > 0 && (
+                        <span
+                          className="nav-incident-badge"
+                          aria-label={`${incidentCount} 个活跃安全隔离`}
+                        >
+                          {incidentCount}
+                        </span>
+                      )}
                     </NavLink>
                   ))}
                 </nav>
@@ -563,6 +615,14 @@ export default function Shell() {
                       >
                         <Icon size={18} />
                         <span>{label}</span>
+                        {to === '/trading' && incidentCount > 0 && (
+                          <span
+                            className="nav-incident-badge"
+                            aria-label={`${incidentCount} 个活跃安全隔离`}
+                          >
+                            {incidentCount}
+                          </span>
+                        )}
                       </NavLink>
                     ))}
                   </nav>
@@ -660,6 +720,53 @@ export default function Shell() {
                     broker={effectiveBroker}
                     accountId={effectiveAccountId}
                   />
+                  {wsClosedOnce && wsState !== 'connected' && (
+                    <Callout
+                      variant="warning"
+                      className="ws-disconnect-banner"
+                      role="status"
+                      data-testid="ws-disconnect-banner"
+                    >
+                      <div className="global-alert-banner-main">
+                        <WifiOff size={16} aria-hidden="true" />
+                        <span>
+                          实时事件连接已断开，正在尝试自动重连（期间界面将自动降级为轮询刷新）。
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="button button-ghost"
+                        onClick={reconnect}
+                      >
+                        <RefreshCw size={13} />
+                        立即重连
+                      </button>
+                    </Callout>
+                  )}
+                  {primaryAlert && (
+                    <Callout
+                      variant="danger"
+                      className="global-alert-banner"
+                      role="alert"
+                      data-testid="global-alert-banner"
+                    >
+                      <div className="global-alert-banner-main">
+                        <AlertTriangle size={16} aria-hidden="true" />
+                        <span>
+                          {primaryAlert.message}
+                          {activeAlertItems.length > 1
+                            ? `（另有 ${activeAlertItems.length - 1} 项活跃告警）`
+                            : ''}
+                        </span>
+                      </div>
+                      <Link
+                        className="button button-ghost"
+                        to={primaryAlertLink.to}
+                      >
+                        {primaryAlertLink.label}
+                      </Link>
+                    </Callout>
+                  )}
                   <ErrorBoundary
                     resetKey={`${location.pathname}${location.search}`}
                   >

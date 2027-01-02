@@ -246,7 +246,9 @@ export function resolveEffectiveTradingMode(
       configured: !contextMode.isUnknown,
       connected: contextMode.connected,
       paper:
-        contextMode.mode === 'unknown' ? undefined : contextMode.mode === 'paper',
+        contextMode.mode === 'unknown'
+          ? undefined
+          : contextMode.mode === 'paper',
       account_id: accountId,
     })
   }

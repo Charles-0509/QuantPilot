@@ -45,9 +45,8 @@ import { useDirtyFormSync } from '../hooks/useDirtyFormSync'
 import { useUnsavedChangesGuard } from '../hooks/useUnsavedChangesGuard'
 import RemoteUpdateBanner from '../components/RemoteUpdateBanner'
 import UnsavedChangesDialog from '../components/UnsavedChangesDialog'
-import StrategyActivationDialog, {
-  needsStrategyActivationDialog,
-} from '../components/StrategyActivationDialog'
+import StrategyActivationDialog from '../components/StrategyActivationDialog'
+import { needsStrategyActivationDialog } from '../components/strategyActivationUtils'
 import StrategyVersionHistoryDrawer from '../components/StrategyVersionHistoryDrawer'
 import DraftBacktestPanel, {
   type PreviewTab,
@@ -177,7 +176,9 @@ export default function StrategyEditor() {
   const [draftRunOverride, setDraftRunOverride] =
     useState<RuleDefinition | null>(null)
   const [draftRunning, setDraftRunning] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(Boolean(id && requestedHistory))
+  const [historyOpen, setHistoryOpen] = useState(
+    Boolean(id && requestedHistory),
+  )
   const [historyTargetVersion, setHistoryTargetVersion] = useState<
     number | null
   >(id && requestedHistory ? requestedVersion : null)
@@ -335,7 +336,9 @@ export default function StrategyEditor() {
     onError: (err, action) => {
       const msg = formatErrorMessage(
         err,
-        action === 'enable' ? '启用策略失败，请稍后重试' : '停止策略失败，请稍后重试',
+        action === 'enable'
+          ? '启用策略失败，请稍后重试'
+          : '停止策略失败，请稍后重试',
       )
       if (activationOpen) {
         setActivationError(msg)
@@ -353,9 +356,12 @@ export default function StrategyEditor() {
         method: 'PUT',
         body: JSON.stringify({ definition: effectiveDefinition }),
       })
-      const enabled = await api<Strategy>(`/api/strategies/${saved.id}/enable`, {
-        method: 'POST',
-      })
+      const enabled = await api<Strategy>(
+        `/api/strategies/${saved.id}/enable`,
+        {
+          method: 'POST',
+        },
+      )
       return { saved, enabled }
     },
     onSuccess: ({ saved, enabled }) => {
@@ -717,506 +723,508 @@ export default function StrategyEditor() {
       )}
       <div className="editor-workspace">
         <div className="editor-layout">
-        <div className="stack">
-          <Card>
-            <div className="form-section">
-              <div className="form-section-title">
-                <div>
-                  <h3>策略身份与市场</h3>
-                  <p>定义策略名称、股票池、时间周期和指标预热长度。</p>
-                </div>
-                <Badge tone="info">STRATEGY</Badge>
-              </div>
-              <div className="form-grid">
-                <Field label="策略名称">
-                  <input
-                    value={definition.name}
-                    disabled={readOnly}
-                    onChange={(e) =>
-                      setDefinition({ ...definition, name: e.target.value })
-                    }
-                  />
-                </Field>
-                <Field
-                  label="股票池"
-                  hint="支持中英文逗号或空格分隔，启用策略合计最多30个代码"
-                >
-                  <input
-                    aria-label="股票池"
-                    value={symbolsText}
-                    disabled={readOnly}
-                    onChange={(e) =>
-                      setSymbolsText(e.target.value.toUpperCase())
-                    }
-                  />
-                  <div className="symbol-presets" aria-label="常用股票池组合">
-                    <span>常用组合:</span>
-                    {[
-                      { label: '标普ETF (SPY)', symbols: 'SPY' },
-                      { label: '纳指ETF (QQQ)', symbols: 'QQQ' },
-                      {
-                        label: '科技巨头 (AAPL,GOOGL,NVDA,MSFT)',
-                        symbols: 'AAPL, GOOGL, NVDA, MSFT',
-                      },
-                      {
-                        label: '三大指数 (SPY,QQQ,DIA)',
-                        symbols: 'SPY, QQQ, DIA',
-                      },
-                      { label: '高息红利 (SCHD,VYM)', symbols: 'SCHD, VYM' },
-                    ].map((preset) => {
-                      const active =
-                        parseSymbols(symbolsText).join(', ') ===
-                        parseSymbols(preset.symbols).join(', ')
-                      return (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          disabled={readOnly}
-                          className={active ? 'active' : undefined}
-                          onClick={() => setSymbolsText(preset.symbols)}
-                        >
-                          +{preset.label}
-                        </button>
-                      )
-                    })}
+          <div className="stack">
+            <Card>
+              <div className="form-section">
+                <div className="form-section-title">
+                  <div>
+                    <h3>策略身份与市场</h3>
+                    <p>定义策略名称、股票池、时间周期和指标预热长度。</p>
                   </div>
-                </Field>
-              </div>
-              <Field label="策略说明">
-                <textarea
-                  value={definition.description}
-                  disabled={readOnly}
-                  onChange={(e) =>
-                    setDefinition({
-                      ...definition,
-                      description: e.target.value,
-                    })
-                  }
-                />
-              </Field>
-              <div className="form-grid-3">
-                <Field label="K线周期">
-                  <select
-                    value={definition.timeframe}
-                    disabled={readOnly}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        timeframe: e.target
-                          .value as RuleDefinition['timeframe'],
-                      })
-                    }
-                  >
-                    <option value="5Min">5分钟</option>
-                    <option value="15Min">15分钟</option>
-                    <option value="30Min">30分钟</option>
-                    <option value="1Hour">1小时</option>
-                    <option value="1Day">日线</option>
-                  </select>
-                </Field>
-                <Field label="预热K线">
-                  <input
-                    type="number"
-                    value={definition.warmup_bars}
-                    disabled={readOnly}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        warmup_bars: Number(e.target.value),
-                      })
-                    }
-                  />
-                </Field>
-                <Field label="交易时段">
-                  <div
-                    className="readonly-field"
-                    aria-label="交易时段：美股常规交易时段"
-                  >
-                    <span className="readonly-field-value">
-                      <Clock
-                        size={15}
-                        className="readonly-field-icon"
-                        aria-hidden="true"
-                      />
-                      <span>美股常规交易时段</span>
-                    </span>
-                    <Lock
-                      size={14}
-                      className="readonly-field-lock"
-                      aria-hidden="true"
-                    />
-                  </div>
-                </Field>
-              </div>
-            </div>
-          </Card>
-          <Card>
-            <InstrumentPanel
-              definition={definition}
-              disabled={readOnly}
-              onChange={setDefinition}
-            />
-          </Card>
-          <Card>
-            <div className="form-section">
-              <RuleBuilder
-                title={
-                  kind === 'short'
-                    ? '开空条件'
-                    : kind === 'option'
-                      ? '买入期权条件（按标的K线）'
-                      : '入场条件'
-                }
-                value={definition.entry}
-                disabled={readOnly}
-                onChange={(entry) => setDefinition({ ...definition, entry })}
-              />
-            </div>
-          </Card>
-          <Card>
-            <div className="form-section">
-              <RuleBuilder
-                title={
-                  kind === 'short'
-                    ? '平空条件'
-                    : kind === 'option'
-                      ? '卖出期权条件（按标的K线）'
-                      : '离场条件'
-                }
-                value={definition.exit}
-                disabled={readOnly}
-                onChange={(exit) => setDefinition({ ...definition, exit })}
-              />
-            </div>
-          </Card>
-          <Card>
-            <div className="form-section">
-              <div className="form-section-title">
-                <div>
-                  <h3>仓位与订单</h3>
-                  <p>{orderHint}</p>
+                  <Badge tone="info">STRATEGY</Badge>
                 </div>
-              </div>
-              <div className="form-grid-3">
-                <Field label="仓位模式">
-                  <select
-                    disabled={readOnly}
-                    value={definition.position.mode}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        position: {
-                          ...definition.position,
-                          mode: e.target
-                            .value as RuleDefinition['position']['mode'],
-                        },
-                      })
-                    }
-                  >
-                    <option value="percent_equity">账户净值百分比</option>
-                    <option value="fixed_notional">固定金额</option>
-                    <option value="fixed_qty">
-                      {kind === 'option' ? '固定张数' : '固定股数'}
-                    </option>
-                    {kind !== 'option' && (
-                      <option value="risk_based">按止损风险百分比</option>
-                    )}
-                  </select>
-                </Field>
-                <Field label="仓位数值">
-                  <div className="input-with-unit">
+                <div className="form-grid">
+                  <Field label="策略名称">
                     <input
-                      type="number"
-                      step="0.1"
+                      value={definition.name}
                       disabled={readOnly}
-                      value={definition.position.value}
                       onChange={(e) =>
-                        setDefinition({
-                          ...definition,
-                          position: {
-                            ...definition.position,
-                            value: Number(e.target.value),
-                          },
-                        })
+                        setDefinition({ ...definition, name: e.target.value })
                       }
                     />
-                    <span className="input-unit" data-testid="position-unit">
-                      {positionUnit}
-                    </span>
-                  </div>
-                </Field>
-                <Field label="订单类型">
-                  <select
-                    disabled={readOnly}
-                    value={definition.order.type}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        order: {
-                          ...definition.order,
-                          type: e.target.value as 'market' | 'limit',
-                        },
-                      })
-                    }
-                  >
-                    <option value="market">市价单</option>
-                    <option value="limit">限价单</option>
-                  </select>
-                </Field>
-              </div>
-              {definition.order.type === 'limit' && (
-                <Field label="限价偏移（基点）">
-                  <input
-                    type="number"
-                    disabled={readOnly}
-                    value={definition.order.limit_offset_bps}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        order: {
-                          ...definition.order,
-                          limit_offset_bps: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </Field>
-              )}
-              <ToggleSwitch
-                label="允许追加仓位"
-                hint="适合定投；达到最大建仓次数或仓位上限后停止。超过仓位上限的单笔加仓会被整单拒绝，不会自动缩量。"
-                checked={definition.position.allow_pyramiding}
-                disabled={readOnly}
-                onChange={(checked) =>
-                  setDefinition({
-                    ...definition,
-                    position: {
-                      ...definition.position,
-                      allow_pyramiding: checked,
-                    },
-                  })
-                }
-              />
-              {definition.position.allow_pyramiding && (
-                <Field
-                  label="最大建仓次数（含首次建仓）"
-                  hint={tradingMode.copy.editorPyramidingHint}
-                >
-                  <input
-                    type="number"
-                    min="1"
-                    max="20"
-                    disabled={readOnly}
-                    value={definition.position.max_additions}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        position: {
-                          ...definition.position,
-                          max_additions: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </Field>
-              )}
-              {kind !== 'option' && parsedSymbols.length > 1 && (
-                <div className="form-grid">
+                  </Field>
                   <Field
-                    label="多个标的同时触发时"
-                    hint={tradingMode.copy.editorAllocationHint}
+                    label="股票池"
+                    hint="支持中英文逗号或空格分隔，启用策略合计最多30个代码"
                   >
-                    <select
+                    <input
+                      aria-label="股票池"
+                      value={symbolsText}
                       disabled={readOnly}
-                      value={definition.position.allocation || 'list_order'}
+                      onChange={(e) =>
+                        setSymbolsText(e.target.value.toUpperCase())
+                      }
+                    />
+                    <div className="symbol-presets" aria-label="常用股票池组合">
+                      <span>常用组合:</span>
+                      {[
+                        { label: '标普ETF (SPY)', symbols: 'SPY' },
+                        { label: '纳指ETF (QQQ)', symbols: 'QQQ' },
+                        {
+                          label: '科技巨头 (AAPL,GOOGL,NVDA,MSFT)',
+                          symbols: 'AAPL, GOOGL, NVDA, MSFT',
+                        },
+                        {
+                          label: '三大指数 (SPY,QQQ,DIA)',
+                          symbols: 'SPY, QQQ, DIA',
+                        },
+                        { label: '高息红利 (SCHD,VYM)', symbols: 'SCHD, VYM' },
+                      ].map((preset) => {
+                        const active =
+                          parseSymbols(symbolsText).join(', ') ===
+                          parseSymbols(preset.symbols).join(', ')
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            disabled={readOnly}
+                            className={active ? 'active' : undefined}
+                            onClick={() => setSymbolsText(preset.symbols)}
+                          >
+                            +{preset.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </Field>
+                </div>
+                <Field label="策略说明">
+                  <textarea
+                    value={definition.description}
+                    disabled={readOnly}
+                    onChange={(e) =>
+                      setDefinition({
+                        ...definition,
+                        description: e.target.value,
+                      })
+                    }
+                  />
+                </Field>
+                <div className="form-grid-3">
+                  <Field label="K线周期">
+                    <select
+                      value={definition.timeframe}
+                      disabled={readOnly}
                       onChange={(e) =>
                         setDefinition({
                           ...definition,
-                          position: {
-                            ...definition.position,
-                            allocation: e.target.value as
-                              'list_order' | 'score' | 'budget_split',
-                          },
+                          timeframe: e.target
+                            .value as RuleDefinition['timeframe'],
                         })
                       }
                     >
-                      <option value="list_order">按股票池顺序优先</option>
-                      <option value="score">按近期涨幅排序（强者优先）</option>
-                      <option value="budget_split">平分可用资金</option>
+                      <option value="5Min">5分钟</option>
+                      <option value="15Min">15分钟</option>
+                      <option value="30Min">30分钟</option>
+                      <option value="1Hour">1小时</option>
+                      <option value="1Day">日线</option>
                     </select>
                   </Field>
-                  {definition.position.allocation === 'score' && (
-                    <Field
-                      label="涨幅回看K线数"
-                      hint="按最近 N 根K线的涨幅从高到低排序，涨幅相同按代码字母顺序。"
+                  <Field label="预热K线">
+                    <input
+                      type="number"
+                      value={definition.warmup_bars}
+                      disabled={readOnly}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          warmup_bars: Number(e.target.value),
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="交易时段">
+                    <div
+                      className="readonly-field"
+                      aria-label="交易时段：美股常规交易时段"
                     >
+                      <span className="readonly-field-value">
+                        <Clock
+                          size={15}
+                          className="readonly-field-icon"
+                          aria-hidden="true"
+                        />
+                        <span>美股常规交易时段</span>
+                      </span>
+                      <Lock
+                        size={14}
+                        className="readonly-field-lock"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  </Field>
+                </div>
+              </div>
+            </Card>
+            <Card>
+              <InstrumentPanel
+                definition={definition}
+                disabled={readOnly}
+                onChange={setDefinition}
+              />
+            </Card>
+            <Card>
+              <div className="form-section">
+                <RuleBuilder
+                  title={
+                    kind === 'short'
+                      ? '开空条件'
+                      : kind === 'option'
+                        ? '买入期权条件（按标的K线）'
+                        : '入场条件'
+                  }
+                  value={definition.entry}
+                  disabled={readOnly}
+                  onChange={(entry) => setDefinition({ ...definition, entry })}
+                />
+              </div>
+            </Card>
+            <Card>
+              <div className="form-section">
+                <RuleBuilder
+                  title={
+                    kind === 'short'
+                      ? '平空条件'
+                      : kind === 'option'
+                        ? '卖出期权条件（按标的K线）'
+                        : '离场条件'
+                  }
+                  value={definition.exit}
+                  disabled={readOnly}
+                  onChange={(exit) => setDefinition({ ...definition, exit })}
+                />
+              </div>
+            </Card>
+            <Card>
+              <div className="form-section">
+                <div className="form-section-title">
+                  <div>
+                    <h3>仓位与订单</h3>
+                    <p>{orderHint}</p>
+                  </div>
+                </div>
+                <div className="form-grid-3">
+                  <Field label="仓位模式">
+                    <select
+                      disabled={readOnly}
+                      value={definition.position.mode}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          position: {
+                            ...definition.position,
+                            mode: e.target
+                              .value as RuleDefinition['position']['mode'],
+                          },
+                        })
+                      }
+                    >
+                      <option value="percent_equity">账户净值百分比</option>
+                      <option value="fixed_notional">固定金额</option>
+                      <option value="fixed_qty">
+                        {kind === 'option' ? '固定张数' : '固定股数'}
+                      </option>
+                      {kind !== 'option' && (
+                        <option value="risk_based">按止损风险百分比</option>
+                      )}
+                    </select>
+                  </Field>
+                  <Field label="仓位数值">
+                    <div className="input-with-unit">
                       <input
                         type="number"
-                        min="1"
-                        max="500"
+                        step="0.1"
                         disabled={readOnly}
-                        value={definition.position.score_lookback ?? 20}
+                        value={definition.position.value}
                         onChange={(e) =>
                           setDefinition({
                             ...definition,
                             position: {
                               ...definition.position,
-                              score_lookback: Number(e.target.value),
+                              value: Number(e.target.value),
                             },
                           })
                         }
                       />
-                    </Field>
-                  )}
+                      <span className="input-unit" data-testid="position-unit">
+                        {positionUnit}
+                      </span>
+                    </div>
+                  </Field>
+                  <Field label="订单类型">
+                    <select
+                      disabled={readOnly}
+                      value={definition.order.type}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          order: {
+                            ...definition.order,
+                            type: e.target.value as 'market' | 'limit',
+                          },
+                        })
+                      }
+                    >
+                      <option value="market">市价单</option>
+                      <option value="limit">限价单</option>
+                    </select>
+                  </Field>
                 </div>
-              )}
-            </div>
-            {kind !== 'option' && (
-              <div className="form-section">
-                <div className="form-section-title">
-                  <div>
-                    <h3>保护性订单</h3>
-                    <p>Bracket 与移动止损互斥；前后端都会进行校验。</p>
-                  </div>
-                  <ShieldCheck size={18} color="#3df6de" />
-                </div>
+                {definition.order.type === 'limit' && (
+                  <Field label="限价偏移（基点）">
+                    <input
+                      type="number"
+                      disabled={readOnly}
+                      value={definition.order.limit_offset_bps}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          order: {
+                            ...definition.order,
+                            limit_offset_bps: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                )}
                 <ToggleSwitch
-                  label="Bracket 止损止盈"
-                  hint={
-                    kind === 'short'
-                      ? '开空成交后由券商管理：止损在开空价上方，止盈在下方。'
-                      : '买单成交后由当前券商管理止损和止盈。'
-                  }
-                  checked={bracket}
+                  label="允许追加仓位"
+                  hint="适合定投；达到最大建仓次数或仓位上限后停止。超过仓位上限的单笔加仓会被整单拒绝，不会自动缩量。"
+                  checked={definition.position.allow_pyramiding}
                   disabled={readOnly}
                   onChange={(checked) =>
                     setDefinition({
                       ...definition,
-                      order: {
-                        ...definition.order,
-                        stop_loss: checked
-                          ? { mode: 'percent', value: 2, atr_period: 14 }
-                          : null,
-                        take_profit: checked
-                          ? { mode: 'percent', value: 4, atr_period: 14 }
-                          : null,
-                        trailing_stop: null,
+                      position: {
+                        ...definition.position,
+                        allow_pyramiding: checked,
                       },
                     })
                   }
                 />
-                {bracket && (
+                {definition.position.allow_pyramiding && (
+                  <Field
+                    label="最大建仓次数（含首次建仓）"
+                    hint={tradingMode.copy.editorPyramidingHint}
+                  >
+                    <input
+                      type="number"
+                      min="1"
+                      max="20"
+                      disabled={readOnly}
+                      value={definition.position.max_additions}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          position: {
+                            ...definition.position,
+                            max_additions: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                )}
+                {kind !== 'option' && parsedSymbols.length > 1 && (
                   <div className="form-grid">
-                    <Guard
-                      label="止损"
-                      disabled={readOnly}
-                      value={definition.order.stop_loss!}
-                      onChange={(stop_loss) =>
-                        setDefinition({
-                          ...definition,
-                          order: { ...definition.order, stop_loss },
-                        })
-                      }
-                    />
-                    <Guard
-                      label="止盈"
-                      disabled={readOnly}
-                      value={definition.order.take_profit!}
-                      onChange={(take_profit) =>
-                        setDefinition({
-                          ...definition,
-                          order: { ...definition.order, take_profit },
-                        })
-                      }
-                    />
+                    <Field
+                      label="多个标的同时触发时"
+                      hint={tradingMode.copy.editorAllocationHint}
+                    >
+                      <select
+                        disabled={readOnly}
+                        value={definition.position.allocation || 'list_order'}
+                        onChange={(e) =>
+                          setDefinition({
+                            ...definition,
+                            position: {
+                              ...definition.position,
+                              allocation: e.target.value as
+                                'list_order' | 'score' | 'budget_split',
+                            },
+                          })
+                        }
+                      >
+                        <option value="list_order">按股票池顺序优先</option>
+                        <option value="score">
+                          按近期涨幅排序（强者优先）
+                        </option>
+                        <option value="budget_split">平分可用资金</option>
+                      </select>
+                    </Field>
+                    {definition.position.allocation === 'score' && (
+                      <Field
+                        label="涨幅回看K线数"
+                        hint="按最近 N 根K线的涨幅从高到低排序，涨幅相同按代码字母顺序。"
+                      >
+                        <input
+                          type="number"
+                          min="1"
+                          max="500"
+                          disabled={readOnly}
+                          value={definition.position.score_lookback ?? 20}
+                          onChange={(e) =>
+                            setDefinition({
+                              ...definition,
+                              position: {
+                                ...definition.position,
+                                score_lookback: Number(e.target.value),
+                              },
+                            })
+                          }
+                        />
+                      </Field>
+                    )}
                   </div>
                 )}
-                {kind === 'long' && (
+              </div>
+              {kind !== 'option' && (
+                <div className="form-section">
+                  <div className="form-section-title">
+                    <div>
+                      <h3>保护性订单</h3>
+                      <p>Bracket 与移动止损互斥；前后端都会进行校验。</p>
+                    </div>
+                    <ShieldCheck size={18} color="#3df6de" />
+                  </div>
                   <ToggleSwitch
-                    label="独立移动止损"
-                    hint="Alpaca 支持移动止损；当前 IBKR 接入暂不支持，启用时会拦截。"
-                    checked={trailing}
+                    label="Bracket 止损止盈"
+                    hint={
+                      kind === 'short'
+                        ? '开空成交后由券商管理：止损在开空价上方，止盈在下方。'
+                        : '买单成交后由当前券商管理止损和止盈。'
+                    }
+                    checked={bracket}
                     disabled={readOnly}
                     onChange={(checked) =>
                       setDefinition({
                         ...definition,
                         order: {
                           ...definition.order,
-                          trailing_stop: checked
-                            ? { mode: 'percent', value: 3 }
+                          stop_loss: checked
+                            ? { mode: 'percent', value: 2, atr_period: 14 }
                             : null,
-                          stop_loss: null,
-                          take_profit: null,
+                          take_profit: checked
+                            ? { mode: 'percent', value: 4, atr_period: 14 }
+                            : null,
+                          trailing_stop: null,
                         },
                       })
                     }
                   />
-                )}
-              </div>
-            )}
-            <div className="form-section">
-              <div className="form-section-title">
-                <div>
-                  <h3>策略级风控</h3>
-                  <p>全局风险中心仍会应用更严格的限制。</p>
+                  {bracket && (
+                    <div className="form-grid">
+                      <Guard
+                        label="止损"
+                        disabled={readOnly}
+                        value={definition.order.stop_loss!}
+                        onChange={(stop_loss) =>
+                          setDefinition({
+                            ...definition,
+                            order: { ...definition.order, stop_loss },
+                          })
+                        }
+                      />
+                      <Guard
+                        label="止盈"
+                        disabled={readOnly}
+                        value={definition.order.take_profit!}
+                        onChange={(take_profit) =>
+                          setDefinition({
+                            ...definition,
+                            order: { ...definition.order, take_profit },
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+                  {kind === 'long' && (
+                    <ToggleSwitch
+                      label="独立移动止损"
+                      hint="Alpaca 支持移动止损；当前 IBKR 接入暂不支持，启用时会拦截。"
+                      checked={trailing}
+                      disabled={readOnly}
+                      onChange={(checked) =>
+                        setDefinition({
+                          ...definition,
+                          order: {
+                            ...definition.order,
+                            trailing_stop: checked
+                              ? { mode: 'percent', value: 3 }
+                              : null,
+                            stop_loss: null,
+                            take_profit: null,
+                          },
+                        })
+                      }
+                    />
+                  )}
+                </div>
+              )}
+              <div className="form-section">
+                <div className="form-section-title">
+                  <div>
+                    <h3>策略级风控</h3>
+                    <p>全局风险中心仍会应用更严格的限制。</p>
+                  </div>
+                </div>
+                <div className="form-grid-3">
+                  <Field label="单股票上限 %">
+                    <input
+                      type="number"
+                      disabled={readOnly}
+                      value={definition.risk.max_symbol_pct}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          risk: {
+                            ...definition.risk,
+                            max_symbol_pct: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field label="最大持仓只数">
+                    <input
+                      type="number"
+                      disabled={readOnly}
+                      value={definition.risk.max_positions}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          risk: {
+                            ...definition.risk,
+                            max_positions: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="冷却K线数"
+                    hint="上次入场成交后需再经过的已完成K线数，周末和休市不计；平仓后重新入场同样适用。"
+                  >
+                    <input
+                      type="number"
+                      disabled={readOnly}
+                      value={definition.risk.cooldown_bars}
+                      onChange={(e) =>
+                        setDefinition({
+                          ...definition,
+                          risk: {
+                            ...definition.risk,
+                            cooldown_bars: Number(e.target.value),
+                          },
+                        })
+                      }
+                    />
+                  </Field>
                 </div>
               </div>
-              <div className="form-grid-3">
-                <Field label="单股票上限 %">
-                  <input
-                    type="number"
-                    disabled={readOnly}
-                    value={definition.risk.max_symbol_pct}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        risk: {
-                          ...definition.risk,
-                          max_symbol_pct: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </Field>
-                <Field label="最大持仓只数">
-                  <input
-                    type="number"
-                    disabled={readOnly}
-                    value={definition.risk.max_positions}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        risk: {
-                          ...definition.risk,
-                          max_positions: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </Field>
-                <Field
-                  label="冷却K线数"
-                  hint="上次入场成交后需再经过的已完成K线数，周末和休市不计；平仓后重新入场同样适用。"
-                >
-                  <input
-                    type="number"
-                    disabled={readOnly}
-                    value={definition.risk.cooldown_bars}
-                    onChange={(e) =>
-                      setDefinition({
-                        ...definition,
-                        risk: {
-                          ...definition.risk,
-                          cooldown_bars: Number(e.target.value),
-                        },
-                      })
-                    }
-                  />
-                </Field>
-              </div>
-            </div>
-          </Card>
-        </div>
+            </Card>
+          </div>
         </div>
         <aside className="editor-preview-sidebar">
           <DraftBacktestPanel

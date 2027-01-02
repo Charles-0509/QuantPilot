@@ -599,3 +599,83 @@ class ResearchTrialRequest(BaseModel):
 
 class ResearchFreezeRequest(BaseModel):
     trial_id: str
+
+
+AlertChannelType = Literal["slack", "discord", "telegram", "custom"]
+AlertSeverityFilter = Literal["critical", "all"]
+
+
+class AlertChannelCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    channel_type: AlertChannelType = "custom"
+    webhook_url: str = Field(min_length=8, max_length=1024)
+    bearer_token: str | None = Field(default=None, max_length=512)
+    severity_filter: AlertSeverityFilter = "critical"
+    enabled: bool = True
+    cooldown_seconds: int = Field(default=300, ge=0, le=86400)
+
+
+class AlertChannelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    channel_type: AlertChannelType | None = None
+    webhook_url: str | None = Field(default=None, min_length=8, max_length=1024)
+    bearer_token: str | None = Field(default=None, max_length=512)
+    clear_bearer_token: bool = False
+    severity_filter: AlertSeverityFilter | None = None
+    enabled: bool | None = None
+    cooldown_seconds: int | None = Field(default=None, ge=0, le=86400)
+
+
+class AlertChannelRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    channel_type: str
+    url_preview: str
+    has_bearer_token: bool
+    severity_filter: str
+    enabled: bool
+    cooldown_seconds: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AlertDeliveryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    channel_id: str | None
+    channel_name: str
+    channel_type: str
+    event_category: str
+    severity: str
+    symbol: str | None
+    message: str
+    status: str
+    http_status: int | None
+    latency_ms: int | None
+    attempts: int
+    error: str | None
+    created_at: datetime
+
+
+class AlertTestResult(BaseModel):
+    ok: bool
+    http_status: int | None = None
+    latency_ms: int | None = None
+    error: str | None = None
+
+
+class ActiveAlertItem(BaseModel):
+    id: str
+    severity: str
+    category: str
+    symbol: str | None = None
+    message: str
+    created_at: datetime
+
+
+class ActiveAlertsRead(BaseModel):
+    incident_count: int
+    items: list[ActiveAlertItem]

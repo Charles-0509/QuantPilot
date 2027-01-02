@@ -68,8 +68,7 @@ export default function StrategyVersionHistoryDrawer({
   })
 
   const versions = useMemo(
-    () =>
-      [...(versionsQuery.data ?? [])].sort((a, b) => b.version - a.version),
+    () => [...(versionsQuery.data ?? [])].sort((a, b) => b.version - a.version),
     [versionsQuery.data],
   )
 
@@ -81,12 +80,17 @@ export default function StrategyVersionHistoryDrawer({
       )
       if (matched) return matched
     }
-    return versions.find((item) => item.version !== currentVersion) ?? versions[0]
+    return (
+      versions.find((item) => item.version !== currentVersion) ?? versions[0]
+    )
   }, [versions, selectedVersionNum, currentVersion])
 
   const diffGroups = useMemo(() => {
     if (!selectedVersion) return []
-    return computeVersionDiffGroups(currentDefinition, selectedVersion.definition)
+    return computeVersionDiffGroups(
+      currentDefinition,
+      selectedVersion.definition,
+    )
   }, [currentDefinition, selectedVersion])
 
   const restoreMutation = useMutation({

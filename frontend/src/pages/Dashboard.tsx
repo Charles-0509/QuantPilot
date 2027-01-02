@@ -124,7 +124,8 @@ export default function Dashboard() {
       ? {
           isLive: true,
           broker: effectiveMode.broker,
-          accountId: query.data.connection.account_id ?? effectiveMode.accountId,
+          accountId:
+            query.data.connection.account_id ?? effectiveMode.accountId,
         }
       : null,
   )

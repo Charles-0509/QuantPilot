@@ -262,7 +262,9 @@ function countGroupConditions(group?: ConditionGroup | null): number {
   }, 0)
 }
 
-export function countRuleConditions(def?: Partial<RuleDefinition> | null): number {
+export function countRuleConditions(
+  def?: Partial<RuleDefinition> | null,
+): number {
   if (!def) return 0
   return countGroupConditions(def.entry) + countGroupConditions(def.exit)
 }
@@ -280,7 +282,9 @@ function formatOrderExecution(def?: Partial<RuleDefinition> | null): string {
     order.type === 'limit'
       ? `限价单（偏移 ${order.limit_offset_bps} bps）`
       : '市价单'
-  const tif = order.time_in_force ? ` · ${order.time_in_force.toUpperCase()}` : ''
+  const tif = order.time_in_force
+    ? ` · ${order.time_in_force.toUpperCase()}`
+    : ''
   return `${base}${tif}`
 }
 

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, defer
 
 from . import __version__ as APP_VERSION
 from . import database
+from .config import get_settings
 from .database import SessionLocal
 from .database import get_db as get_db
 from .dependencies import (
@@ -47,6 +48,8 @@ from .dependencies import get_engine as get_engine
 from .dependencies import get_runtime as get_runtime
 from .dependencies import require_session as require_session
 from .models import (
+    AlertChannel,
+    AlertDelivery,
     AuxiliaryIntent,
     BacktestArtifact,
     BacktestRun,
@@ -71,6 +74,13 @@ from .models import (
 )
 from .schemas import (
     AccountCancelAction,
+    ActiveAlertItem,
+    ActiveAlertsRead,
+    AlertChannelCreate,
+    AlertChannelRead,
+    AlertChannelUpdate,
+    AlertDeliveryRead,
+    AlertTestResult,
     BacktestRead,
     BacktestRequest,
     BacktestSummaryRead,
@@ -99,13 +109,19 @@ from .schemas import (
     WatchlistUpdate,
 )
 from .services import execution_scope, order_state, research
+from .services.alerts import (
+    WebhookUrlError,
+    alert_dispatcher,
+    mask_webhook_url,
+    validate_webhook_url,
+)
 from .services.alpaca_service import AlpacaService
-from .services.draft_backtest import DraftBacktestConcurrencyError, draft_backtest_store
 from .services.backtest_artifacts import pack_experiment, run_stock_backtest
 from .services.backtest_bars import extract_artifact_bars
 from .services.backtest_compare import compare_feeds, compare_with_paper
 from .services.broker_service import BrokerService
 from .services.credentials import CredentialDecryptionError, decrypt_credential, encrypt_credential
+from .services.draft_backtest import DraftBacktestConcurrencyError, draft_backtest_store
 from .services.engine import (
     BrokerNotConfiguredError,
     ConnectionReconfigurationBlockedError,
@@ -1221,7 +1237,9 @@ async def execute_draft_backtest_job(
         )
 
         definition = RuleDefinition.model_validate(definition_data)
-        payload = DraftBacktestRequest.model_validate({**payload_data, "definition": definition_data})
+        payload = DraftBacktestRequest.model_validate(
+            {**payload_data, "definition": definition_data}
+        )
 
         def execute():
             requested = list(dict.fromkeys([*definition.symbols, payload.benchmark]))
@@ -1920,7 +1938,8 @@ def backtest_paper_comparison(
                 "fill_time": (primary_record.execution_at if primary_record else None)
                 or raw.get("filled_at"),
                 "fees": _fee(primary_record)
-                if primary_record and any(raw.get(key) is not None for key in ("commission", "fees"))
+                if primary_record
+                and any(raw.get(key) is not None for key in ("commission", "fees"))
                 else None,
             }
         )
@@ -3471,6 +3490,213 @@ def recent_fills(
             }
         )
     return sorted(rows, key=lambda row: row["filled_at"], reverse=True)[:limit]
+
+
+# ----- outbound webhook alert channels & cross-page alert banner -------------
+
+
+@router.get("/alerts/channels", response_model=list[AlertChannelRead])
+def list_alert_channels(
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> list[AlertChannel]:
+    return list(
+        db.scalars(
+            select(AlertChannel)
+            .where(AlertChannel.user_id == user_id)
+            .order_by(AlertChannel.created_at.desc())
+        ).all()
+    )
+
+
+@router.post("/alerts/channels", response_model=AlertChannelRead, status_code=201)
+def create_alert_channel(
+    payload: AlertChannelCreate,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> AlertChannel:
+    try:
+        validated_url = validate_webhook_url(payload.webhook_url)
+    except WebhookUrlError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    settings = get_settings()
+    token = (payload.bearer_token or "").strip()
+    channel = AlertChannel(
+        user_id=user_id,
+        name=payload.name.strip(),
+        channel_type=payload.channel_type,
+        webhook_url_encrypted=encrypt_credential(validated_url, settings),
+        url_preview=mask_webhook_url(validated_url),
+        bearer_token_encrypted=encrypt_credential(token, settings) if token else None,
+        has_bearer_token=bool(token),
+        severity_filter=payload.severity_filter,
+        enabled=payload.enabled,
+        cooldown_seconds=payload.cooldown_seconds,
+    )
+    db.add(channel)
+    db.commit()
+    db.refresh(channel)
+    return channel
+
+
+@router.put("/alerts/channels/{channel_id}", response_model=AlertChannelRead)
+def update_alert_channel(
+    channel_id: str,
+    payload: AlertChannelUpdate,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> AlertChannel:
+    channel = db.scalar(
+        select(AlertChannel).where(
+            AlertChannel.id == channel_id,
+            AlertChannel.user_id == user_id,
+        )
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="告警通道不存在")
+    settings = get_settings()
+    if payload.name is not None:
+        channel.name = payload.name.strip()
+    if payload.channel_type is not None:
+        channel.channel_type = payload.channel_type
+    if payload.webhook_url is not None and payload.webhook_url.strip():
+        try:
+            validated_url = validate_webhook_url(payload.webhook_url)
+        except WebhookUrlError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        channel.webhook_url_encrypted = encrypt_credential(validated_url, settings)
+        channel.url_preview = mask_webhook_url(validated_url)
+    if payload.clear_bearer_token:
+        channel.bearer_token_encrypted = None
+        channel.has_bearer_token = False
+    elif payload.bearer_token is not None and payload.bearer_token.strip():
+        channel.bearer_token_encrypted = encrypt_credential(payload.bearer_token.strip(), settings)
+        channel.has_bearer_token = True
+    if payload.severity_filter is not None:
+        channel.severity_filter = payload.severity_filter
+    if payload.enabled is not None:
+        channel.enabled = payload.enabled
+    if payload.cooldown_seconds is not None:
+        channel.cooldown_seconds = payload.cooldown_seconds
+    channel.updated_at = utcnow()
+    db.commit()
+    db.refresh(channel)
+    return channel
+
+
+@router.delete("/alerts/channels/{channel_id}", status_code=204)
+def delete_alert_channel(
+    channel_id: str,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> Response:
+    channel = db.scalar(
+        select(AlertChannel).where(
+            AlertChannel.id == channel_id,
+            AlertChannel.user_id == user_id,
+        )
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="告警通道不存在")
+    db.delete(channel)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/alerts/channels/{channel_id}/test", response_model=AlertTestResult)
+async def test_alert_channel(
+    channel_id: str,
+    db: DbSession,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    channel = db.scalar(
+        select(AlertChannel).where(
+            AlertChannel.id == channel_id,
+            AlertChannel.user_id == user_id,
+        )
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="告警通道不存在")
+    db.close()
+    return await alert_dispatcher.send_test_alert(user_id, channel)
+
+
+@router.get("/alerts/deliveries", response_model=list[AlertDeliveryRead])
+def list_alert_deliveries(
+    db: DbSession,
+    user_id: CurrentUserId,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> list[AlertDelivery]:
+    return list(
+        db.scalars(
+            select(AlertDelivery)
+            .where(AlertDelivery.user_id == user_id)
+            .order_by(AlertDelivery.created_at.desc(), AlertDelivery.id.desc())
+            .limit(limit)
+        ).all()
+    )
+
+
+@router.get("/alerts/active", response_model=ActiveAlertsRead)
+def get_active_alerts(
+    db: DbSession,
+    runtime: OptionalActiveRuntime,
+    user_id: CurrentUserId,
+) -> dict[str, Any]:
+    incidents = list(
+        db.scalars(
+            select(ExecutionIncident)
+            .where(
+                ExecutionIncident.user_id == user_id,
+                ExecutionIncident.status == "active",
+            )
+            .order_by(ExecutionIncident.updated_at.desc())
+        ).all()
+    )
+    items: list[ActiveAlertItem] = [
+        ActiveAlertItem(
+            id=f"incident:{inc.id}",
+            severity="critical",
+            category="quarantine",
+            symbol=inc.symbol,
+            message=f"{inc.symbol} 执行安全隔离：{inc.reason}",
+            created_at=inc.updated_at or inc.created_at,
+        )
+        for inc in incidents
+    ]
+    engine_state = db.scalar(select(EngineState).where(EngineState.user_id == user_id))
+    if (
+        engine_state is not None
+        and engine_state.status == "paused"
+        and engine_state.reason
+        and (
+            "熔断" in engine_state.reason
+            or "回撤" in engine_state.reason
+            or "亏损" in engine_state.reason
+        )
+    ):
+        items.append(
+            ActiveAlertItem(
+                id="engine:circuit_breaker",
+                severity="critical",
+                category="circuit_breaker",
+                symbol=None,
+                message=f"风险熔断已暂停新开仓：{engine_state.reason}",
+                created_at=engine_state.updated_at,
+            )
+        )
+    if runtime is not None and getattr(runtime.engine, "_connection_failure_active", False):
+        items.append(
+            ActiveAlertItem(
+                id="broker:disconnect",
+                severity="critical",
+                category="broker_disconnect",
+                symbol=None,
+                message="券商连接异常，策略评估已自动跳过，请检查连接设置",
+                created_at=utcnow(),
+            )
+        )
+    return {"incident_count": len(incidents), "items": items}
 
 
 async def websocket_endpoint(websocket: WebSocket, user_id: int) -> None:

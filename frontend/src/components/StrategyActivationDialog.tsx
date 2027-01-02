@@ -2,18 +2,6 @@ import type { TradingModeContextValue } from './shellContext'
 import ConfirmDialog from './ConfirmDialog'
 import { Button } from './UI'
 
-export function needsStrategyActivationDialog({
-  isLive,
-  isDirty = false,
-  hasSymbolOverride = false,
-}: {
-  isLive: boolean
-  isDirty?: boolean
-  hasSymbolOverride?: boolean
-}): boolean {
-  return isLive || isDirty || hasSymbolOverride
-}
-
 export interface StrategyActivationDialogProps {
   open: boolean
   onClose: () => void
@@ -142,9 +130,7 @@ export default function StrategyActivationDialog({
       tone={tone}
       title={title}
       badge={
-        isLive
-          ? { label: tradingMode.accountName, tone: 'danger' }
-          : undefined
+        isLive ? { label: tradingMode.accountName, tone: 'danger' } : undefined
       }
       description={description}
       scopeItems={scopeItems}

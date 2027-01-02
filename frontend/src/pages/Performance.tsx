@@ -94,7 +94,11 @@ export default function Performance() {
   )
   useLiveBannerOverride(
     query.data?.paper === false
-      ? { isLive: true, broker: effectiveMode.broker, accountId: effectiveMode.accountId }
+      ? {
+          isLive: true,
+          broker: effectiveMode.broker,
+          accountId: effectiveMode.accountId,
+        }
       : null,
   )
   if (query.isLoading)

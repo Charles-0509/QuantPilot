@@ -119,7 +119,7 @@ export default function DraftBacktestPanel({
     startDraft.isPending ||
     Boolean(
       activeDraftId &&
-        (!result || result.status === 'queued' || result.status === 'running'),
+      (!result || result.status === 'queued' || result.status === 'running'),
     )
 
   useEffect(() => {
@@ -149,9 +149,9 @@ export default function DraftBacktestPanel({
 
   const isStale = Boolean(
     lastRunSnapshot &&
-      lastRunSnapshot !== currentSnapshot &&
-      result &&
-      result.status === 'completed',
+    lastRunSnapshot !== currentSnapshot &&
+    result &&
+    result.status === 'completed',
   )
 
   const metrics = result?.metrics ?? {}
@@ -161,8 +161,15 @@ export default function DraftBacktestPanel({
   const winRate = metrics.win_rate_pct
 
   return (
-    <Card className="draft-preview-sidebar-card" data-testid="draft-preview-panel">
-      <div className="draft-sidebar-tabs" role="tablist" aria-label="草稿预览切换">
+    <Card
+      className="draft-preview-sidebar-card"
+      data-testid="draft-preview-panel"
+    >
+      <div
+        className="draft-sidebar-tabs"
+        role="tablist"
+        aria-label="草稿预览切换"
+      >
         <button
           type="button"
           role="tab"
@@ -209,7 +216,11 @@ export default function DraftBacktestPanel({
           )}
 
           <div className="draft-backtest-controls">
-            <div className="draft-backtest-presets" role="group" aria-label="回测区间">
+            <div
+              className="draft-backtest-presets"
+              role="group"
+              aria-label="回测区间"
+            >
               {RANGE_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
@@ -295,7 +306,9 @@ export default function DraftBacktestPanel({
             <Callout variant="danger" role="alert">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <AlertTriangle size={15} />
-                <span>{result.error || '草稿回测执行失败，请检查规则或区间'}</span>
+                <span>
+                  {result.error || '草稿回测执行失败，请检查规则或区间'}
+                </span>
               </div>
             </Callout>
           )}
@@ -346,9 +359,7 @@ export default function DraftBacktestPanel({
                 </div>
                 <div className="metric-item">
                   <span>最大回撤</span>
-                  <strong className="negative">
-                    {formatPct(maxDrawdown)}
-                  </strong>
+                  <strong className="negative">{formatPct(maxDrawdown)}</strong>
                 </div>
                 <div className="metric-item">
                   <span>Sharpe</span>

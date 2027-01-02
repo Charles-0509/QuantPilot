@@ -1013,9 +1013,9 @@ describe('StrategyEditor ephemeral draft backtest preview panel', () => {
 
     // Switch sidebar tab to 规则 JSON
     fireEvent.click(screen.getByRole('tab', { name: /规则 JSON/ }))
-    expect(
-      screen.getByTestId('draft-preview-panel').textContent,
-    ).toContain('"name": "编辑后的草稿"')
+    expect(screen.getByTestId('draft-preview-panel').textContent).toContain(
+      '"name": "编辑后的草稿"',
+    )
   })
 
   it('disables draft backtest when broker is unconfigured and supports AI 应用并回测', async () => {
@@ -1123,15 +1123,17 @@ describe('StrategyEditor ephemeral draft backtest preview panel', () => {
 
     renderEditor('/strategies/new')
     const promptInput = (await screen.findAllByRole('textbox'))[0]
-    fireEvent.change(promptInput, { target: { value: '帮我写一个 QQQ 均线策略' } })
+    fireEvent.change(promptInput, {
+      target: { value: '帮我写一个 QQQ 均线策略' },
+    })
     fireEvent.click(screen.getByRole('button', { name: /生成策略草稿/ }))
     await screen.findByTestId('ai-draft-preview')
 
     fireEvent.click(screen.getByRole('button', { name: /应用并回测/ }))
     await waitFor(() => expect(draftPayloads).toHaveLength(1))
     expect(screen.getByLabelText('策略名称')).toHaveValue('AI 生成突破策略')
-    expect(
-      (draftPayloads[0].definition as { name: string }).name,
-    ).toBe('AI 生成突破策略')
+    expect((draftPayloads[0].definition as { name: string }).name).toBe(
+      'AI 生成突破策略',
+    )
   })
 })

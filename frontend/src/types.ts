@@ -842,3 +842,57 @@ export type SymbolDetail = WatchQuote & {
   exchange: string | null
   asset_class: string | null
 }
+
+export type AlertChannelType = 'slack' | 'discord' | 'telegram' | 'custom'
+export type AlertSeverityFilter = 'critical' | 'all'
+
+export type AlertChannel = {
+  id: string
+  name: string
+  channel_type: AlertChannelType
+  url_preview: string
+  has_bearer_token: boolean
+  severity_filter: AlertSeverityFilter
+  enabled: boolean
+  cooldown_seconds: number
+  created_at: string
+  updated_at: string
+}
+
+export type AlertDelivery = {
+  id: number
+  channel_id: string | null
+  channel_name: string
+  channel_type: string
+  event_category: string
+  severity: string
+  symbol: string | null
+  message: string
+  status: 'sent' | 'failed' | 'suppressed'
+  http_status: number | null
+  latency_ms: number | null
+  attempts: number
+  error: string | null
+  created_at: string
+}
+
+export type AlertTestResult = {
+  ok: boolean
+  http_status: number | null
+  latency_ms: number | null
+  error: string | null
+}
+
+export type ActiveAlertItem = {
+  id: string
+  severity: string
+  category: string
+  symbol: string | null
+  message: string
+  created_at: string
+}
+
+export type ActiveAlertsSummary = {
+  incident_count: number
+  items: ActiveAlertItem[]
+}

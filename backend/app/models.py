@@ -549,3 +549,52 @@ class OAuthAccessToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, index=True
     )
+
+
+class AlertChannel(Base):
+    __tablename__ = "alert_channels"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid4str)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), default=1, index=True
+    )
+    name: Mapped[str] = mapped_column(String(80))
+    channel_type: Mapped[str] = mapped_column(String(24), default="custom")
+    webhook_url_encrypted: Mapped[str] = mapped_column(Text)
+    url_preview: Mapped[str] = mapped_column(String(160))
+    bearer_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    has_bearer_token: Mapped[bool] = mapped_column(Boolean, default=False)
+    severity_filter: Mapped[str] = mapped_column(String(16), default="critical")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    cooldown_seconds: Mapped[int] = mapped_column(Integer, default=300)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class AlertDelivery(Base):
+    __tablename__ = "alert_deliveries"
+    __table_args__ = (Index("ix_alert_deliveries_user_created", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("auth_users.id", ondelete="CASCADE"), default=1, index=True
+    )
+    channel_id: Mapped[str | None] = mapped_column(
+        ForeignKey("alert_channels.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    channel_name: Mapped[str] = mapped_column(String(80), default="")
+    channel_type: Mapped[str] = mapped_column(String(24), default="custom")
+    event_category: Mapped[str] = mapped_column(String(40), index=True)
+    severity: Mapped[str] = mapped_column(String(16))
+    symbol: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    message: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="sent")
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=1)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )

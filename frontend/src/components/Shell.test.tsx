@@ -13,6 +13,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import css from '../styles.css?raw'
 import Shell from './Shell'
+import { ToastProvider } from './Toast'
 import { useTradingMode, useWsStatus } from './shellContext'
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }))
@@ -48,27 +49,29 @@ function renderShell(initialEntries = ['/']) {
     defaultOptions: { queries: { retry: false } },
   })
   const result = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={initialEntries}>
-        <Routes>
-          <Route element={<Shell />}>
-            <Route
-              index
-              element={
-                <>
-                  <div>控制台内容</div>
-                  <StatusProbe />
-                </>
-              }
-            />
-            <Route path="risk" element={<div>风险中心内容</div>} />
-            <Route path="trading" element={<div>自动交易内容</div>} />
-            <Route path="strategies/new" element={<div>新建策略内容</div>} />
-            <Route path="users" element={<div>用户管理内容</div>} />
-          </Route>
-        </Routes>
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <ToastProvider>
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={initialEntries}>
+          <Routes>
+            <Route element={<Shell />}>
+              <Route
+                index
+                element={
+                  <>
+                    <div>控制台内容</div>
+                    <StatusProbe />
+                  </>
+                }
+              />
+              <Route path="risk" element={<div>风险中心内容</div>} />
+              <Route path="trading" element={<div>自动交易内容</div>} />
+              <Route path="strategies/new" element={<div>新建策略内容</div>} />
+              <Route path="users" element={<div>用户管理内容</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </ToastProvider>,
   )
   return { ...result, client }
 }
@@ -197,12 +200,13 @@ describe('Shell connection status', () => {
       } as MessageEvent)
       vi.advanceTimersByTime(400)
     })
-    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['risk-actions'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['alerts-active'] })
 
-    // Connection event maps only to connection, engine, dashboard, portfolio
+    // Connection event maps to connection, engine, dashboard, portfolio, alerts-active
     invalidateSpy.mockClear()
     act(() => {
       socket.onmessage?.({
@@ -210,11 +214,12 @@ describe('Shell connection status', () => {
       } as MessageEvent)
       vi.advanceTimersByTime(400)
     })
-    expect(invalidateSpy).toHaveBeenCalledTimes(4)
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['portfolio'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['alerts-active'] })
 
     // Backtest event maps to backtests + specific backtest id
     invalidateSpy.mockClear()
@@ -279,7 +284,7 @@ describe('Shell connection status', () => {
       sockets[1].onopen?.()
       vi.advanceTimersByTime(400)
     })
-    expect(invalidateSpy).toHaveBeenCalledTimes(7)
+    expect(invalidateSpy).toHaveBeenCalledTimes(8)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['connection'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['engine'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
@@ -287,6 +292,7 @@ describe('Shell connection status', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['signals'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['risk-actions'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['performance'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['alerts-active'] })
   })
 
   it('tracks WebSocket state and does not schedule retries on 4401 unauthorized close', async () => {
@@ -701,6 +707,95 @@ describe('Shell connection status', () => {
     )
     expect(css).toMatch(
       /\.market-segment button,\s*\.symbol-presets button,\s*\.filter-chip\s*\{[^}]*min-height:\s*36px/s,
+    )
+  })
+
+  it('renders cross-page alert banner, Trading sidebar incident count badge, WS disconnect banner, and alert toast', async () => {
+    api.mockImplementation((path: string) => {
+      if (path === '/api/health')
+        return Promise.resolve({ status: 'ok', version: '1.7.1' })
+      if (path === '/api/connection')
+        return Promise.resolve({
+          broker: 'alpaca',
+          configured: true,
+          connected: true,
+          state: 'connected',
+          paper: true,
+          feed: 'iex',
+        })
+      if (path === '/api/auth/me')
+        return Promise.resolve({
+          id: 1,
+          username: 'charles',
+          role: 'admin',
+          is_active: true,
+          alpaca_configured: true,
+          created_at: '2026-07-15T00:00:00Z',
+          last_login_at: null,
+        })
+      if (path === '/api/alerts/active')
+        return Promise.resolve({
+          incident_count: 2,
+          items: [
+            {
+              id: 'incident:1',
+              severity: 'critical',
+              category: 'quarantine',
+              symbol: 'NVDA',
+              message: 'NVDA 执行安全隔离：持仓归属冲突',
+              created_at: '2026-07-15T00:00:00Z',
+            },
+          ],
+        })
+      return Promise.resolve({})
+    })
+
+    renderShell()
+
+    // Global cross-page alert banner with link to /trading
+    const alertBanner = await screen.findByTestId('global-alert-banner')
+    expect(alertBanner).toHaveTextContent('NVDA 执行安全隔离：持仓归属冲突')
+    expect(
+      screen.getByRole('link', { name: /前往自动交易处置/ }),
+    ).toHaveAttribute('href', '/trading')
+
+    // Numeric incident badge on Trading sidebar link
+    expect(
+      screen.getAllByLabelText('2 个活跃安全隔离').length,
+    ).toBeGreaterThanOrEqual(1)
+
+    // WebSocket alert event displays toast notification
+    const ws = sockets.at(-1)!
+    act(() => {
+      ws.onopen?.()
+      ws.onmessage?.({
+        data: JSON.stringify({
+          event: 'alert',
+          data: {
+            severity: 'critical',
+            category: 'circuit_breaker',
+            message: '已触发单日亏损熔断',
+          },
+        }),
+      } as MessageEvent)
+    })
+    expect(await screen.findByText('已触发单日亏损熔断')).toBeInTheDocument()
+
+    // Closing WebSocket shows visible reconnect banner until socket reconnects
+    act(() => {
+      ws.onclose?.({ code: 1006 } as CloseEvent)
+    })
+    expect(
+      await screen.findByTestId('ws-disconnect-banner'),
+    ).toBeInTheDocument()
+
+    act(() => {
+      ws.onopen?.()
+    })
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('ws-disconnect-banner'),
+      ).not.toBeInTheDocument(),
     )
   })
 })

@@ -111,6 +111,9 @@ async def lifespan(app: FastAPI):
     yield
     await market_cache.shutdown()
     await runtime_manager.shutdown()
+    from .services.alerts import alert_dispatcher
+
+    await alert_dispatcher.shutdown()
 
 
 app = FastAPI(

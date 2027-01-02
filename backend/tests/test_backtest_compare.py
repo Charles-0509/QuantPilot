@@ -460,9 +460,7 @@ def test_backtest_paper_comparison_handles_empty_orders_and_distinct_signal_attr
             db.commit()
 
             report_multi = backtest_paper_comparison("run-multi", db=db, user_id=1)
-            by_sig = {
-                (row["symbol"], row["action"]): row["paper"] for row in report_multi["rows"]
-            }
+            by_sig = {(row["symbol"], row["action"]): row["paper"] for row in report_multi["rows"]}
             assert by_sig[("AAA", "buy")]["order_id"] == "ord-a"
             assert by_sig[("AAA", "buy")]["filled_qty"] == 10.0
             assert by_sig[("AAA", "buy")]["fill_price"] == 101.25
@@ -480,4 +478,3 @@ def test_backtest_paper_comparison_handles_empty_orders_and_distinct_signal_attr
             assert by_sig[("AAA", "sell")]["fees"] is None
     finally:
         engine.dispose()
-

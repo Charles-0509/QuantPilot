@@ -1,6 +1,6 @@
 [project]
 name = "quantpilot"
-version = "1.7.1"
+version = "1.7.2"
 description = "Local Alpaca / IBKR quantitative trading platform"
 requires-python = ">=3.12,<3.13"
 dependencies = [
